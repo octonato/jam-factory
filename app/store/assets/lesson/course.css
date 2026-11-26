@@ -60,13 +60,7 @@ body {
 }
 
 main {
-  max-width: 70%;
-  margin: 0 auto;
-  padding: 2.5rem 16px 4rem;
-}
-
-@media (max-width: 900px) {
-  main { max-width: none; }
+  padding: 2.5rem 1.5rem 4rem;
 }
 
 /* Header */
@@ -148,7 +142,7 @@ pre code { background: none; padding: 0; }
   word-break: break-all;
 }
 
-/* Margin notes: in the margin on wide screens, inline on narrow screens. */
+/* Margin notes, inline with the text. */
 
 .note {
   display: block;
@@ -158,18 +152,6 @@ pre code { background: none; padding: 0; }
   border-left: 2px solid var(--rule);
   padding-left: 0.6rem;
   margin: 0.6rem 0;
-}
-
-@media (min-width: 1600px) {
-  main { padding-right: calc(16px + 17.5rem); }
-
-  .note {
-    float: right;
-    clear: right;
-    width: 15rem;
-    margin-right: -17.5rem;
-    margin-top: 0.2rem;
-  }
 }
 
 /* Tables */
@@ -490,8 +472,8 @@ nav.pager {
 @media print {
   html { font-size: 11pt; }
   body { background: #fff; color: #000; }
-  main { max-width: none; padding: 0; }
-  .note { float: none; width: auto; margin: 0.4rem 0; }
+  main { padding: 0; }
+  .note { margin: 0.4rem 0; }
   nav.pager, .quiz li:hover { display: none; }
   a { color: #000; }
   details.recall { display: block; }
