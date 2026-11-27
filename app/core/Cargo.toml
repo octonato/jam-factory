@@ -8,6 +8,7 @@ license.workspace = true
 name = "jam_board_core"
 
 [dependencies]
+chrono = "0.4"
 httparse = "1"
 jam-factory-store = { path = "../store" }
 percent-encoding = "2"

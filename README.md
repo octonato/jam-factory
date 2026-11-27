@@ -151,16 +151,30 @@ just app::uninstall-server
 
 The environment variable `JAM_FACTORY_PORT` overrides `port` for `jam-factory-server` and Jam Board. It must be a number from 1 to 65535. `./try-branch` uses it to run a second server and board, as [Try a branch's board](#try-a-branchs-board) shows.
 
-To list main checkouts in the Jam Board pop-ups (⇧⌘B, ⇧⌘W and ⇧⌘G) and on its PRs pages, set `repos` to a list of their paths. A leading `~` expands to your home folder. Each path must be absolute after expansion:
+To list main checkouts in the Jam Board pop-ups (⇧⌘B, ⇧⌘W and ⇧⌘G) and on its PRs pages, set `repos` to an object keyed by each repo's local `org/repo`:
 
 ```json
 {
-  "repos": [
-    "~/Sources/akka/sdk/main",
-    "~/Sources/octonato/jam-factory/main"
-  ]
+  "repos": {
+    "akka/sdk": { "github": "akka/akka-sdk" },
+    "akka/runtime": { "location": "~/Code/akka/runtime/main" },
+    "octonato/jam-factory": { "specDir": "specs" }
+  }
 }
 ```
+
+Each key is two non-empty parts split by one `/`. Each value is an object with these optional fields:
+
+- `location`: the path of the main checkout, `~/Sources/{key}/main` by default. A leading `~` expands to your home folder. The path must be absolute after expansion.
+- `github`: the repo's GitHub `owner/name`, the key by default. It must be two non-empty parts split by one `/`.
+- `specDir`: the folder, relative to the worktree root, that receives the session files. It must not be empty or absolute, and it must not hold a `..` segment. Without it, the repo never commits session files. [Commit and archive](#commit-and-archive) describes it.
+
+An empty object, such as `"akka/sdk": {}`, lists the repo at `~/Sources/akka/sdk/main` with the GitHub name `akka/sdk`. The key must match the folders of `location`: the name of the folder above the checkout's parent, then the parent's name. `~/Code/akka/runtime/main` gives `akka/runtime`, so it fits only the key `akka/runtime`. Jam Board lists the repos in the key order of the file.
+
+A bad key or value, an unknown field or a key that does not match its `location` is a config error: Jam Board lists no repos and shows the error. Two errors point to the old format:
+
+- A `repos` list of paths gives `repos is a list; use an object keyed by org/repo, see the README`. Move each path into the `location` of its key.
+- A top-level `github` map gives `github moved into each repos entry`. Move each GitHub name into the `github` of its key.
 
 The ⇧⌘B and ⇧⌘W pop-up lists each checkout with its linked worktrees. A worktree's page lists its live sessions and runs a shell or lazygit in each tab. When the worktree's branch has an open PR, the page's card is the PR's row as the PRs page shows it, with the reviewed and draft chips and the worktree's actions. `jam-factory-server` reads `repos` on each request, so a change to `repos` needs no restart.
 
@@ -194,13 +208,11 @@ Press ⇧⌘G while a GitHub tab shows to open the GitHub pop-up over it. Type t
 
 Then the pop-up lists each repo in `repos` by its local `org/repo`, with its GitHub `owner/name` when the two differ. `Enter` on a repo loads its GitHub page in the tab.
 
-The pop-up finds the repo of a PR or an issue by the repo's GitHub name. The local `org/repo` of a checkout comes from its path: `~/Sources/akka/runtime/main` gives `akka/runtime`. When the repo has another name on GitHub, set `github` to map each local `org/repo` to its GitHub `owner/name`. If `akka/runtime` lives on GitHub as `lightbend/akka-runtime`, its PR and issue pages show no action row until you add this entry:
+The pop-up finds the repo of a PR or an issue by the repo's GitHub name. When the repo has another name on GitHub, set `github` in its `repos` entry. If `akka/runtime` lives on GitHub as `lightbend/akka-runtime`, its PR and issue pages show no action row until you set it:
 
 ```json
-{ "github": { "akka/runtime": "lightbend/akka-runtime" } }
+{ "repos": { "akka/runtime": { "github": "lightbend/akka-runtime" } } }
 ```
-
-A repo missing from `github` uses its local `org/repo` as its GitHub name. Jam Board ignores a key that names no repo in `repos`. Each key and each value must be two non-empty parts split by one `/`. A bad entry is a config error: Jam Board lists no repos and shows the error. `jam-factory-server` reads `github` on each request, as it reads `repos`.
 
 The Go menu of Jam Board holds the board-wide keys: ⇧⌘B, ⇧⌘W, ⇧⌘T, ⇧⌘G, ⌥⌘[, ⌥⌘], ⌘N and ⌘0. The menu gets these keys before the focused view does, so they work while the GitHub tab has focus. Every other key goes to the focused view.
 
@@ -405,7 +417,7 @@ Adapted from the `teach` skill of https://github.com/mattpocock/skills (MIT). Se
 
 ```
 ~/.jam-factory/
-  config.json                    optional: { "root": "<root>", "port": <port>, "repos": ["<path>", ...], "githubUser": "<login>", "githubSignInHosts": ["<host>", ...], "github": { "<org/repo>": "<owner/name>", ... } }
+  config.json                    optional: { "root": "<root>", "port": <port>, "repos": { "<org/repo>": { "location": "<path>", "github": "<owner/name>", "specDir": "<folder>" }, ... }, "githubUser": "<login>", "githubSignInHosts": ["<host>", ...] }
 <root>/                          ~/.jam-factory/factory by default
   <org>/<repo>/sessions/<branch>/<session id>/
     session.json                 the session's mode, stage, round and counts
@@ -452,6 +464,41 @@ jam-factory-mcp export docs/rate-limit  # copies to docs/rate-limit/
 It finds the session the way the skills do: `<org>` and `<repo>` from the folder names, then the branch's live `session`. It copies every session file except dot files, such as `.lock`. The default destination is under the worktree root. A relative destination is relative to the current folder. It fails and copies nothing on a detached HEAD, when the session does not exist, when the destination exists or when the factory root cannot be resolved. It never stages or commits: review the files, then commit them yourself.
 
 Export after the last verify or `-f` round. Files exported earlier would sit in the worktree, where the reviewers of later rounds can read them.
+
+### Commit and archive
+
+To keep the Markdown files of a repo's sessions in the repo, set `specDir` in its `repos` entry. Jam Board then offers to commit them when you archive a session:
+
+```json
+{ "repos": { "octonato/jam-factory": { "specDir": "specs" } } }
+```
+
+A session qualifies when both hold:
+
+- Its `flow` is `build` or `vibe`. A session with no `flow` is a build session.
+- Its `org/repo` is a `repos` key with a `specDir`.
+
+Review, walk-through and lesson sessions never qualify. The stage does not matter.
+
+For a session that qualifies, the archive action (the session strip button or `a`) shows three choices:
+
+- **Commit and archive**: commits the session's Markdown files on its branch, then archives the session.
+- **Archive only**: archives the session, as for any other session.
+- **Cancel**: does nothing.
+
+Every other session keeps the plain archive dialog.
+
+The files go to `{specDir}/{date}-{branch}`. `{date}` is the archive date, `yyyy-mm-dd`, in the local time zone of the machine that runs `jam-factory-server`. `{branch}` is the last segment of the branch name. With `"specDir": "specs"`, the branch `octonato/commit-specs` archived on 27 November 2026 gives `specs/2026-11-27-commit-specs`.
+
+When that folder exists, Jam Board renames it with `git mv` to `specs/2026-11-27-commit-specs-01`. The new folder is `specs/2026-11-27-commit-specs-02`. A later clash takes the highest counter plus one: `-03`, `-04` and so on. The clash check looks only at the worktree's files. When the existing folder has staged, unstaged or untracked changes, Jam Board refuses: commit or discard them first.
+
+Jam Board copies only the `.md` files, each at its path in the session. `round-1/reviews/independent-review.md` lands at `specs/2026-11-27-commit-specs/round-1/reviews/independent-review.md`. It never copies `session.json`, `runs.jsonl`, other JSON files or dot files.
+
+The commit message is `docs: add the session files of {branch}`. The commit holds only the new folder and, after a rename, the renamed folder. Other staged and unstaged changes in the worktree stay out of the commit and stay as they were.
+
+Jam Board refuses when the session's worktree is missing or has another branch checked out. When a step fails, `jam-factory-server` deletes the copied folder, undoes the rename and restores the index. It does not archive the session. Jam Board shows the reason, with git's message when git failed. When the commit succeeds but the archive fails, the commit stays: archive the session with **Archive only**.
+
+`jam-factory-server` runs git with your git config. When your commits are signed and signing needs a prompt, the server cannot show it, so the commit fails.
 
 ## Commands
 

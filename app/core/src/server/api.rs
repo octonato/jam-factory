@@ -20,6 +20,7 @@ use jam_factory_store::{SessionRef, StoreError};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 
+use super::commit::{self, CommitError};
 use super::github;
 use super::http::{Request, Response};
 use super::issues;
@@ -45,7 +46,7 @@ pub fn get(
     let segments = segments(target);
 
     let result = match segments.as_slice() {
-        ["", "api", "sessions"] => sessions(store),
+        ["", "api", "sessions"] => sessions(store, repos),
         ["", "api", "repos"] => Ok(json_response(&repos_json(repos))),
         ["", "api", "terminals"] => Ok(terminals::get(terminals)),
         ["", "api", "version"] => Ok(json_response(&json!({ "version": BUILD_VERSION }))),
@@ -73,6 +74,9 @@ pub fn post(
     let segments = segments(&request.target);
 
     match segments.as_slice() {
+        ["", "api", "archive", org, repo, branch, id, "commit"] => {
+            commit_archive(store, repos, request, [org, repo, branch, id])
+        }
         ["", "api", "archive", org, repo, branch, id] => {
             archive(store, request, [org, repo, branch, id])
         }
@@ -96,9 +100,19 @@ pub fn put(store: &dyn Store, request: &Request) -> Response {
     }
 }
 
-/// The sessions that are not archived, as `{"sessions": [...]}`.
-fn sessions(store: &dyn Store) -> Result<Response, StoreError> {
+/// The sessions that are not archived, each with its `committable` flag, as `{"sessions": [...]}`.
+fn sessions(store: &dyn Store, repos: &dyn RepoList) -> Result<Response, StoreError> {
     let sessions = store.list_sessions()?;
+    let spec_dirs = repos.spec_dirs().unwrap_or_default();
+
+    let sessions: Vec<Value> = sessions
+        .iter()
+        .map(|entry| {
+            let mut session = json!(entry);
+            session["committable"] = json!(commit::committable(entry, &spec_dirs));
+            session
+        })
+        .collect();
 
     Ok(json_response(&json!({ "sessions": sessions })))
 }
@@ -174,6 +188,34 @@ fn archive(store: &dyn Store, request: &Request, session: Segments) -> Response 
     match archived {
         Ok(()) => Response::new(204, TEXT, Vec::new()),
         Err(error) => error_response(&error),
+    }
+}
+
+/// Commits the Markdown files of the session `org/repo/branch/id` and archives it, when `request` comes from the same origin.
+fn commit_archive(
+    store: &dyn Store,
+    repos: &dyn RepoList,
+    request: &Request,
+    session: Segments,
+) -> Response {
+    if !same_origin(request) {
+        return Response::error(403);
+    }
+
+    let session = match session_ref(session) {
+        Ok(session) => session,
+        Err(error) => return error_response(&error),
+    };
+
+    let runner = prs::SystemRunner { bin: None };
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+
+    match commit::commit_and_archive(store, repos, &runner, &session, &today) {
+        Ok(()) => Response::new(204, TEXT, Vec::new()),
+        Err(CommitError::Refused(reason)) => Response::new(409, TEXT, reason.into_bytes()),
+        Err(CommitError::Failed(reason) | CommitError::NotArchived(reason)) => {
+            Response::new(500, TEXT, reason.into_bytes())
+        }
     }
 }
 

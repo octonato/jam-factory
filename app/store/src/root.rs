@@ -12,17 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Finds the factory root, the server port, the repos, the GitHub user, the GitHub sign-in hosts and the GitHub names of the repos from `~/.jam-factory/config.json`.
+//! Finds the factory root, the server port, the repos, the GitHub user and the GitHub sign-in hosts from `~/.jam-factory/config.json`.
 
-use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use thiserror::Error;
 
 pub const CONFIG_DIR: &str = ".jam-factory";
@@ -83,17 +83,28 @@ pub struct SignInHostsError {
     pub reason: String,
 }
 
-/// A config file whose GitHub names of the repos cannot be read, with its path and the reason.
-#[derive(Debug, Error)]
-#[error("Cannot read github from {}: {reason}", path.display())]
-pub struct GithubReposError {
-    pub path: PathBuf,
-    pub reason: String,
+/// One entry of `repos`: a local `org/repo` with its main checkout, its GitHub name and its spec folder.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepoEntry {
+    pub key: String,
+    pub location: PathBuf,
+    pub github: String,
+    pub spec_dir: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
 struct ReposConfig {
-    repos: Option<Vec<String>>,
+    repos: Option<Value>,
+    github: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RepoConfig {
+    location: Option<String>,
+    github: Option<String>,
+    #[serde(rename = "specDir")]
+    spec_dir: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -106,11 +117,6 @@ struct GithubUserConfig {
 struct SignInHostsConfig {
     #[serde(rename = "githubSignInHosts")]
     hosts: Option<Vec<String>>,
-}
-
-#[derive(Default, Deserialize)]
-struct GithubReposConfig {
-    github: Option<BTreeMap<String, String>>,
 }
 
 /// Returns the factory root for the home folder `home`.
@@ -177,6 +183,13 @@ fn parse_port_var(value: OsString) -> Result<u16, PortError> {
 
 /// Returns the main checkouts listed in the config for the home folder `home`.
 pub fn resolve_repos(home: &Path) -> Result<Vec<PathBuf>, ReposError> {
+    let entries = resolve_repo_entries(home)?;
+
+    Ok(entries.into_iter().map(|entry| entry.location).collect())
+}
+
+/// Returns the entries of `repos` in the config for the home folder `home`, in file order.
+pub fn resolve_repo_entries(home: &Path) -> Result<Vec<RepoEntry>, ReposError> {
     let path = home.join(CONFIG_DIR).join(CONFIG_FILE);
 
     let error = |reason: String| ReposError {
@@ -186,17 +199,101 @@ pub fn resolve_repos(home: &Path) -> Result<Vec<PathBuf>, ReposError> {
 
     let config: ReposConfig = read_config(&path).map_err(error)?;
 
-    let mut repos = Vec::new();
-    for repo in config.repos.unwrap_or_default() {
-        let expanded = expand(home, &repo);
-        if !expanded.is_absolute() {
-            return Err(error(format!("repo {repo:?} is not an absolute path")));
+    let repos = match config.repos {
+        None => serde_json::Map::new(),
+        Some(Value::Object(repos)) => repos,
+        Some(Value::Array(_)) => {
+            return Err(error(
+                "repos is a list; use an object keyed by org/repo, see the README".to_string(),
+            ));
         }
+        Some(other) => return Err(error(format!("repos {other} is not an object"))),
+    };
 
-        repos.push(expanded);
+    if config.github.is_some() {
+        return Err(error(
+            "github moved into each repos entry, see the README".to_string(),
+        ));
     }
 
-    Ok(repos)
+    repos
+        .into_iter()
+        .map(|(key, value)| repo_entry(home, key, value).map_err(error))
+        .collect()
+}
+
+/// Returns the entry of `repos` at `key`, with the defaults of its missing fields.
+fn repo_entry(home: &Path, key: String, value: Value) -> Result<RepoEntry, String> {
+    if !is_repo_name(&key) {
+        return Err(format!("repo {key:?} is not org/repo"));
+    }
+
+    let config: RepoConfig =
+        serde_json::from_value(value).map_err(|e| format!("repo {key:?}: {e}"))?;
+
+    let location = match &config.location {
+        Some(location) => expand(home, location),
+        None => home.join("Sources").join(&key).join("main"),
+    };
+
+    if !location.is_absolute() {
+        return Err(format!(
+            "location {location:?} of {key:?} is not an absolute path"
+        ));
+    }
+
+    match location_names(&location) {
+        Some(names) if names == key => {}
+        Some(names) => {
+            return Err(format!(
+                "repo {key:?} does not match {names:?}, the folders of its location {location:?}"
+            ));
+        }
+        None => {
+            return Err(format!(
+                "location {location:?} of {key:?} has no org and repo folders"
+            ));
+        }
+    }
+
+    let github = config.github.unwrap_or_else(|| key.clone());
+    if !is_repo_name(&github) {
+        return Err(format!(
+            "GitHub name {github:?} of {key:?} is not owner/name"
+        ));
+    }
+
+    if let Some(spec_dir) = &config.spec_dir
+        && !is_spec_dir(spec_dir)
+    {
+        return Err(format!(
+            "specDir {spec_dir:?} of {key:?} is not a relative path of folder names"
+        ));
+    }
+
+    Ok(RepoEntry {
+        key,
+        location,
+        github,
+        spec_dir: config.spec_dir,
+    })
+}
+
+/// Returns `org/repo` from the names of the folder above the parent of `location` and of the parent.
+fn location_names(location: &Path) -> Option<String> {
+    let parent = location.parent()?;
+    let repo = parent.file_name()?.to_str()?;
+    let org = parent.parent()?.file_name()?.to_str()?;
+
+    Some(format!("{org}/{repo}"))
+}
+
+/// Tells whether `spec_dir` is a non-empty relative path made only of folder names.
+fn is_spec_dir(spec_dir: &str) -> bool {
+    !spec_dir.is_empty()
+        && Path::new(spec_dir)
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
 }
 
 /// Returns the `githubUser` of the config for the home folder `home`, or `None` when it is missing or blank.
@@ -246,33 +343,6 @@ fn is_host_pattern(pattern: &str) -> bool {
     domain.split('.').all(|label| {
         !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
     })
-}
-
-/// Returns the `github` map of the config for the home folder `home`, from each local `org/repo` to its GitHub `owner/name`.
-pub fn resolve_github_repos(home: &Path) -> Result<BTreeMap<String, String>, GithubReposError> {
-    let path = home.join(CONFIG_DIR).join(CONFIG_FILE);
-
-    let error = |reason: String| GithubReposError {
-        path: path.clone(),
-        reason,
-    };
-
-    let config: GithubReposConfig = read_config(&path).map_err(error)?;
-
-    let github = config.github.unwrap_or_default();
-    for (local, remote) in &github {
-        if !is_repo_name(local) {
-            return Err(error(format!("repo {local:?} is not org/repo")));
-        }
-
-        if !is_repo_name(remote) {
-            return Err(error(format!(
-                "GitHub name {remote:?} of {local:?} is not owner/name"
-            )));
-        }
-    }
-
-    Ok(github)
 }
 
 /// Tells whether `text` is two non-empty parts split by one `/`.
@@ -505,57 +575,161 @@ mod tests {
     }
 
     #[test]
-    fn no_repos_without_config() {
+    fn repo_entries_default_location_and_github() {
         let home = tempfile::tempdir().unwrap();
+        write_config(home.path(), r#"{ "repos": { "a/b": {} } }"#);
 
-        let repos = resolve_repos(home.path()).unwrap();
-
-        assert_eq!(repos, Vec::<PathBuf>::new());
-    }
-
-    #[test]
-    fn config_without_repos_is_empty() {
-        let home = tempfile::tempdir().unwrap();
-        write_config(home.path(), r#"{ "root": "/x" }"#);
-
-        let repos = resolve_repos(home.path()).unwrap();
-
-        assert_eq!(repos, Vec::<PathBuf>::new());
-    }
-
-    #[test]
-    fn repos_expand_tilde() {
-        let home = tempfile::tempdir().unwrap();
-        write_config(home.path(), r#"{ "repos": ["~/a/b/main", "/x/y/main"] }"#);
-
-        let repos = resolve_repos(home.path()).unwrap();
+        let entries = resolve_repo_entries(home.path()).unwrap();
 
         assert_eq!(
-            repos,
-            vec![home.path().join("a/b/main"), PathBuf::from("/x/y/main")]
+            entries,
+            vec![RepoEntry {
+                key: "a/b".to_string(),
+                location: home.path().join("Sources/a/b/main"),
+                github: "a/b".to_string(),
+                spec_dir: None,
+            }]
         );
     }
 
     #[test]
-    fn bad_repos_is_an_error() {
+    fn repo_entries_take_explicit_fields() {
+        let home = tempfile::tempdir().unwrap();
+        write_config(
+            home.path(),
+            r#"{ "repos": { "x/r": { "location": "~/c/x/r/main", "github": "o/n", "specDir": "specs" } } }"#,
+        );
+
+        let entries = resolve_repo_entries(home.path()).unwrap();
+
+        assert_eq!(
+            entries,
+            vec![RepoEntry {
+                key: "x/r".to_string(),
+                location: home.path().join("c/x/r/main"),
+                github: "o/n".to_string(),
+                spec_dir: Some("specs".to_string()),
+            }]
+        );
+    }
+
+    #[test]
+    fn repo_entries_keep_file_order() {
+        let home = tempfile::tempdir().unwrap();
+        write_config(home.path(), r#"{ "repos": { "z/a": {}, "a/z": {} } }"#);
+
+        let entries = resolve_repo_entries(home.path()).unwrap();
+
+        let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
+        assert_eq!(keys, vec!["z/a", "a/z"]);
+    }
+
+    #[test]
+    fn missing_repos_is_empty() {
+        let home = tempfile::tempdir().unwrap();
+
+        assert_eq!(resolve_repo_entries(home.path()).unwrap(), vec![]);
+
+        write_config(home.path(), "{}");
+        assert_eq!(resolve_repo_entries(home.path()).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn old_repos_list_is_an_error() {
+        let home = tempfile::tempdir().unwrap();
+        let config = write_config(home.path(), r#"{ "repos": ["/x/y/main"] }"#);
+
+        let err = resolve_repo_entries(home.path()).unwrap_err();
+
+        assert!(
+            err.to_string().contains(&config.display().to_string()),
+            "{err}"
+        );
+        assert!(
+            err.to_string()
+                .contains("repos is a list; use an object keyed by org/repo, see the README"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn top_level_github_is_an_error() {
+        let home = tempfile::tempdir().unwrap();
+        let config = write_config(home.path(), r#"{ "repos": {}, "github": {} }"#);
+
+        let err = resolve_repo_entries(home.path()).unwrap_err();
+
+        assert!(
+            err.to_string().contains(&config.display().to_string()),
+            "{err}"
+        );
+        assert!(
+            err.to_string()
+                .contains("github moved into each repos entry"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn bad_repo_entries_are_errors() {
         let home = tempfile::tempdir().unwrap();
 
         for text in [
+            r#"{ "repos": { "ab": {} } }"#,
+            r#"{ "repos": { "a/b/c": {} } }"#,
+            r#"{ "repos": { "a/b": { "github": "x" } } }"#,
+            r#"{ "repos": { "a/b": { "location": "rel/path" } } }"#,
+            r#"{ "repos": { "a/b": { "specDir": "" } } }"#,
+            r#"{ "repos": { "a/b": { "specDir": "/abs" } } }"#,
+            r#"{ "repos": { "a/b": { "specDir": "a/../b" } } }"#,
+            r#"{ "repos": { "a/b": { "specDir": ".." } } }"#,
+            r#"{ "repos": { "a/b": { "foo": 1 } } }"#,
+            r#"{ "repos": { "a/b": 3 } }"#,
             r#"{ "repos": "x" }"#,
-            r#"{ "repos": [3] }"#,
-            r#"{ "repos": ["rel/path"] }"#,
-            r#"{ "repos": [""] }"#,
             "not json",
         ] {
             let config = write_config(home.path(), text);
 
-            let err = resolve_repos(home.path()).unwrap_err();
+            let err = resolve_repo_entries(home.path()).unwrap_err();
 
             assert!(
                 err.to_string().contains(&config.display().to_string()),
                 "{text}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn key_must_match_location() {
+        let home = tempfile::tempdir().unwrap();
+        write_config(
+            home.path(),
+            r#"{ "repos": { "a/b": { "location": "/x/c/d/main" } } }"#,
+        );
+
+        let err = resolve_repo_entries(home.path()).unwrap_err();
+
+        assert!(err.reason.contains("a/b"), "{err}");
+        assert!(err.reason.contains("c/d"), "{err}");
+    }
+
+    #[test]
+    fn resolve_repos_lists_locations() {
+        let home = tempfile::tempdir().unwrap();
+        write_config(
+            home.path(),
+            r#"{ "repos": { "x/y": { "location": "/q/x/y/main" }, "a/b": {} } }"#,
+        );
+
+        let repos = resolve_repos(home.path()).unwrap();
+
+        assert_eq!(
+            repos,
+            vec![
+                PathBuf::from("/q/x/y/main"),
+                home.path().join("Sources/a/b/main")
+            ]
+        );
     }
 
     #[test]
@@ -660,78 +834,11 @@ mod tests {
     }
 
     #[test]
-    fn github_repos_default_to_empty() {
-        let home = tempfile::tempdir().unwrap();
-
-        let github = resolve_github_repos(home.path()).unwrap();
-        assert_eq!(github, BTreeMap::new());
-
-        write_config(home.path(), r#"{ "root": "/x" }"#);
-        let github = resolve_github_repos(home.path()).unwrap();
-        assert_eq!(github, BTreeMap::new());
-    }
-
-    #[test]
-    fn github_repos_are_read() {
+    fn bad_repos_does_not_break_root_port_or_github_user() {
         let home = tempfile::tempdir().unwrap();
         write_config(
             home.path(),
-            r#"{ "github": { "akka/runtime": "lightbend/akka-runtime" } }"#,
-        );
-
-        let github = resolve_github_repos(home.path()).unwrap();
-
-        assert_eq!(
-            github,
-            BTreeMap::from([(
-                "akka/runtime".to_string(),
-                "lightbend/akka-runtime".to_string()
-            )])
-        );
-    }
-
-    #[test]
-    fn bad_github_repos_are_errors() {
-        let home = tempfile::tempdir().unwrap();
-
-        for (value, entry) in [
-            (r#""x""#, r#""x""#),
-            (r#"{ "a": 3 }"#, "`3`"),
-            (r#"{ "a": "b/c" }"#, r#""a""#),
-            (r#"{ "a/b": "c" }"#, r#""c""#),
-            (r#"{ "a/b/c": "d/e" }"#, r#""a/b/c""#),
-            (r#"{ "a/b": "/c" }"#, r#""/c""#),
-            (r#"{ "a/b": "c/" }"#, r#""c/""#),
-        ] {
-            let text = format!(r#"{{ "github": {value} }}"#);
-            let config = write_config(home.path(), &text);
-
-            let err = resolve_github_repos(home.path()).unwrap_err();
-
-            assert!(
-                err.to_string().contains(&config.display().to_string()),
-                "{text}: {err}"
-            );
-            assert!(err.reason.contains(entry), "{text}: {err}");
-        }
-    }
-
-    #[test]
-    fn bad_github_repos_do_not_break_port() {
-        let home = tempfile::tempdir().unwrap();
-        write_config(home.path(), r#"{ "port": 9000, "github": 3 }"#);
-
-        let port = resolve_port_with(home.path(), None).unwrap();
-
-        assert_eq!(port, 9000);
-    }
-
-    #[test]
-    fn bad_repos_does_not_break_root_or_port() {
-        let home = tempfile::tempdir().unwrap();
-        write_config(
-            home.path(),
-            r#"{ "root": "/x/y", "port": 9000, "repos": 3 }"#,
+            r#"{ "root": "/x/y", "port": 9000, "githubUser": "octonato", "repos": { "a/b": { "specDir": ".." } }, "github": 3 }"#,
         );
 
         let root = resolve(home.path()).unwrap();
@@ -739,5 +846,8 @@ mod tests {
 
         let port = resolve_port_with(home.path(), None).unwrap();
         assert_eq!(port, 9000);
+
+        let user = resolve_github_user(home.path()).unwrap();
+        assert_eq!(user.as_deref(), Some("octonato"));
     }
 }

@@ -151,7 +151,7 @@ function dashboard({ script = source, pageWidth = 1200, pageLeft = 0, pageTop = 
     return el
   }
 
-  for (const id of ['board-header', 'tabs', 'page', 'board-footer', 'version', 'term-store', 'status', 'problems', 'font-down', 'font-up', 'font-value', 'modal', 'modal-text', 'modal-input', 'modal-cancel', 'shortcuts', 'shortcuts-list', 'jump', 'jump-tabs', 'jump-input', 'jump-list', 'github-popup', 'github-popup-input', 'github-popup-list']) element(id)
+  for (const id of ['board-header', 'tabs', 'page', 'board-footer', 'version', 'term-store', 'status', 'problems', 'font-down', 'font-up', 'font-value', 'modal', 'modal-text', 'modal-input', 'modal-cancel', 'modal-commit', 'modal-ok', 'shortcuts', 'shortcuts-list', 'jump', 'jump-tabs', 'jump-input', 'jump-list', 'github-popup', 'github-popup-input', 'github-popup-list']) element(id)
   for (const dialog of [elements.get('modal'), elements.get('shortcuts'), elements.get('jump'), elements.get('github-popup')]) {
     dialog.showModal = () => { dialog.open = true }
     dialog.close = (value = '') => {
@@ -160,6 +160,8 @@ function dashboard({ script = source, pageWidth = 1200, pageLeft = 0, pageTop = 
       dialog.dispatch('close')
     }
   }
+  elements.get('modal-commit').hidden = true
+  elements.get('modal-ok').textContent = 'OK'
 
   let pageHtml = ''
   elements.get('page').querySelectorAll = () => cardRows(pageHtml)
@@ -444,6 +446,18 @@ test('loads sessions from the api in one call', async () => {
   await app.run('loadRuns(loaded[0].dir, ["runs.jsonl"])')
   await app.run('listFiles(loaded[0])')
   assert.deepEqual(app.calls.slice(1), ['api/file/a/a%20b%25c/fix/s1/runs.jsonl', 'api/files/a/a%20b%25c/fix/s1'])
+})
+
+test('loads the committable flag of each session', async () => {
+  const entries = [
+    { org: 'a', repo: 'repo', branch: 'main', session: 's1', category: 'session', data: { stage: 'spec' }, committable: true },
+    { org: 'a', repo: 'repo', branch: 'main', session: 's2', category: 'session', data: { stage: 'spec', committable: true }, committable: false },
+    { org: 'a', repo: 'repo', branch: 'main', session: 's3', category: 'session', data: { stage: 'spec' } },
+  ]
+  const app = dashboard({ fetcher: () => sessionsReply(entries) })
+  const { sessions } = plain(await app.run('loadSessions()'))
+
+  assert.deepEqual(sessions.map((s) => s.committable), [true, false, false])
 })
 
 test('lists a broken session as a problem', async () => {
@@ -832,7 +846,7 @@ test('the problems strip shows the repos config error', async () => {
 test('the problems strip explains an empty repos list', async () => {
   const app = await reposApp({ error: null, repos: [] }, [], '#/sessions')
 
-  assert.deepEqual(problemLines(app), ['Add repos, a list of paths to main checkouts, to ~/.jam-factory/config.json'])
+  assert.deepEqual(problemLines(app), ['Add repos, an object keyed by org/repo, to ~/.jam-factory/config.json'])
 })
 
 test('the problems strip lists each checkout that fails to load', async () => {
@@ -1012,6 +1026,93 @@ test('archive and open post to the api routes with the org', async () => {
   failing.run('tell = async (message) => { messages.push(message) }')
   await failing.run('openTool(session, "zed")')
   assert.deepEqual(failing.context.messages, ['Could not open my org/a b%c/main/s1 in Zed: zed is missing'])
+})
+
+// Returns a dashboard on the terminals page that holds `session` with the `committable` flag and answers each POST with `reply`, and the POST URLs.
+function archiveApp(committable, reply = () => response('', true, { status: 204 })) {
+  const posts = []
+  const app = dashboard({
+    hash: '#/terminals',
+    fetcher: (url, options) => {
+      if (options?.method !== 'POST') return url === 'api/sessions' ? sessionsReply([]) : response('')
+
+      posts.push(url)
+      return reply(url)
+    },
+  })
+  app.context.messages = []
+  app.context.session = { ...session, id: 's1', committable }
+  app.run('tell = async (message) => { messages.push(message) }')
+  return { app, posts }
+}
+
+test('archive of a committable session offers three choices', async () => {
+  const { app, posts } = archiveApp(true)
+  const element = (id) => app.elements.get(id)
+
+  const archived = app.run('archiveSession(session)')
+  assert.equal(element('modal').open, true)
+  assert.match(element('modal-text').textContent, /^Archive org\/repo\/main\/s1\?/)
+  assert.match(html, /<button value="commit" id="modal-commit" hidden>Commit and archive<\/button>/)
+  assert.equal(element('modal-commit').hidden, false)
+  assert.equal(element('modal-ok').textContent, 'Archive only')
+  assert.equal(element('modal-cancel').hidden, false)
+
+  closeModal(app, 'cancel')
+  await archived
+  assert.equal(element('modal-commit').hidden, true)
+  assert.equal(element('modal-ok').textContent, 'OK')
+  assert.deepEqual(posts, [])
+  assert.equal(app.context.location.hash, '#/terminals')
+})
+
+test('Commit and archive posts to the commit route', async () => {
+  const { app, posts } = archiveApp(true)
+
+  const archived = app.run('archiveSession(session)')
+  closeModal(app, 'commit')
+  await archived
+  assert.deepEqual(posts, ['api/archive/org/repo/main/s1/commit'])
+  assert.deepEqual(app.context.messages, [])
+  assert.equal(app.context.location.hash, '#/sessions')
+})
+
+test('Archive only posts to the archive route', async () => {
+  const { app, posts } = archiveApp(true)
+
+  const archived = app.run('archiveSession(session)')
+  closeModal(app, 'ok')
+  await archived
+  assert.deepEqual(posts, ['api/archive/org/repo/main/s1'])
+  assert.deepEqual(app.context.messages, [])
+  assert.equal(app.context.location.hash, '#/sessions')
+})
+
+test('a failed commit shows the server reason', async () => {
+  const { app, posts } = archiveApp(true, () => response('boom', false, { status: 500 }))
+
+  const archived = app.run('archiveSession(session)')
+  closeModal(app, 'commit')
+  await archived
+  assert.deepEqual(posts, ['api/archive/org/repo/main/s1/commit'])
+  assert.deepEqual(app.context.messages, ['Could not commit and archive org/repo/main/s1: boom'])
+  assert.equal(app.context.location.hash, '#/terminals')
+})
+
+test('archive of any other session keeps the confirm dialog', async () => {
+  const { app, posts } = archiveApp(false)
+  const element = (id) => app.elements.get(id)
+
+  const archived = app.run('archiveSession(session)')
+  assert.equal(element('modal').open, true)
+  assert.equal(element('modal-text').textContent, 'Archive org/repo/main/s1? The dashboard will no longer list it.')
+  assert.equal(element('modal-commit').hidden, true)
+  assert.equal(element('modal-ok').textContent, 'OK')
+  assert.equal(element('modal-cancel').hidden, false)
+
+  closeModal(app, 'ok')
+  await archived
+  assert.deepEqual(posts, ['api/archive/org/repo/main/s1'])
 })
 
 test('the archive action draws an archive box', () => {

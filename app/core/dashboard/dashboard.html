@@ -1179,7 +1179,8 @@
     <input id="modal-input" hidden autocomplete="off" spellcheck="false" aria-labelledby="modal-text">
     <div class="buttons">
       <button value="cancel" id="modal-cancel">Cancel</button>
-      <button value="ok">OK</button>
+      <button value="ok" id="modal-ok">OK</button>
+      <button value="commit" id="modal-commit" hidden>Commit and archive</button>
     </div>
   </form>
 </dialog>
@@ -1803,13 +1804,13 @@ async function loadSessions() {
   const sessions = []
   const problems = []
 
-  for (const { org, repo, branch, session: id, category, data, error } of entries) {
+  for (const { org, repo, branch, session: id, category, data, committable, error } of entries) {
     if (error !== undefined) {
       problems.push(`${org}/${repo}/${branch}/${id}: ${error}`)
       continue
     }
 
-    sessions.push({ ...data, org, repo, branch, id, category, dir: `api/file/${org}/${repo}/${branch}/${id}/` })
+    sessions.push({ ...data, org, repo, branch, id, category, committable: committable === true, dir: `api/file/${org}/${repo}/${branch}/${id}/` })
   }
   return { sessions, problems }
 }
@@ -1828,7 +1829,7 @@ async function loadRepos() {
 function reposProblems() {
   if (reposState === null) return []
   if (reposState.error !== null) return [reposState.error]
-  if (reposState.repos.length === 0) return ['Add repos, a list of paths to main checkouts, to ~/.jam-factory/config.json']
+  if (reposState.repos.length === 0) return ['Add repos, an object keyed by org/repo, to ~/.jam-factory/config.json']
 
   return reposState.repos
     .filter((repo) => repo.error !== null)
@@ -4196,6 +4197,20 @@ async function ask(message) {
   return (await openModal(message, true)) === 'ok'
 }
 
+// Shows the archive choices for `session` in the modal, and resolves with 'commit', 'archive' or null.
+async function askArchive(session) {
+  $('modal-commit').hidden = false
+  $('modal-ok').textContent = 'Archive only'
+
+  const message = `Archive ${sessionName(session)}? The dashboard will no longer list it. Commit and archive also commits its Markdown files to the repo's spec folder.`
+  const answer = await openModal(message, true)
+  $('modal-commit').hidden = true
+  $('modal-ok').textContent = 'OK'
+
+  if (answer === 'commit') return 'commit'
+  return answer === 'ok' ? 'archive' : null
+}
+
 async function tell(message) {
   await openModal(message, false)
 }
@@ -4682,16 +4697,26 @@ function routeShows(route, file) {
   return session !== undefined && file.key === session.dir + (route.path ?? file.path)
 }
 
-// Archives `session` once the user confirms, then shows its worktree page, or the sessions page when it has no worktree or that page shows.
+// Archives `session` once the user confirms, or commits its Markdown files and archives it when the user picks that.
+// Then shows its worktree page, or the sessions page when it has no worktree or that page shows.
 // A standalone window shows its root instead, or closes when `session` is its root.
 async function archiveSession(session) {
-  if (!(await ask(`Archive ${sessionName(session)}? The dashboard will no longer list it.`))) return
+  const name = sessionName(session)
+  let choice = null
+  if (session.committable) choice = await askArchive(session)
+  else if (await ask(`Archive ${name}? The dashboard will no longer list it.`)) choice = 'archive'
+  if (choice === null) return
+
+  const commit = choice === 'commit'
+  const action = commit ? 'commit and archive' : 'archive'
+  const url = commit ? `api/archive/${sessionPath(session)}/commit` : `api/archive/${sessionPath(session)}`
 
   try {
-    const res = await fetch(`api/archive/${sessionPath(session)}`, { method: 'POST' })
-    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
+    const res = await fetch(url, { method: 'POST' })
+    const status = `${res.status} ${res.statusText}`
+    if (!res.ok) throw new Error(commit ? (await res.text()).trim() || status : status)
   } catch (err) {
-    await tell(`Could not archive ${sessionName(session)}: ${err.message}`)
+    await tell(`Could not ${action} ${name}: ${err.message}`)
     return
   }
 

@@ -1563,6 +1563,7 @@ dependencies = [
 name = "jam-board-core"
 version = "0.1.4"
 dependencies = [
+ "chrono",
  "httparse",
  "jam-factory-store",
  "percent-encoding",

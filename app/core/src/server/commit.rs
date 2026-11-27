@@ -1,0 +1,973 @@
+// Copyright 2026 Renato Cavalcanti
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Commits the Markdown files of a session to the spec folder of its repo, then archives the session.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use jam_factory_store::sessions::SESSION_FILE;
+use jam_factory_store::{Category, SessionEntry, SessionRef, StoreError};
+use serde_json::Value;
+
+use super::api::worktree;
+use super::prs::Runner;
+use super::repos::RepoList;
+use crate::store::Store;
+
+/// The flows whose sessions can be committed.
+const FLOWS: [&str; 2] = ["build", "vibe"];
+
+/// Why a session was not committed and archived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitError {
+    /// The session cannot be committed, and nothing changed.
+    Refused(String),
+    /// A step failed, and its changes were undone.
+    Failed(String),
+    /// The files were committed, but the session was not archived.
+    NotArchived(String),
+}
+
+/// A session to commit: its worktree, the spec folder of its repo and the last segment of its branch.
+struct Target {
+    worktree: PathBuf,
+    spec_dir: String,
+    branch: String,
+}
+
+/// Whether `entry` is a build or vibe session of a repo that has a spec folder in `spec_dirs`.
+pub fn committable(entry: &SessionEntry, spec_dirs: &BTreeMap<String, String>) -> bool {
+    let Some(data) = &entry.data else {
+        return false;
+    };
+
+    let flow = match data.get("flow") {
+        None => Some("build"),
+        Some(flow) => flow.as_str(),
+    };
+
+    entry.category == Category::Session
+        && flow.is_some_and(|flow| FLOWS.contains(&flow))
+        && spec_dirs.contains_key(&repo_key(&entry.org, &entry.repo))
+}
+
+/// The new folder `{date}-{branch}` among the folder names `existing`, and the `(old, new)` names of the folder to rename on a first clash.
+pub fn folder_name(
+    existing: &[String],
+    date: &str,
+    branch: &str,
+) -> (String, Option<(String, String)>) {
+    let base = format!("{date}-{branch}");
+
+    let highest = existing
+        .iter()
+        .filter_map(|name| counter(name, &base))
+        .max();
+
+    match highest {
+        Some(highest) => (numbered(&base, highest + 1), None),
+        None if existing.contains(&base) => {
+            let rename = (base.clone(), numbered(&base, 1));
+            (numbered(&base, 2), Some(rename))
+        }
+        None => (base, None),
+    }
+}
+
+/// Commits the Markdown files of the session `s` to `{specDir}/{today}-{branch}` in its worktree, then archives it.
+pub fn commit_and_archive(
+    store: &dyn Store,
+    repos: &dyn RepoList,
+    runner: &dyn Runner,
+    s: &SessionRef,
+    today: &str,
+) -> Result<(), CommitError> {
+    let target = target(store, repos, runner, s)?;
+    let files = markdown_files(store, s)?;
+
+    let existing = folder_names(&target.worktree.join(&target.spec_dir))?;
+    let (name, rename) = folder_name(&existing, today, &target.branch);
+
+    let folder = relative(&target.spec_dir, &name);
+    let rename = rename.map(|(old, new)| {
+        (
+            relative(&target.spec_dir, &old),
+            relative(&target.spec_dir, &new),
+        )
+    });
+    let message = format!("docs: add the session files of {}", target.branch);
+
+    if let Some((old, _)) = &rename {
+        ensure_unchanged(runner, &target.worktree, old)?;
+    }
+
+    commit(
+        runner,
+        &target.worktree,
+        &folder,
+        rename.as_ref(),
+        &files,
+        &message,
+    )
+    .map_err(CommitError::Failed)?;
+
+    store.archive_session(s).map_err(|error| {
+        CommitError::NotArchived(format!(
+            "The files were committed, but the session was not archived: {error}"
+        ))
+    })
+}
+
+/// The target of the session `s`, or the reason it cannot be committed.
+fn target(
+    store: &dyn Store,
+    repos: &dyn RepoList,
+    runner: &dyn Runner,
+    s: &SessionRef,
+) -> Result<Target, CommitError> {
+    let text = store
+        .read_file(s, SESSION_FILE)
+        .map_err(|error| CommitError::Failed(error.to_string()))?
+        .content;
+
+    let data: Value = serde_json::from_str(&text)
+        .map_err(|error| CommitError::Refused(format!("{SESSION_FILE} is not JSON: {error}")))?;
+
+    let spec_dirs = repos.spec_dirs().map_err(CommitError::Refused)?;
+
+    let key = repo_key(s.org(), s.repo());
+    let Some(spec_dir) = spec_dirs.get(&key) else {
+        return Err(refused(&format!("{key} has no specDir in its repos entry")));
+    };
+
+    let branch = data
+        .get("branch")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    let entry = Category::of(s.session()).map(|category| SessionEntry {
+        org: s.org().to_string(),
+        repo: s.repo().to_string(),
+        branch: s.branch().to_string(),
+        session: s.session().to_string(),
+        category,
+        data: Some(data),
+        error: None,
+    });
+
+    if !entry.is_some_and(|entry| committable(&entry, &spec_dirs)) {
+        return Err(refused("Only build and vibe sessions can be committed"));
+    }
+
+    let Some(worktree) = worktree(&text) else {
+        return Err(refused("The session's worktree folder does not exist"));
+    };
+
+    let Some(branch) = branch else {
+        return Err(refused("The session has no branch"));
+    };
+
+    let head = runner
+        .run(&worktree, "git", &["rev-parse", "--abbrev-ref", "HEAD"])
+        .map_err(CommitError::Refused)?;
+    let head = head.trim();
+
+    if head != branch {
+        let message = format!(
+            "{} has {head} checked out, not {branch}",
+            worktree.display()
+        );
+        return Err(CommitError::Refused(message));
+    }
+
+    Ok(Target {
+        worktree,
+        spec_dir: spec_dir.clone(),
+        branch: last_segment(&branch).to_string(),
+    })
+}
+
+/// The paths and contents of the `.md` files of the session `s`, without dot files.
+fn markdown_files(store: &dyn Store, s: &SessionRef) -> Result<Vec<(String, String)>, CommitError> {
+    let failed = |error: StoreError| CommitError::Failed(error.to_string());
+
+    let paths = store.list_files(s).map_err(failed)?;
+
+    paths
+        .into_iter()
+        .filter(|path| is_markdown(path))
+        .map(|path| {
+            let file = store.read_file(s, &path).map_err(failed)?;
+            Ok((path, file.content))
+        })
+        .collect()
+}
+
+/// Whether `path` names a `.md` file and each of its segments is not empty and does not start with a dot.
+fn is_markdown(path: &str) -> bool {
+    path.ends_with(".md")
+        && path
+            .split('/')
+            .all(|segment| !segment.is_empty() && !segment.starts_with('.'))
+}
+
+/// The names of the folders in `folder`, or none when it does not exist.
+fn folder_names(folder: &Path) -> Result<Vec<String>, CommitError> {
+    let failed = |error: std::io::Error| {
+        CommitError::Failed(format!("Cannot list {}: {error}", folder.display()))
+    };
+
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(failed(error)),
+    };
+
+    let mut names = Vec::new();
+
+    for entry in entries {
+        let entry = entry.map_err(failed)?;
+
+        if entry.path().is_dir() {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+
+    Ok(names)
+}
+
+/// Refuses when `folder` has staged, unstaged or untracked changes in `worktree`.
+fn ensure_unchanged(runner: &dyn Runner, worktree: &Path, folder: &str) -> Result<(), CommitError> {
+    let args = [
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--",
+        folder,
+    ];
+    let status = runner
+        .run(worktree, "git", &args)
+        .map_err(CommitError::Failed)?;
+
+    if status.trim().is_empty() {
+        return Ok(());
+    }
+
+    Err(CommitError::Refused(format!(
+        "{folder} has uncommitted changes. Commit or discard them first."
+    )))
+}
+
+/// Renames the folder `rename`, writes `files` under the new `folder` and commits both in `worktree`.
+/// On a failure, it undoes the steps that ran and gives the reason.
+fn commit(
+    runner: &dyn Runner,
+    worktree: &Path,
+    folder: &str,
+    rename: Option<&(String, String)>,
+    files: &[(String, String)],
+    message: &str,
+) -> Result<(), String> {
+    if worktree.join(folder).symlink_metadata().is_ok() {
+        return Err(format!("{folder} already exists"));
+    }
+
+    if let Some((old, new)) = rename {
+        git(runner, worktree, &["mv", "--", old, new])?;
+    }
+
+    let mut commit = vec!["commit", "-q", "-m", message, "--", folder];
+    if let Some((old, new)) = rename {
+        commit.extend([old.as_str(), new.as_str()]);
+    }
+
+    let committed = write(&worktree.join(folder), files)
+        .and_then(|()| git(runner, worktree, &["add", "--", folder]))
+        .and_then(|()| git(runner, worktree, &commit));
+
+    let Err(reason) = committed else {
+        return Ok(());
+    };
+
+    match undo(runner, worktree, folder, rename) {
+        Ok(()) => Err(reason),
+        Err(undo) => Err(format!("{reason}\nCould not undo the changes: {undo}")),
+    }
+}
+
+/// Unstages and deletes `folder`, then moves the renamed folder of `rename` back, in `worktree`.
+fn undo(
+    runner: &dyn Runner,
+    worktree: &Path,
+    folder: &str,
+    rename: Option<&(String, String)>,
+) -> Result<(), String> {
+    let reset = git(runner, worktree, &["reset", "-q", "--", folder]);
+
+    let removed = match fs::remove_dir_all(worktree.join(folder)) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(format!("Cannot delete {folder}: {error}"))
+        }
+        _ => Ok(()),
+    };
+
+    let moved = match rename {
+        Some((old, new)) => git(runner, worktree, &["mv", "--", new, old]),
+        None => Ok(()),
+    };
+
+    reset.and(removed).and(moved)
+}
+
+/// Writes each path and content of `files` under `folder`, with its parent folders.
+fn write(folder: &Path, files: &[(String, String)]) -> Result<(), String> {
+    for (path, content) in files {
+        let file = folder.join(path);
+
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("Cannot create {}: {error}", parent.display()))?;
+        }
+
+        fs::write(&file, content)
+            .map_err(|error| format!("Cannot write {}: {error}", file.display()))?;
+    }
+
+    Ok(())
+}
+
+/// Runs `git args` in `worktree` with `runner`.
+fn git(runner: &dyn Runner, worktree: &Path, args: &[&str]) -> Result<(), String> {
+    runner.run(worktree, "git", args).map(drop)
+}
+
+/// The counter of the folder `name` when it is `{base}-NN`.
+fn counter(name: &str, base: &str) -> Option<u32> {
+    let digits = name.strip_prefix(base)?.strip_prefix('-')?;
+
+    if digits.len() < 2 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+
+    digits.parse().ok()
+}
+
+/// The folder name `{base}-NN`.
+fn numbered(base: &str, counter: u32) -> String {
+    format!("{base}-{counter:02}")
+}
+
+/// The path of `name` under `spec_dir`.
+fn relative(spec_dir: &str, name: &str) -> String {
+    Path::new(spec_dir)
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The `repos` key `org/repo`.
+fn repo_key(org: &str, repo: &str) -> String {
+    format!("{org}/{repo}")
+}
+
+/// The last `/`-separated segment of `branch`.
+fn last_segment(branch: &str) -> &str {
+    branch.rsplit_once('/').map_or(branch, |(_, name)| name)
+}
+
+/// The refusal with `reason`.
+fn refused(reason: &str) -> CommitError {
+    CommitError::Refused(reason.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+    use std::sync::Mutex;
+
+    use jam_factory_store::FileRead;
+    use serde_json::json;
+
+    use super::*;
+    use crate::server::prs::SystemRunner;
+
+    const TODAY: &str = "2026-11-27";
+
+    /// Runs programs with `SystemRunner`, without the user and system git config.
+    struct IsolatedRunner;
+
+    impl Runner for IsolatedRunner {
+        fn run(&self, dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
+            let mut all = vec![
+                "GIT_CONFIG_GLOBAL=/dev/null",
+                "GIT_CONFIG_NOSYSTEM=1",
+                program,
+            ];
+            all.extend_from_slice(args);
+
+            SystemRunner { bin: None }.run(dir, "env", &all)
+        }
+    }
+
+    /// A store holding the files of one session, which counts its archives and fails them when `archive_failure` is set.
+    struct SessionStore {
+        files: BTreeMap<String, String>,
+        archives: Mutex<u32>,
+        archive_failure: Option<StoreError>,
+    }
+
+    impl SessionStore {
+        fn archives(&self) -> u32 {
+            *self.archives.lock().unwrap()
+        }
+    }
+
+    impl Store for SessionStore {
+        fn list_sessions(&self) -> Result<Vec<SessionEntry>, StoreError> {
+            unreachable!("lists no sessions")
+        }
+
+        fn list_files(&self, _s: &SessionRef) -> Result<Vec<String>, StoreError> {
+            Ok(self.files.keys().cloned().collect())
+        }
+
+        fn read_file(&self, s: &SessionRef, path: &str) -> Result<FileRead, StoreError> {
+            let content = self
+                .files
+                .get(path)
+                .cloned()
+                .ok_or_else(|| StoreError::NotFound(format!("{s}/{path} does not exist")))?;
+
+            Ok(FileRead {
+                content,
+                version: "v1".to_string(),
+            })
+        }
+
+        fn write_file(
+            &self,
+            _s: &SessionRef,
+            _path: &str,
+            _content: &str,
+            _expected_version: &str,
+        ) -> Result<String, StoreError> {
+            unreachable!("writes no file")
+        }
+
+        fn archive_session(&self, _s: &SessionRef) -> Result<(), StoreError> {
+            if let Some(failure) = &self.archive_failure {
+                return Err(failure.clone());
+            }
+
+            *self.archives.lock().unwrap() += 1;
+            Ok(())
+        }
+    }
+
+    /// A repo list with no main checkouts and fixed spec folders.
+    struct SpecRepos(BTreeMap<String, String>);
+
+    impl RepoList for SpecRepos {
+        fn paths(&self) -> Result<Vec<PathBuf>, String> {
+            Ok(Vec::new())
+        }
+
+        fn spec_dirs(&self) -> Result<BTreeMap<String, String>, String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// A main checkout on `main` and its linked worktree on `o/feature`, each with one commit.
+    struct Fixture {
+        main: PathBuf,
+        worktree: PathBuf,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        /// A store holding a session with `flow` on the branch `o/feature`, run in the folder `worktree`.
+        fn store(&self, flow: &str, worktree: &Path) -> SessionStore {
+            let session = json!({ "flow": flow, "branch": "o/feature", "worktree": worktree });
+
+            let files = [
+                ("session.json", session.to_string().as_str()),
+                ("request.md", "# Request"),
+                ("spec.md", "# Spec"),
+                ("runs.jsonl", "{}\n"),
+                ("round-1/reviews/independent-review.md", "# Review"),
+                (".lock", ""),
+            ]
+            .map(|(path, content)| (path.to_string(), content.to_string()));
+
+            SessionStore {
+                files: BTreeMap::from(files),
+                archives: Mutex::new(0),
+                archive_failure: None,
+            }
+        }
+
+        /// A store holding a build session run in the linked worktree.
+        fn build_store(&self) -> SessionStore {
+            self.store("build", &self.worktree)
+        }
+    }
+
+    /// The fixture in a new temporary folder, or `None` without git.
+    fn fixture() -> Option<Fixture> {
+        if Command::new("git").arg("--version").output().is_err() {
+            return None;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let main = root.join("o/r/main");
+        let worktree = root.join("o/r/feature");
+
+        git_out(&root, &["init", "-q", "-b", "main", "o/r/main"]);
+        git_out(&main, &["config", "user.name", "t"]);
+        git_out(&main, &["config", "user.email", "t@t"]);
+        git_out(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git_out(
+            &main,
+            &["worktree", "add", "-q", "-b", "o/feature", "../feature"],
+        );
+
+        Some(Fixture {
+            main,
+            worktree,
+            _dir: dir,
+        })
+    }
+
+    /// The spec folder `specs` of the repo `o/r`.
+    fn spec_dirs() -> BTreeMap<String, String> {
+        BTreeMap::from([("o/r".to_string(), "specs".to_string())])
+    }
+
+    /// The session the stores hold.
+    fn session() -> SessionRef {
+        SessionRef::new("o", "r", "feature", "session-20261127-0803-1211ac1").unwrap()
+    }
+
+    /// Commits and archives the session of `store` with the spec folders `spec_dirs`.
+    fn run(store: &SessionStore, spec_dirs: BTreeMap<String, String>) -> Result<(), CommitError> {
+        commit_and_archive(
+            store,
+            &SpecRepos(spec_dirs),
+            &IsolatedRunner,
+            &session(),
+            TODAY,
+        )
+    }
+
+    /// Runs `git args` in `dir`, without the user and system git config, and gives its stdout.
+    fn git_out(dir: &Path, args: &[&str]) -> String {
+        IsolatedRunner
+            .run(dir, "git", args)
+            .unwrap_or_else(|error| panic!("git {args:?}: {error}"))
+    }
+
+    /// The commit sha of HEAD in `dir`.
+    fn head(dir: &Path) -> String {
+        git_out(dir, &["rev-parse", "HEAD"])
+    }
+
+    /// The subject of the HEAD commit in `dir`.
+    fn subject(dir: &Path) -> String {
+        git_out(dir, &["log", "-1", "--format=%s"])
+            .trim()
+            .to_string()
+    }
+
+    /// The `--name-status` lines of the HEAD commit in `dir`, with renames.
+    fn changes(dir: &Path) -> Vec<String> {
+        let text = git_out(dir, &["show", "--name-status", "--format=", "-M", "HEAD"]);
+
+        text.lines().map(str::to_string).collect()
+    }
+
+    /// The output of `git status --porcelain` in `dir`.
+    fn status(dir: &Path) -> String {
+        git_out(dir, &["status", "--porcelain"])
+    }
+
+    /// Writes `content` to `path` under `dir` and commits it.
+    fn commit_file(dir: &Path, path: &str, content: &str) {
+        let file = dir.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, content).unwrap();
+
+        git_out(dir, &["add", "--", path]);
+        git_out(dir, &["commit", "-q", "-m", path]);
+    }
+
+    /// Writes the executable shell script `body` to `file`.
+    fn write_program(file: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, format!("#!/bin/sh\n{body}")).unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    /// The list entry of the session `id` of `o/r` with the `session.json` content `data`.
+    fn entry(id: &str, data: Value) -> SessionEntry {
+        SessionEntry {
+            org: "o".to_string(),
+            repo: "r".to_string(),
+            branch: "feature".to_string(),
+            session: id.to_string(),
+            category: Category::of(id).unwrap(),
+            data: Some(data),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn no_clash_has_no_counter() {
+        assert_eq!(
+            folder_name(&[], TODAY, "commit-specs"),
+            ("2026-11-27-commit-specs".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn first_clash_appends_01_to_the_existing_folder() {
+        let existing = strings(&["2026-11-27-commit-specs"]);
+
+        assert_eq!(
+            folder_name(&existing, TODAY, "commit-specs"),
+            (
+                "2026-11-27-commit-specs-02".to_string(),
+                Some((
+                    "2026-11-27-commit-specs".to_string(),
+                    "2026-11-27-commit-specs-01".to_string()
+                ))
+            )
+        );
+    }
+
+    #[test]
+    fn later_clash_takes_the_next_counter() {
+        let existing = strings(&["2026-11-27-commit-specs-01", "2026-11-27-commit-specs-02"]);
+
+        assert_eq!(
+            folder_name(&existing, TODAY, "commit-specs"),
+            ("2026-11-27-commit-specs-03".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn other_dates_and_branches_do_not_clash() {
+        let existing = strings(&["2026-11-26-commit-specs", "2026-11-27-other"]);
+
+        assert_eq!(
+            folder_name(&existing, TODAY, "commit-specs"),
+            ("2026-11-27-commit-specs".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn committable_for_build_and_vibe() {
+        for data in [
+            json!({ "flow": "build" }),
+            json!({ "flow": "vibe" }),
+            json!({}),
+        ] {
+            let entry = entry("session-1", data.clone());
+
+            assert!(committable(&entry, &spec_dirs()), "{data}");
+        }
+    }
+
+    #[test]
+    fn not_committable_otherwise() {
+        for flow in ["review", "walk", "lesson"] {
+            let entry = entry("session-1", json!({ "flow": flow }));
+
+            assert!(!committable(&entry, &spec_dirs()), "{flow}");
+        }
+
+        for id in ["review-1", "walk-1", "lesson-1"] {
+            let entry = entry(id, json!({ "flow": "build" }));
+
+            assert!(!committable(&entry, &spec_dirs()), "{id}");
+        }
+
+        let entry = entry("session-1", json!({ "flow": "build" }));
+
+        assert!(!committable(&entry, &BTreeMap::new()));
+    }
+
+    #[test]
+    fn commits_the_markdown_files() {
+        let Some(f) = fixture() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let store = f.build_store();
+
+        assert_eq!(run(&store, spec_dirs()), Ok(()));
+
+        assert_eq!(
+            subject(&f.worktree),
+            "docs: add the session files of feature"
+        );
+        assert_eq!(
+            changes(&f.worktree),
+            strings(&[
+                "A\tspecs/2026-11-27-feature/request.md",
+                "A\tspecs/2026-11-27-feature/round-1/reviews/independent-review.md",
+                "A\tspecs/2026-11-27-feature/spec.md",
+            ])
+        );
+
+        let review = f
+            .worktree
+            .join("specs/2026-11-27-feature/round-1/reviews/independent-review.md");
+        assert_eq!(fs::read_to_string(review).unwrap(), "# Review");
+
+        assert_eq!(status(&f.worktree), "");
+        assert_eq!(store.archives(), 1);
+    }
+
+    #[test]
+    fn first_clash_renames_and_adds() {
+        let Some(f) = fixture() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let store = f.build_store();
+        commit_file(&f.worktree, "specs/2026-11-27-feature/spec.md", "old spec");
+
+        assert_eq!(run(&store, spec_dirs()), Ok(()));
+
+        assert_eq!(
+            changes(&f.worktree),
+            strings(&[
+                "R100\tspecs/2026-11-27-feature/spec.md\tspecs/2026-11-27-feature-01/spec.md",
+                "A\tspecs/2026-11-27-feature-02/request.md",
+                "A\tspecs/2026-11-27-feature-02/round-1/reviews/independent-review.md",
+                "A\tspecs/2026-11-27-feature-02/spec.md",
+            ])
+        );
+        assert_eq!(status(&f.worktree), "");
+        assert_eq!(store.archives(), 1);
+    }
+
+    #[test]
+    fn later_clash_adds_the_next_counter() {
+        let Some(f) = fixture() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let store = f.build_store();
+        commit_file(&f.worktree, "specs/2026-11-27-feature-01/spec.md", "first");
+        commit_file(&f.worktree, "specs/2026-11-27-feature-02/spec.md", "second");
+
+        assert_eq!(run(&store, spec_dirs()), Ok(()));
+
+        assert_eq!(
+            changes(&f.worktree),
+            strings(&[
+                "A\tspecs/2026-11-27-feature-03/request.md",
+                "A\tspecs/2026-11-27-feature-03/round-1/reviews/independent-review.md",
+                "A\tspecs/2026-11-27-feature-03/spec.md",
+            ])
+        );
+    }
+
+    #[test]
+    fn other_changes_stay_out() {
+        let Some(f) = fixture() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let store = f.build_store();
+        commit_file(&f.worktree, "staged.txt", "a");
+        commit_file(&f.worktree, "unstaged.txt", "b");
+        fs::write(f.worktree.join("staged.txt"), "a2").unwrap();
+        git_out(&f.worktree, &["add", "staged.txt"]);
+        fs::write(f.worktree.join("unstaged.txt"), "b2").unwrap();
+
+        let before = status(&f.worktree);
+        assert_eq!(before, "M  staged.txt\n M unstaged.txt\n");
+
+        assert_eq!(run(&store, spec_dirs()), Ok(()));
+
+        let changes = changes(&f.worktree);
+        assert_eq!(changes.len(), 3, "{changes:?}");
+        assert!(
+            changes.iter().all(|change| change.starts_with("A\tspecs/")),
+            "{changes:?}"
+        );
+        assert_eq!(status(&f.worktree), before);
+    }
+
+    #[test]
+    fn wrong_branch_is_refused() {
+        let Some(f) = fixture() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let store = f.store("build", &f.main);
+        let before = head(&f.main);
+
+        let result = run(&store, spec_dirs());
+
+        assert!(matches!(result, Err(CommitError::Refused(_))), "{result:?}");
+        assert_eq!(head(&f.main), before);
+        assert!(!f.main.join("specs").exists());
+        assert_eq!(store.archives(), 0);
+    }
+
+    #[test]
+    fn missing_spec_dir_is_refused() {
+        let Some(f) = fixture() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let store = f.build_store();
+        let before = head(&f.worktree);
+
+        let result = run(&store, BTreeMap::new());
+
+        assert!(matches!(result, Err(CommitError::Refused(_))), "{result:?}");
+        assert_eq!(head(&f.worktree), before);
+        assert!(!f.worktree.join("specs").exists());
+        assert_eq!(store.archives(), 0);
+    }
+
+    #[test]
+    fn review_session_is_refused() {
+        let Some(f) = fixture() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let store = f.store("review", &f.worktree);
+
+        let result = run(&store, spec_dirs());
+
+        assert!(matches!(result, Err(CommitError::Refused(_))), "{result:?}");
+        assert!(!f.worktree.join("specs").exists());
+        assert_eq!(store.archives(), 0);
+    }
+
+    #[test]
+    fn clash_with_uncommitted_changes_is_refused() {
+        let Some(f) = fixture() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let store = f.build_store();
+        let old = f.worktree.join("specs/2026-11-27-feature");
+        commit_file(&f.worktree, "specs/2026-11-27-feature/spec.md", "old spec");
+        commit_file(&f.worktree, "specs/2026-11-27-feature/plan.md", "old plan");
+        fs::write(old.join("spec.md"), "staged spec").unwrap();
+        git_out(&f.worktree, &["add", "specs/2026-11-27-feature/spec.md"]);
+        fs::write(old.join("plan.md"), "unstaged plan").unwrap();
+        fs::write(old.join("notes.md"), "untracked notes").unwrap();
+
+        let before = (head(&f.worktree), status(&f.worktree));
+        assert_eq!(
+            before.1,
+            " M specs/2026-11-27-feature/plan.md\n\
+             M  specs/2026-11-27-feature/spec.md\n\
+             ?? specs/2026-11-27-feature/notes.md\n"
+        );
+
+        let result = run(&store, spec_dirs());
+
+        assert_eq!(
+            result,
+            Err(CommitError::Refused(
+                "specs/2026-11-27-feature has uncommitted changes. Commit or discard them first."
+                    .to_string()
+            ))
+        );
+        assert_eq!((head(&f.worktree), status(&f.worktree)), before);
+
+        for name in ["2026-11-27-feature-01", "2026-11-27-feature-02"] {
+            assert!(!f.worktree.join("specs").join(name).exists(), "{name}");
+        }
+
+        assert_eq!(store.archives(), 0);
+    }
+
+    #[test]
+    fn failed_commit_rolls_back() {
+        let Some(f) = fixture() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let store = f.build_store();
+        commit_file(&f.worktree, "specs/2026-11-27-feature/spec.md", "old spec");
+        fs::write(f.worktree.join("notes.txt"), "n").unwrap();
+        git_out(&f.worktree, &["add", "notes.txt"]);
+        write_program(
+            &f.main.join(".git/hooks/pre-commit"),
+            "echo 'hook says no' >&2\nexit 1\n",
+        );
+
+        let before = (head(&f.worktree), status(&f.worktree));
+
+        let result = run(&store, spec_dirs());
+
+        let Err(CommitError::Failed(reason)) = &result else {
+            panic!("{result:?}");
+        };
+        assert!(reason.contains("hook says no"), "{reason}");
+
+        let old = f.worktree.join("specs/2026-11-27-feature/spec.md");
+        assert_eq!(fs::read_to_string(old).unwrap(), "old spec");
+
+        for name in ["2026-11-27-feature-01", "2026-11-27-feature-02"] {
+            assert!(!f.worktree.join("specs").join(name).exists(), "{name}");
+        }
+
+        assert_eq!((head(&f.worktree), status(&f.worktree)), before);
+        assert_eq!(store.archives(), 0);
+    }
+
+    #[test]
+    fn archive_failure_keeps_the_commit() {
+        let Some(f) = fixture() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let mut store = f.build_store();
+        store.archive_failure = Some(StoreError::Io("the disk is full".to_string()));
+
+        let result = run(&store, spec_dirs());
+
+        assert_eq!(
+            result,
+            Err(CommitError::NotArchived(
+                "The files were committed, but the session was not archived: the disk is full"
+                    .to_string()
+            ))
+        );
+        assert_eq!(
+            subject(&f.worktree),
+            "docs: add the session files of feature"
+        );
+    }
+}

@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use jam_board_core::server::Server;
 use jam_board_core::server::dashboard::embedded;
-use jam_board_core::server::repos::FixedRepos;
+use jam_board_core::server::repos::{FixedRepos, RepoList};
 use jam_board_core::store::Store;
 use jam_board_core::version::BUILD_VERSION;
 use jam_factory_store::name::check_path;
@@ -227,6 +227,22 @@ const SESSION: &str = r#"{"id":"a","stage":"done","archived":false}"#;
 
 fn session_a() -> SessionRef {
     session("o", "stack", "a")
+}
+
+/// A repo list with no main checkouts, where `o/stack` has the spec folder `specs`.
+struct SpecRepos;
+
+impl RepoList for SpecRepos {
+    fn paths(&self) -> Result<Vec<PathBuf>, String> {
+        Ok(Vec::new())
+    }
+
+    fn spec_dirs(&self) -> Result<BTreeMap<String, String>, String> {
+        Ok(BTreeMap::from([(
+            "o/stack".to_string(),
+            "specs".to_string(),
+        )]))
+    }
 }
 
 /// A fixture whose store holds the session `o/stack/a`.
@@ -446,13 +462,59 @@ fn sessions_route_returns_the_entries() {
             {
                 "org": "o", "repo": "stack", "branch": "main", "session": "a", "category": "session",
                 "data": serde_json::from_str::<Value>(SESSION).unwrap(),
+                "committable": false,
             },
             {
                 "org": "p", "repo": "web", "branch": "main", "session": "b", "category": "session",
                 "error": error,
+                "committable": false,
             },
         ] })
     );
+}
+
+#[test]
+fn sessions_route_flags_committable_sessions() {
+    let store = Arc::new(FakeStore::default());
+    store.write(&session_a(), SESSION_FILE, SESSION);
+    store.write(
+        &session("o", "stack", "b"),
+        SESSION_FILE,
+        r#"{"flow":"walk"}"#,
+    );
+    store.write(
+        &session("p", "web", "c"),
+        SESSION_FILE,
+        r#"{"flow":"build"}"#,
+    );
+    let server = Server::start(store, Arc::new(SpecRepos), 0).unwrap();
+
+    let reply = get(server.port(), "/api/sessions");
+
+    assert_eq!(reply.status, 200);
+
+    let flags: Vec<Value> = reply.json()["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|session| session["committable"].clone())
+        .collect();
+    assert_eq!(flags, [json!(true), json!(false), json!(false)]);
+}
+
+#[test]
+fn commit_route_refuses_a_repo_without_a_spec_folder() {
+    let f = session_fixture();
+
+    let reply = post(f.port(), "/api/archive/o/stack/main/a/commit");
+
+    assert_eq!(reply.status, 409);
+    assert_eq!(
+        reply.header("Content-Type"),
+        Some("text/plain; charset=utf-8")
+    );
+    assert!(reply.text().contains("specDir"), "{}", reply.text());
+    assert_eq!(f.session_json(), SESSION);
 }
 
 #[test]
@@ -696,6 +758,7 @@ fn store_failure_is_500_with_the_message() {
         ("GET", "/api/files/o/stack/main/a"),
         ("GET", "/api/file/o/stack/main/a/session.json"),
         ("POST", "/api/archive/o/stack/main/a"),
+        ("POST", "/api/archive/o/stack/main/a/commit"),
         ("POST", "/api/open/zed/o/stack/main/a"),
     ] {
         let reply = request(f.port(), method, target, &[]);
@@ -757,6 +820,7 @@ fn foreign_origin_post_is_403() {
 
     for target in [
         "/api/archive/o/stack/main/a",
+        "/api/archive/o/stack/main/a/commit",
         "/api/open/zed/o/stack/main/a",
     ] {
         let reply = request(

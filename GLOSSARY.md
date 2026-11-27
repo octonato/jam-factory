@@ -4,7 +4,7 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 ## Workflow
 
-**Main checkout**: A repository clone listed in `repos` in `~/.jam-factory/config.json`. Jam Board lists it with its linked worktrees.
+**Main checkout**: A repository clone listed in `repos` in `~/.jam-factory/config.json`, at its `location`. Jam Board lists it with its linked worktrees.
 
 **Worktree**: A linked git worktree of a main checkout, in a sibling folder. It holds one feature branch.
 
@@ -19,7 +19,9 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Live session**: A session that is not archived. A branch holds at most one live build or vibe session and one live review session.
 
-**Archived session**: A session with `archived: true`. Jam Board hides it. Archive a session to start a new one of its type on the same branch.
+**Archived session**: A session with `archived: true`. Jam Board hides it. Archive a session to start a new one of its type on the same branch. Commit and archive also commits the session's Markdown files to the repo's spec folder.
+
+**Spec folder**: The folder of a repo, set by `specDir` in its `repos` entry, that receives the Markdown files of its committed sessions.
 
 ## Jam Board
 

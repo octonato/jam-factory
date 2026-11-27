@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use jam_factory_store::root::{resolve_github_repos, resolve_github_user, resolve_repos};
+use jam_factory_store::root::{RepoEntry, resolve_github_user, resolve_repo_entries};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -39,16 +39,30 @@ pub trait RepoList: Send + Sync {
     fn github_repos(&self) -> Result<BTreeMap<String, String>, String> {
         Ok(BTreeMap::new())
     }
+
+    /// The `specDir` of each local `org/repo` in the config that has one, or the reason they cannot be read.
+    fn spec_dirs(&self) -> Result<BTreeMap<String, String>, String> {
+        Ok(BTreeMap::new())
+    }
 }
 
-/// The repos, the GitHub user and the GitHub names of `~/.jam-factory/config.json` under `home`, read again on every call.
+/// The `repos` entries and the GitHub user of `~/.jam-factory/config.json` under `home`, read again on every call.
 pub struct ConfigRepos {
     pub home: PathBuf,
 }
 
+impl ConfigRepos {
+    /// The `repos` entries of the config, or the reason they cannot be read.
+    fn entries(&self) -> Result<Vec<RepoEntry>, String> {
+        resolve_repo_entries(&self.home).map_err(|error| error.to_string())
+    }
+}
+
 impl RepoList for ConfigRepos {
     fn paths(&self) -> Result<Vec<PathBuf>, String> {
-        resolve_repos(&self.home).map_err(|error| error.to_string())
+        let entries = self.entries()?;
+
+        Ok(entries.into_iter().map(|entry| entry.location).collect())
     }
 
     fn github_user(&self) -> Result<Option<String>, String> {
@@ -56,7 +70,21 @@ impl RepoList for ConfigRepos {
     }
 
     fn github_repos(&self) -> Result<BTreeMap<String, String>, String> {
-        resolve_github_repos(&self.home).map_err(|error| error.to_string())
+        let entries = self.entries()?;
+
+        Ok(entries
+            .into_iter()
+            .map(|entry| (entry.key, entry.github))
+            .collect())
+    }
+
+    fn spec_dirs(&self) -> Result<BTreeMap<String, String>, String> {
+        let entries = self.entries()?;
+
+        Ok(entries
+            .into_iter()
+            .filter_map(|entry| Some((entry.key, entry.spec_dir?)))
+            .collect())
     }
 }
 
@@ -484,11 +512,66 @@ mod tests {
             home: home.path().to_path_buf(),
         };
 
-        fs::write(&config, r#"{"repos": []}"#).unwrap();
+        fs::write(&config, r#"{"repos": {}}"#).unwrap();
         assert_eq!(repos.paths(), Ok(vec![]));
 
+        fs::write(
+            &config,
+            r#"{"repos": {"x/y": {"location": "/q/x/y/main"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(repos.paths(), Ok(vec![PathBuf::from("/q/x/y/main")]));
+    }
+
+    #[test]
+    fn config_repos_maps_github_and_spec_dirs() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".jam-factory").join("config.json");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(
+            &config,
+            r#"{"repos": {"x/y": {"location": "/q/x/y/main", "github": "o/n", "specDir": "specs"}, "a/b": {"location": "/q/a/b/main"}}}"#,
+        )
+        .unwrap();
+
+        let repos = ConfigRepos {
+            home: home.path().to_path_buf(),
+        };
+
+        assert_eq!(
+            repos.github_repos(),
+            Ok(BTreeMap::from([
+                ("a/b".to_string(), "a/b".to_string()),
+                ("x/y".to_string(), "o/n".to_string()),
+            ]))
+        );
+        assert_eq!(
+            repos.spec_dirs(),
+            Ok(BTreeMap::from([("x/y".to_string(), "specs".to_string())]))
+        );
+    }
+
+    #[test]
+    fn an_old_repos_list_is_a_top_level_error() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".jam-factory").join("config.json");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
         fs::write(&config, r#"{"repos": ["/x/y/main"]}"#).unwrap();
-        assert_eq!(repos.paths(), Ok(vec![PathBuf::from("/x/y/main")]));
+
+        let repos = ConfigRepos {
+            home: home.path().to_path_buf(),
+        };
+
+        let listed = repos_json(&repos);
+
+        assert_eq!(listed["repos"], json!([]));
+        assert!(
+            listed["error"]
+                .as_str()
+                .unwrap()
+                .contains("repos is a list; use an object keyed by org/repo"),
+            "{listed}"
+        );
     }
 
     #[test]
