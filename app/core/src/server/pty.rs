@@ -88,10 +88,18 @@ impl Pty {
             .try_clone_reader()
             .map_err(|error| error.to_string())?;
 
+        #[cfg(target_os = "macos")]
+        let child = {
+            let tty = master.tty_name().ok_or("the terminal has no name")?;
+            Box::new(super::spawn::spawn(&command, &tty)?)
+        };
+
+        #[cfg(not(target_os = "macos"))]
         let child = pair
             .slave
             .spawn_command(command)
             .map_err(|error| error.to_string())?;
+
         drop(pair.slave);
 
         let (sender, output) = mpsc::channel();
@@ -407,6 +415,22 @@ mod tests {
             assert!(Instant::now() < deadline, "{pid} still runs");
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_program_is_its_own_responsible_process() {
+        unsafe extern "C" {
+            fn responsibility_get_pid_responsible_for_pid(pid: libc::pid_t) -> libc::pid_t;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let pty = Pty::spawn(&sh("echo $$; exec sleep 60"), dir.path(), 80, 24).unwrap();
+        let pid: libc::pid_t = read_until(&pty, "\n").trim().parse().unwrap();
+
+        let responsible = unsafe { responsibility_get_pid_responsible_for_pid(pid) };
+
+        assert_eq!(responsible, pid);
     }
 
     #[test]

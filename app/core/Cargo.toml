@@ -11,6 +11,7 @@ name = "jam_board_core"
 chrono = "0.4"
 httparse = "1"
 jam-factory-store = { path = "../store" }
+libc = "0.2"
 percent-encoding = "2"
 portable-pty = "0.9"
 rmcp = { version = "~3.7", default-features = false, features = ["client", "transport-child-process"] }

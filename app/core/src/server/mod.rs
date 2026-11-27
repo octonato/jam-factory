@@ -28,6 +28,8 @@ pub mod open;
 pub mod prs;
 pub mod pty;
 pub mod repos;
+#[cfg(target_os = "macos")]
+mod spawn;
 pub mod terminal;
 pub mod terminals;
 pub mod worktrees;

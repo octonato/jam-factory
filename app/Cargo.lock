@@ -1566,6 +1566,7 @@ dependencies = [
  "chrono",
  "httparse",
  "jam-factory-store",
+ "libc",
  "percent-encoding",
  "portable-pty",
  "rmcp",
