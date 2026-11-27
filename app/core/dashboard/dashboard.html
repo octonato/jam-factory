@@ -11,8 +11,9 @@
 <style>
   /* Colors and fonts of the lesson stylesheet, app/store/assets/lesson/course.css. */
   :root {
-    --bg: #fffff8;
-    --surface: #ffffff;
+    --bg: #faf9f5;
+    --surface: #f5f4ed;
+    --button: #e8e6dc;
     --ink: #1d1d1b;
     --ink-2: #4a4943;
     --muted: #6b6b66;
@@ -35,6 +36,7 @@
     :root:not([data-theme="light"]) {
       --bg: #151513;
       --surface: #1d1d1a;
+      --button: #1d1d1a;
       --ink: #e8e6dc;
       --ink-2: #c4c1b5;
       --muted: #a19e92;
@@ -51,6 +53,7 @@
   :root[data-theme="dark"] {
     --bg: #151513;
     --surface: #1d1d1a;
+    --button: #1d1d1a;
     --ink: #e8e6dc;
     --ink-2: #c4c1b5;
     --muted: #a19e92;
@@ -136,7 +139,7 @@
     padding: 2px 8px;
     color: var(--ink-2);
     font: inherit;
-    background: var(--surface);
+    background: var(--button);
     border: 1px solid var(--line);
     border-radius: 6px;
     cursor: pointer;
@@ -166,7 +169,7 @@
     color: var(--ink-2);
     font: inherit;
     font-size: 0.857rem;
-    background: var(--surface);
+    background: var(--button);
     border: 1px solid var(--line);
     border-radius: 999px;
     cursor: pointer;
@@ -454,7 +457,7 @@
     padding: 4px 12px;
     color: var(--ink-2);
     font: inherit;
-    background: var(--surface);
+    background: var(--button);
     border: 1px solid var(--line);
     border-radius: 6px;
     cursor: pointer;
@@ -1107,7 +1110,7 @@
     color: var(--ink-2);
     font: inherit;
     font-size: 0.8rem;
-    background: var(--surface);
+    background: var(--button);
     border: 1px solid var(--line);
     border-radius: 6px;
     cursor: pointer;
