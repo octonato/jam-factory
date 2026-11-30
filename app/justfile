@@ -4,16 +4,9 @@ server_label := "io.github.octonato.jam-factory.server"
 default:
     @just --list --unsorted
 
-# clean up the release binary and the app bundle
+# Remove the whole Cargo target directory.
 clean:
-    #!/usr/bin/env bash
-    if [ -f target/release/jam-board ]; then
-        rm target/release/jam-board
-    fi
-
-    if [ -d target/release/bundle ]; then
-        rm -rf target/release/bundle
-    fi
+    cargo clean
 
 # format and lint the codebase (auto-fix)
 format:
@@ -36,7 +29,7 @@ build: check test
 # Run the gates, then install Jam Board, both servers and jb.
 install: build deploy
 
-# Copy the app bundle to /Applications and both servers and jb to ~/.local/bin, then reload the server agent.
+# Copy the app bundle to /Applications and both servers and jb to ~/.local/bin, reload the server agent, then clean the target directory.
 [private]
 deploy:
     #!/usr/bin/env bash
@@ -104,6 +97,8 @@ deploy:
 
     launchctl bootout "gui/$(id -u)/{{server_label}}" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$plist"
+
+    just clean
 
 # Stop the server agent and remove its plist and binary.
 uninstall-server:
