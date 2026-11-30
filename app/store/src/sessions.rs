@@ -245,9 +245,10 @@ impl Store {
         s: &SessionRef,
         fields: &Map<String, Value>,
     ) -> Result<String, StoreError> {
+        let dir = self.checked_dir(s)?;
         let _lock = self.lock(s)?;
 
-        files::rewrite(&self.dir(s), SESSION_FILE, |current| {
+        files::rewrite(&dir, SESSION_FILE, |current| {
             let Some(bytes) = current else {
                 return Err(files::file_not_found(s, SESSION_FILE));
             };
@@ -398,6 +399,7 @@ fn merge(data: &mut Map<String, Value>, fields: &Map<String, Value>) {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::os::unix::fs::symlink;
     use std::thread;
 
     use serde_json::json;
@@ -955,6 +957,31 @@ mod tests {
             assert_eq!(result.unwrap_err().code(), "bad_json", "{content:?}");
             assert_eq!(store.read_file(&s, SESSION_FILE).unwrap().content, content);
         }
+    }
+
+    #[test]
+    fn update_through_a_symlinked_session_json_is_forbidden() {
+        let (_root, store) = store();
+        let s = session("o", "r", "walk-1");
+        create(&store, &s);
+
+        let outside = tempfile::tempdir().unwrap();
+        let file = outside.path().join(SESSION_FILE);
+        let content = "{\"stage\": \"spec\"}\n";
+        fs::write(&file, content).unwrap();
+
+        let link = store.dir(&s).join(SESSION_FILE);
+        symlink(&file, &link).unwrap();
+
+        let update = fields(json!({ "stage": "plan" }));
+
+        assert_eq!(
+            store.update_session(&s, &update).unwrap_err().code(),
+            "forbidden"
+        );
+        assert_eq!(store.archive_session(&s).unwrap_err().code(), "forbidden");
+        assert_eq!(fs::read_to_string(&file).unwrap(), content);
+        assert!(link.is_symlink());
     }
 
     #[test]

@@ -264,17 +264,24 @@ fn commit(home: &Path, dir: &Path, lib: &str, readme: &str) {
     git(home, dir, &["commit", "-q", "-m", "change"]);
 }
 
-/// Returns a git repo with two commits, and writes a `session.json` whose `worktree` is that repo.
+/// Returns the main checkout of `o/r` in the config, a git repo with two commits, and writes a `session.json` whose `worktree` is that repo.
 /// The second commit changes lines 2 and 41 of `src/lib.rs`, and adds a run of four backticks to `README.md`.
-fn git_session(server: &mut Server) -> TempDir {
-    let repo = tempfile::tempdir().unwrap();
+fn git_session(server: &mut Server) -> PathBuf {
     let home = Arc::clone(&server.home);
+    let repo = home.path().join("Sources").join("o").join("r").join("main");
 
-    git(home.path(), repo.path(), &["init", "-q"]);
-    commit(home.path(), repo.path(), &lib_rs(&[]), "# R\n");
-    commit(home.path(), repo.path(), &lib_rs(&[2, 41]), "# R\n\n````\n");
+    fs::create_dir_all(&repo).unwrap();
+    fs::write(
+        home.path().join(".jam-factory").join("config.json"),
+        json!({ "repos": { "o/r": {} } }).to_string(),
+    )
+    .unwrap();
 
-    let session = json!({ "id": "s", "worktree": repo.path() });
+    git(home.path(), &repo, &["init", "-q"]);
+    commit(home.path(), &repo, &lib_rs(&[]), "# R\n");
+    commit(home.path(), &repo, &lib_rs(&[2, 41]), "# R\n\n````\n");
+
+    let session = json!({ "id": "s", "worktree": repo });
     server.ok(
         "write_file",
         in_session(json!({ "path": "session.json", "content": session.to_string() })),
@@ -890,7 +897,7 @@ fn append_diff_writes_git_output_verbatim() {
 
     let diff = git(
         server.home.path(),
-        repo.path(),
+        &repo,
         &[
             "diff",
             "--no-color",
@@ -961,19 +968,11 @@ fn append_diff_follows_a_file_renamed_by_its_new_path() {
     let repo = git_session(&mut server);
     let home = Arc::clone(&server.home);
 
-    git(
-        home.path(),
-        repo.path(),
-        &["mv", "src/lib.rs", "src/core.rs"],
-    );
-    fs::write(
-        repo.path().join("src").join("core.rs"),
-        lib_rs(&[2, 41, 45]),
-    )
-    .unwrap();
-    fs::write(repo.path().join("README.md"), "# Renamed\n").unwrap();
-    git(home.path(), repo.path(), &["add", "."]);
-    git(home.path(), repo.path(), &["commit", "-q", "-m", "rename"]);
+    git(home.path(), &repo, &["mv", "src/lib.rs", "src/core.rs"]);
+    fs::write(repo.join("src").join("core.rs"), lib_rs(&[2, 41, 45])).unwrap();
+    fs::write(repo.join("README.md"), "# Renamed\n").unwrap();
+    git(home.path(), &repo, &["add", "."]);
+    git(home.path(), &repo, &["commit", "-q", "-m", "rename"]);
 
     let diff_args = |lines: Value| {
         in_session(json!({

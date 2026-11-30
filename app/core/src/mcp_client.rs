@@ -12,14 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A store that calls the tools of a `jam-factory-mcp` child process.
+//! A store that calls the tools of a `jam-factory-mcp` child process, and a `jam-factory-mcp --http` child.
 
 use std::env;
 use std::ffi::OsStr;
+use std::net::{Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{self, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use jam_factory_store::{FileRead, SessionEntry, SessionRef, StoreError};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
@@ -39,8 +41,17 @@ type Client = RunningService<RoleClient, ()>;
 
 pub const MCP_BINARY: &str = "jam-factory-mcp";
 
+/// The flag that makes `jam-factory-mcp` serve over HTTP.
+const HTTP_FLAG: &str = "--http";
+
 /// The longest wait for the stderr of a server child that failed to start.
 const STDERR_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The longest wait for the HTTP child to accept connections on its port.
+const LISTEN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The pause between two checks of a starting HTTP child.
+const LISTEN_POLL: Duration = Duration::from_millis(20);
 
 /// A server child and the MCP client on its stdio.
 struct Child {
@@ -193,6 +204,98 @@ impl Store for McpStore {
     }
 }
 
+/// A `jam-factory-mcp --http` child that exits when its stdin closes, killed and reaped on drop.
+pub struct McpHttpChild {
+    child: process::Child,
+
+    /// The child's stdin, open while this value lives.
+    _stdin: process::ChildStdin,
+}
+
+impl McpHttpChild {
+    /// Runs `{program} --http` with a stdin pipe and the board's stderr, and waits until it listens on `port`.
+    pub fn spawn(program: &Path, port: u16) -> Result<McpHttpChild, String> {
+        McpHttpChild::spawn_with_home(program, port, None)
+    }
+
+    /// Runs `{program} --http` like `spawn`, with `HOME` set to `home` when given.
+    fn spawn_with_home(
+        program: &Path,
+        port: u16,
+        home: Option<&Path>,
+    ) -> Result<McpHttpChild, String> {
+        let mut command = process::Command::new(program);
+        command
+            .arg(HTTP_FLAG)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::inherit());
+
+        if let Some(home) = home {
+            command.env("HOME", home);
+        }
+
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("Cannot start {} {HTTP_FLAG}: {e}", program.display()))?;
+
+        let stdin = child.stdin.take().expect("the child's stdin is piped");
+
+        let mut child = McpHttpChild {
+            child,
+            _stdin: stdin,
+        };
+
+        child.wait_until_listening(program, port)?;
+
+        Ok(child)
+    }
+
+    /// Waits until `127.0.0.1:{port}` accepts a connection, and fails when the child exits or `LISTEN_TIMEOUT` passes.
+    fn wait_until_listening(&mut self, program: &Path, port: u16) -> Result<(), String> {
+        let start = Instant::now();
+
+        loop {
+            let exited = self
+                .child
+                .try_wait()
+                .map_err(|e| format!("Cannot check {} {HTTP_FLAG}: {e}", program.display()))?;
+
+            if let Some(status) = exited {
+                return Err(format!(
+                    "{} {HTTP_FLAG} exited with {status}",
+                    program.display()
+                ));
+            }
+
+            if TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok() {
+                return Ok(());
+            }
+
+            if start.elapsed() > LISTEN_TIMEOUT {
+                return Err(format!(
+                    "{} {HTTP_FLAG} did not listen on 127.0.0.1:{port} within {} seconds",
+                    program.display(),
+                    LISTEN_TIMEOUT.as_secs()
+                ));
+            }
+
+            thread::sleep(LISTEN_POLL);
+        }
+    }
+
+    /// Blocks until the child exits, and returns its status.
+    pub fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        self.child.wait()
+    }
+}
+
+impl Drop for McpHttpChild {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// Finds `jam-factory-mcp` in `{home}/.local/bin`, else in the first folder of `path_var` that has it.
 pub fn find_mcp_binary(home: &Path, path_var: Option<&OsStr>) -> Option<PathBuf> {
     let local = home.join(".local").join("bin").join(MCP_BINARY);
@@ -321,6 +424,7 @@ fn field<T: DeserializeOwned>(reply: &mut Value, name: &str) -> Result<T, StoreE
 mod tests {
     use std::ffi::OsString;
     use std::fs;
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
     use std::process::Command;
     use std::thread;
     use std::time::{Duration, Instant};
@@ -337,6 +441,24 @@ mod tests {
         let binary = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/jam-factory-mcp");
 
         binary.is_file().then_some(binary)
+    }
+
+    /// A free port on `127.0.0.1`.
+    fn free_port() -> u16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+
+        listener.local_addr().unwrap().port()
+    }
+
+    /// A temp home folder whose config file is `config`.
+    fn home_with_config(config: &str) -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        let config_dir = home.path().join(root::CONFIG_DIR);
+
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(config_dir.join(root::CONFIG_FILE), config).unwrap();
+
+        home
     }
 
     /// A temp folder holding `server`, a script that logs each start to the file `$starts` and runs `body`.
@@ -524,6 +646,77 @@ mod tests {
             .unwrap();
 
         assert!(error.contains(&reason), "{error}");
+    }
+
+    #[test]
+    fn the_http_child_serves_and_dies_on_drop() {
+        let Some(binary) = server_binary() else {
+            eprintln!("skipped: jam-factory-mcp is not built");
+            return;
+        };
+
+        let port = free_port();
+        let home = home_with_config(&format!(r#"{{ "mcpPort": {port} }}"#));
+
+        let child = McpHttpChild::spawn_with_home(&binary, port, Some(home.path())).unwrap();
+
+        assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok());
+
+        drop(child);
+
+        assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+    }
+
+    #[test]
+    fn an_http_child_that_exits_at_once_fails_to_spawn() {
+        let Some(binary) = server_binary() else {
+            eprintln!("skipped: jam-factory-mcp is not built");
+            return;
+        };
+
+        let port = free_port();
+        let home = home_with_config(&format!(
+            r#"{{ "mcpPort": {port}, "allowedHosts": ["a:1"] }}"#
+        ));
+
+        let error = McpHttpChild::spawn_with_home(&binary, port, Some(home.path()))
+            .err()
+            .unwrap();
+
+        assert!(error.contains(&binary.display().to_string()), "{error}");
+        assert!(error.contains("exited"), "{error}");
+    }
+
+    #[test]
+    fn an_http_child_that_never_listens_fails_to_spawn() {
+        let server = FakeServer::new("exec cat\n");
+        let port = free_port();
+
+        let error = McpHttpChild::spawn(&server.program(), port).err().unwrap();
+
+        assert!(error.contains("did not listen"), "{error}");
+        assert!(error.contains(&port.to_string()), "{error}");
+    }
+
+    #[test]
+    fn wait_returns_when_the_http_child_dies() {
+        let Some(binary) = server_binary() else {
+            eprintln!("skipped: jam-factory-mcp is not built");
+            return;
+        };
+
+        let port = free_port();
+        let home = home_with_config(&format!(r#"{{ "mcpPort": {port} }}"#));
+
+        let mut child = McpHttpChild::spawn_with_home(&binary, port, Some(home.path())).unwrap();
+        let pid = child.child.id().to_string();
+
+        let killed = Command::new("kill").args(["-9", &pid]).status().unwrap();
+        assert!(killed.success());
+
+        let status = child.wait().unwrap();
+
+        assert!(!status.success());
     }
 
     #[test]

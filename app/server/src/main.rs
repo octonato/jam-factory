@@ -12,17 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Serves the board on the port in `JAM_FACTORY_PORT` or `~/.jam-factory/config.json` until killed.
+//! Serves the board on the port in `JAM_FACTORY_PORT` or `~/.jam-factory/config.json` until killed or until the HTTP MCP exits.
 
 use std::env;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::thread;
 
-use jam_board_core::mcp_client::{MCP_BINARY, McpStore, find_mcp_binary};
+use jam_board_core::mcp_client::{MCP_BINARY, McpHttpChild, McpStore, find_mcp_binary};
 use jam_board_core::server::Server;
 use jam_board_core::server::repos::ConfigRepos;
-use jam_factory_store::root::resolve_port;
+use jam_factory_store::root::{resolve_mcp_port, resolve_port};
 
 fn main() -> ExitCode {
     let Some(home) = env::home_dir() else {
@@ -38,6 +37,14 @@ fn main() -> ExitCode {
         }
     };
 
+    let mcp_port = match resolve_mcp_port(&home) {
+        Ok(port) => port,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
     let Some(program) = find_mcp_binary(&home, env::var_os("PATH").as_deref()) else {
         eprintln!(
             "Cannot find {MCP_BINARY} in ~/.local/bin or on PATH. Run `just install` in app/."
@@ -45,8 +52,16 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    let store = match McpStore::spawn(program) {
+    let store = match McpStore::spawn(program.clone()) {
         Ok(store) => store,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut mcp_http = match McpHttpChild::spawn(&program, mcp_port) {
+        Ok(child) => child,
         Err(error) => {
             eprintln!("{error}");
             return ExitCode::FAILURE;
@@ -63,7 +78,10 @@ fn main() -> ExitCode {
 
     eprintln!("Serving on http://127.0.0.1:{}", server.port());
 
-    loop {
-        thread::park();
+    match mcp_http.wait() {
+        Ok(status) => eprintln!("The HTTP MCP stopped with {status}"),
+        Err(error) => eprintln!("Cannot watch the HTTP MCP: {error}"),
     }
+
+    ExitCode::FAILURE
 }

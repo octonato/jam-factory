@@ -19,6 +19,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use jam_factory_store::git::GitMode;
 use jam_factory_store::sessions::SESSION_FILE;
 use jam_factory_store::{Category, SessionEntry, SessionRef, StoreError};
 use serde_json::Value;
@@ -182,7 +183,11 @@ fn target(
     };
 
     let head = runner
-        .run(&worktree, "git", &["rev-parse", "--abbrev-ref", "HEAD"])
+        .git(
+            &worktree,
+            GitMode::Safe,
+            &["rev-parse", "--abbrev-ref", "HEAD"],
+        )
         .map_err(CommitError::Refused)?;
     let head = head.trim();
 
@@ -260,7 +265,7 @@ fn ensure_unchanged(runner: &dyn Runner, worktree: &Path, folder: &str) -> Resul
         folder,
     ];
     let status = runner
-        .run(worktree, "git", &args)
+        .git(worktree, GitMode::Safe, &args)
         .map_err(CommitError::Failed)?;
 
     if status.trim().is_empty() {
@@ -287,7 +292,7 @@ fn commit(
     }
 
     if let Some((old, new)) = rename {
-        git(runner, worktree, &["mv", "--", old, new])?;
+        git(runner, worktree, GitMode::Safe, &["mv", "--", old, new])?;
     }
 
     let mut commit = vec!["commit", "-q", "-m", message, "--", folder];
@@ -296,8 +301,8 @@ fn commit(
     }
 
     let committed = write(&worktree.join(folder), files)
-        .and_then(|()| git(runner, worktree, &["add", "--", folder]))
-        .and_then(|()| git(runner, worktree, &commit));
+        .and_then(|()| git(runner, worktree, GitMode::Safe, &["add", "--", folder]))
+        .and_then(|()| git(runner, worktree, GitMode::NoHooks, &commit));
 
     let Err(reason) = committed else {
         return Ok(());
@@ -316,7 +321,12 @@ fn undo(
     folder: &str,
     rename: Option<&(String, String)>,
 ) -> Result<(), String> {
-    let reset = git(runner, worktree, &["reset", "-q", "--", folder]);
+    let reset = git(
+        runner,
+        worktree,
+        GitMode::Safe,
+        &["reset", "-q", "--", folder],
+    );
 
     let removed = match fs::remove_dir_all(worktree.join(folder)) {
         Err(error) if error.kind() != ErrorKind::NotFound => {
@@ -326,7 +336,7 @@ fn undo(
     };
 
     let moved = match rename {
-        Some((old, new)) => git(runner, worktree, &["mv", "--", new, old]),
+        Some((old, new)) => git(runner, worktree, GitMode::Safe, &["mv", "--", new, old]),
         None => Ok(()),
     };
 
@@ -350,9 +360,9 @@ fn write(folder: &Path, files: &[(String, String)]) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs `git args` in `worktree` with `runner`.
-fn git(runner: &dyn Runner, worktree: &Path, args: &[&str]) -> Result<(), String> {
-    runner.run(worktree, "git", args).map(drop)
+/// Runs `git args` in `mode` in `worktree` with `runner`.
+fn git(runner: &dyn Runner, worktree: &Path, mode: GitMode, args: &[&str]) -> Result<(), String> {
+    runner.git(worktree, mode, args).map(drop)
 }
 
 /// The counter of the folder `name` when it is `{base}-NN`.
@@ -411,15 +421,20 @@ mod tests {
     struct IsolatedRunner;
 
     impl Runner for IsolatedRunner {
-        fn run(&self, dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
+        fn run_with(
+            &self,
+            dir: &Path,
+            program: &str,
+            args: &[&str],
+            env: &[(&str, &str)],
+        ) -> Result<String, String> {
             let mut all = vec![
-                "GIT_CONFIG_GLOBAL=/dev/null",
-                "GIT_CONFIG_NOSYSTEM=1",
-                program,
+                ("GIT_CONFIG_GLOBAL", "/dev/null"),
+                ("GIT_CONFIG_NOSYSTEM", "1"),
             ];
-            all.extend_from_slice(args);
+            all.extend_from_slice(env);
 
-            SystemRunner { bin: None }.run(dir, "env", &all)
+            SystemRunner { bin: None }.run_with(dir, program, args, &all)
         }
     }
 
@@ -922,10 +937,7 @@ mod tests {
         commit_file(&f.worktree, "specs/2026-11-27-feature/spec.md", "old spec");
         fs::write(f.worktree.join("notes.txt"), "n").unwrap();
         git_out(&f.worktree, &["add", "notes.txt"]);
-        write_program(
-            &f.main.join(".git/hooks/pre-commit"),
-            "echo 'hook says no' >&2\nexit 1\n",
-        );
+        fs::write(f.main.join(".git/refs/heads/o/feature.lock"), "").unwrap();
 
         let before = (head(&f.worktree), status(&f.worktree));
 
@@ -934,7 +946,7 @@ mod tests {
         let Err(CommitError::Failed(reason)) = &result else {
             panic!("{result:?}");
         };
-        assert!(reason.contains("hook says no"), "{reason}");
+        assert!(reason.contains("o/feature.lock"), "{reason}");
 
         let old = f.worktree.join("specs/2026-11-27-feature/spec.md");
         assert_eq!(fs::read_to_string(old).unwrap(), "old spec");
@@ -945,6 +957,37 @@ mod tests {
 
         assert_eq!((head(&f.worktree), status(&f.worktree)), before);
         assert_eq!(store.archives(), 0);
+    }
+
+    #[test]
+    fn commit_runs_no_hook_or_fsmonitor_of_the_repo() {
+        let Some(f) = fixture() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let store = f.build_store();
+        let marker = f.main.join("marker");
+        let script = f.main.join(".git/marker.sh");
+        let body = format!("touch '{}'\nexit 1\n", marker.display());
+
+        write_program(&script, &body);
+        write_program(&f.main.join(".git/hooks/pre-commit"), &body);
+        git_out(
+            &f.main,
+            &["config", "core.fsmonitor", &script.to_string_lossy()],
+        );
+
+        let _ = IsolatedRunner.run(&f.worktree, "git", &["status", "--porcelain"]);
+        assert!(marker.exists(), "plain git runs the fsmonitor");
+        fs::remove_file(&marker).unwrap();
+
+        assert_eq!(run(&store, spec_dirs()), Ok(()));
+        assert!(!marker.exists());
+
+        assert_eq!(
+            subject(&f.worktree),
+            "docs: add the session files of feature"
+        );
     }
 
     #[test]

@@ -1,7 +1,8 @@
 {
   "mcpServers": {
     "jam-factory": {
-      "command": "jam-factory-mcp"
+      "type": "http",
+      "url": "${JAM_FACTORY_MCP_URL:-http://localhost:8732/mcp}"
     }
   }
 }

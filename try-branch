@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds this worktree's server and board, and runs them on their own port beside the installed board.
+# Builds this worktree's server and board, and runs them on their own ports beside the installed board.
 set -euo pipefail
 
 usage() {
@@ -7,7 +7,7 @@ usage() {
     exit 2
 }
 
-port=8732
+port=8740
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -22,18 +22,30 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || ((port > 65534)); then
+    echo "Error: the port must be a number from 1 to 65534." >&2
+    exit 2
+fi
+
+mcp_port=$((port + 1))
+
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 app="$root/app"
 logs="$root/.nogit/try-branch"
 log="$logs/server.log"
 
-# Tells whether something answers on the port.
+# Tells whether something answers on the given port.
 answers() {
-    (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null
+    (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
 
-if answers; then
+if answers "$port"; then
     echo "Error: port $port is in use. Pass another one with --port." >&2
+    exit 1
+fi
+
+if answers "$mcp_port"; then
+    echo "Error: port $mcp_port, the branch server's MCP port, is in use. Pass another port with --port." >&2
     exit 1
 fi
 
@@ -42,7 +54,7 @@ version="$("$app/version" build)"
 (cd "$app" && JAM_FACTORY_VERSION="$version" cargo build --release -p jam-factory-server -p jam-board)
 
 mkdir -p "$logs"
-JAM_FACTORY_PORT="$port" "$app/target/release/jam-factory-server" >"$log" 2>&1 &
+JAM_FACTORY_PORT="$port" JAM_FACTORY_MCP_PORT="$mcp_port" "$app/target/release/jam-factory-server" >"$log" 2>&1 &
 server=$!
 
 stop_server() {
@@ -54,7 +66,7 @@ trap stop_server EXIT
 trap 'exit 130' INT TERM
 
 for _ in $(seq 1 100); do
-    if answers; then
+    if answers "$port"; then
         break
     fi
 
@@ -67,11 +79,11 @@ for _ in $(seq 1 100); do
     sleep 0.1
 done
 
-if ! answers; then
+if ! answers "$port"; then
     echo "Error: the branch server does not answer on port $port. See $log." >&2
     exit 1
 fi
 
-echo "Branch server v$version on http://127.0.0.1:$port/dashboard.html, log in $log"
+echo "Branch server v$version on http://127.0.0.1:$port/dashboard.html, MCP on http://127.0.0.1:$mcp_port/mcp, log in $log"
 
 JAM_FACTORY_PORT="$port" "$app/target/release/jam-board"

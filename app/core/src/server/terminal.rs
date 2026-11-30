@@ -89,7 +89,7 @@ fn terminal_route(request: &Request) -> bool {
     segments(&request.target) == ["", "api", "terminal"]
 }
 
-/// Upgrades `request` on `stream` and runs its program in the worktree that its path names.
+/// Upgrades `request` on `stream` and runs its program in the worktree that its path names, through the terminal wrapper of `repos`.
 pub fn serve(
     store: &dyn Store,
     repos: &dyn RepoList,
@@ -99,9 +99,17 @@ pub fn serve(
 ) {
     if terminal_route(request) {
         let shell = env::var_os("SHELL");
-        serve_worktree_with(repos, terminals, request, stream, shell.as_deref());
-    } else {
-        serve_with(store, request, stream, &lazygit());
+        return serve_worktree_with(repos, terminals, request, stream, shell.as_deref());
+    }
+
+    match repos.terminal_wrapper() {
+        Ok(wrapper) => serve_with(
+            store,
+            request,
+            stream,
+            &wrapped(lazygit(), wrapper.as_deref()),
+        ),
+        Err(reason) => refuse(request, stream, reason),
     }
 }
 
@@ -120,7 +128,8 @@ pub fn serve_with(store: &dyn Store, request: &Request, stream: TcpStream, progr
     });
 }
 
-/// Upgrades `request` on `stream` and shows the terminal `id` of its query, or opens a terminal that runs its `program` in the configured worktree at its `path`.
+/// Upgrades `request` on `stream` and shows the terminal `id` of its query, or opens a terminal that runs its `program`
+/// through the terminal wrapper of `repos` in the configured worktree at its `path`.
 pub fn serve_worktree_with(
     repos: &dyn RepoList,
     terminals: &Terminals,
@@ -132,9 +141,14 @@ pub fn serve_worktree_with(
         return attach(terminals, &id, request, stream);
     }
 
+    let wrapper = match repos.terminal_wrapper() {
+        Ok(wrapper) => wrapper,
+        Err(reason) => return refuse(request, stream, reason),
+    };
+
     let kind = query_field(&request.target, "program").unwrap_or_default();
 
-    let Some(program) = program_for(&kind, shell) else {
+    let Some(program) = program_for(&kind, shell, wrapper.as_deref()) else {
         let _ = Response::error(400).write_to(&mut stream);
         return;
     };
@@ -177,19 +191,43 @@ fn attach(terminals: &Terminals, id: &str, request: &Request, stream: TcpStream)
     });
 }
 
-/// The program named `name`: the login shell `shell` for `shell`, Claude in that interactive login shell for `claude`, or lazygit for `lazygit`.
-fn program_for(name: &str, shell: Option<&OsStr>) -> Option<Program> {
-    match name {
-        "shell" => Some(Program {
+/// Upgrades `request` on `stream` and closes it with 1011 and `reason`.
+fn refuse(request: &Request, stream: TcpStream, reason: String) {
+    bridge(request, stream, |_, _| Err(reason));
+}
+
+/// The program named `name`, run through `wrapper` when set: the login shell `shell` for `shell`,
+/// Claude in that interactive login shell for `claude`, or lazygit for `lazygit`.
+fn program_for(name: &str, shell: Option<&OsStr>, wrapper: Option<&[String]>) -> Option<Program> {
+    let program = match name {
+        "shell" => Program {
             name: login_shell(shell),
             args: vec!["-l".to_string()],
-        }),
-        "claude" => Some(Program {
+        },
+        "claude" => Program {
             name: login_shell(shell),
             args: ["-l", "-i", "-c", "claude"].map(str::to_string).to_vec(),
-        }),
-        "lazygit" => Some(lazygit()),
-        _ => None,
+        },
+        "lazygit" => lazygit(),
+        _ => return None,
+    };
+
+    Some(wrapped(program, wrapper))
+}
+
+/// The command `wrapper` with the name and the arguments of `program` after its own arguments, or `program` without a wrapper.
+fn wrapped(program: Program, wrapper: Option<&[String]>) -> Program {
+    let Some((name, args)) = wrapper.and_then(<[String]>::split_first) else {
+        return program;
+    };
+
+    let mut args = args.to_vec();
+    args.push(program.name);
+    args.extend(program.args);
+
+    Program {
+        name: name.clone(),
+        args,
     }
 }
 
@@ -422,10 +460,26 @@ mod tests {
     use super::*;
     use crate::server::fake_store::FakeStore;
     use crate::server::http::read_request;
-    use crate::server::repos::FixedRepos;
+    use crate::server::repos::{ConfigRepos, FixedRepos};
 
     const TIMEOUT: Duration = Duration::from_secs(5);
     const TARGET: &str = "/api/lazygit/o/stack/main/a";
+
+    /// Main checkouts with a fixed terminal wrapper.
+    struct WrappedRepos {
+        paths: Vec<PathBuf>,
+        wrapper: Result<Option<Vec<String>>, String>,
+    }
+
+    impl RepoList for WrappedRepos {
+        fn paths(&self) -> Result<Vec<PathBuf>, String> {
+            Ok(self.paths.clone())
+        }
+
+        fn terminal_wrapper(&self) -> Result<Option<Vec<String>>, String> {
+            self.wrapper.clone()
+        }
+    }
 
     /// The program `sh -c script`.
     fn sh(script: &str) -> Program {
@@ -477,9 +531,35 @@ mod tests {
         socket
     }
 
+    /// A client socket on `target`, which `serve` answers with `store` and `repos` on another thread.
+    fn connect_served(
+        store: FakeStore,
+        repos: impl RepoList + 'static,
+        target: &str,
+    ) -> WebSocket<TcpStream> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request(&mut stream).unwrap();
+            serve(&store, &repos, &Terminals::default(), &request, stream);
+        });
+
+        let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+
+        let uri = format!("ws://127.0.0.1:{port}{target}").parse().unwrap();
+        let client = ClientRequestBuilder::new(uri)
+            .with_header("Origin", format!("http://127.0.0.1:{port}"));
+
+        let (socket, _) = tungstenite::client(client, stream).unwrap();
+        socket
+    }
+
     /// A client socket on `target`, which `serve_worktree_with` answers with `repos` and `shell` on another thread, or the status that refuses it.
     fn connect_worktree(
-        repos: FixedRepos,
+        repos: impl RepoList + 'static,
         target: &str,
         shell: &Path,
     ) -> Result<WebSocket<TcpStream>, u16> {
@@ -489,7 +569,7 @@ mod tests {
     /// A client socket on `target`, which `serve_worktree_with` answers with `terminals`, `repos` and `shell` on another thread, or the status that refuses it.
     fn connect_terminals(
         terminals: Arc<Terminals>,
-        repos: FixedRepos,
+        repos: impl RepoList + 'static,
         target: &str,
         shell: &Path,
     ) -> Result<WebSocket<TcpStream>, u16> {
@@ -671,7 +751,8 @@ mod tests {
     #[test]
     fn program_for_maps_names() {
         let program = |name: &str, shell: Option<&str>| {
-            program_for(name, shell.map(OsStr::new)).map(|program| (program.name, program.args))
+            program_for(name, shell.map(OsStr::new), None)
+                .map(|program| (program.name, program.args))
         };
         let login = |name: &str| Some((name.to_string(), vec!["-l".to_string()]));
         let claude = |name: &str| {
@@ -689,6 +770,32 @@ mod tests {
         assert_eq!(program("lazygit", Some("/bin/bash")), lazygit);
         assert_eq!(program("vim", None), None);
         assert_eq!(program("vim", Some("/bin/bash")), None);
+    }
+
+    #[test]
+    fn program_for_runs_every_name_through_the_wrapper() {
+        let program = |name: &str, wrapper: &[&str]| {
+            let wrapper: Vec<String> = wrapper.iter().map(|part| part.to_string()).collect();
+
+            program_for(name, Some(OsStr::new("/bin/bash")), Some(&wrapper))
+                .map(|program| (program.name, program.args))
+        };
+        let sb = |args: &[&str]| {
+            let args = args.iter().map(|arg| arg.to_string()).collect();
+            Some(("sb".to_string(), args))
+        };
+
+        assert_eq!(program("shell", &["sb"]), sb(&["/bin/bash", "-l"]));
+        assert_eq!(
+            program("claude", &["sb"]),
+            sb(&["/bin/bash", "-l", "-i", "-c", "claude"])
+        );
+        assert_eq!(program("lazygit", &["sb"]), sb(&["lazygit"]));
+        assert_eq!(
+            program("shell", &["sb", "--vm", "a b"]),
+            sb(&["--vm", "a b", "/bin/bash", "-l"])
+        );
+        assert_eq!(program("vim", &["sb"]), None);
     }
 
     #[test]
@@ -853,6 +960,92 @@ mod tests {
         let mut socket = connect_worktree(repos, &target, &shell).unwrap();
 
         read_until(&mut socket, &linked.to_string_lossy());
+    }
+
+    #[test]
+    fn terminal_runs_the_shell_through_the_wrapper() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, linked)) = repo_with_worktree(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let shell = stub_shell(dir.path());
+        let wrap = dir.path().join("wrap");
+        write_program(&wrap, "echo \"wrapped $*\"\nexec \"$@\"");
+
+        let repos = WrappedRepos {
+            paths: vec![main],
+            wrapper: Ok(Some(vec![wrap.to_string_lossy().into_owned()])),
+        };
+        let target = terminal_target(&linked, "shell");
+        let mut socket = connect_worktree(repos, &target, &shell).unwrap();
+
+        let bytes = read_until(&mut socket, &linked.to_string_lossy());
+        let text = String::from_utf8_lossy(&bytes);
+
+        assert!(
+            text.contains(&format!("wrapped {} -l", shell.display())),
+            "{text}"
+        );
+        assert!(dir.path().join("ran").exists());
+    }
+
+    #[test]
+    fn a_bad_terminal_wrapper_refuses_the_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, linked)) = repo_with_worktree(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let shell = stub_shell(dir.path());
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".jam-factory/config.json");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+
+        let text = json!({ "repos": { "o/r": { "location": main } }, "terminalWrapper": [] });
+        fs::write(&config, text.to_string()).unwrap();
+
+        let repos = ConfigRepos {
+            home: home.path().to_path_buf(),
+        };
+        let target = terminal_target(&linked, "shell");
+        let mut socket = connect_worktree(repos, &target, &shell).unwrap();
+        let (code, reason) = close_of(&mut socket);
+
+        assert_eq!(code, 1011);
+        assert!(
+            reason.starts_with("Cannot read terminalWrapper"),
+            "{reason}"
+        );
+        assert!(!dir.path().join("ran").exists());
+    }
+
+    #[test]
+    fn lazygit_runs_through_the_wrapper() {
+        let dir = tempfile::tempdir().unwrap();
+        let wrap = dir.path().join("wrap");
+        write_program(&wrap, "echo \"wrapped $*\"");
+
+        let repos = WrappedRepos {
+            paths: vec![],
+            wrapper: Ok(Some(vec![wrap.to_string_lossy().into_owned()])),
+        };
+        let mut socket = connect_served(store(dir.path()), repos, TARGET);
+
+        read_until(&mut socket, "wrapped lazygit");
+    }
+
+    #[test]
+    fn a_bad_terminal_wrapper_refuses_lazygit() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let repos = WrappedRepos {
+            paths: vec![],
+            wrapper: Err("bad wrapper".to_string()),
+        };
+        let mut socket = connect_served(store(dir.path()), repos, TARGET);
+
+        assert_eq!(close_of(&mut socket), (1011, "bad wrapper".to_string()));
     }
 
     #[test]

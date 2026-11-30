@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
+use jam_factory_store::git::GitMode;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -53,8 +54,26 @@ static CACHE: LazyLock<PrCache> = LazyLock::new(PrCache::default);
 
 /// Runs a program in a folder and waits for it to exit.
 pub trait Runner: Send + Sync {
+    /// Runs `program` with `args` and the added environment `env` in `dir`, giving its stdout, or its trimmed stderr, exit status or start error on failure.
+    fn run_with(
+        &self,
+        dir: &Path,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Result<String, String>;
+
     /// Runs `program` with `args` in `dir`, giving its stdout, or its trimmed stderr, exit status or start error on failure.
-    fn run(&self, dir: &Path, program: &str, args: &[&str]) -> Result<String, String>;
+    fn run(&self, dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
+        self.run_with(dir, program, args, &[])
+    }
+
+    /// Runs git with the options and the environment of `mode` and `args` in `dir`, as `run` does.
+    fn git(&self, dir: &Path, mode: GitMode, args: &[&str]) -> Result<String, String> {
+        let all = [mode.options().as_slice(), args].concat();
+
+        self.run_with(dir, "git", &all, mode.env())
+    }
 }
 
 /// Runs programs with `std::process::Command`, with `bin` first and the Homebrew folders last on `PATH`.
@@ -81,11 +100,18 @@ impl SystemRunner {
 }
 
 impl Runner for SystemRunner {
-    fn run(&self, dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
+    fn run_with(
+        &self,
+        dir: &Path,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Result<String, String> {
         let output = Command::new(program)
             .args(args)
             .current_dir(dir)
             .env("PATH", self.path())
+            .envs(env.iter().copied())
             .output()
             .map_err(|error| error.to_string())?;
 
@@ -567,7 +593,7 @@ fn checkout(main: &Repo, number: u64, runner: &dyn Runner) -> Response {
     let reference = format!("refs/heads/{branch}");
     let verify = ["rev-parse", "--verify", "--quiet", &reference];
 
-    if runner.run(dir, "git", &verify).is_ok() {
+    if runner.git(dir, GitMode::Safe, &verify).is_ok() {
         let message = format!("Branch {branch} exists locally without a worktree");
         return text_response(409, &message);
     }
@@ -582,7 +608,7 @@ fn checkout(main: &Repo, number: u64, runner: &dyn Runner) -> Response {
     let folder_arg = folder.to_string_lossy();
     let add = ["worktree", "add", "--detach", &folder_arg, "HEAD"];
 
-    if let Err(error) = runner.run(dir, "git", &add) {
+    if let Err(error) = runner.git(dir, GitMode::NoHooks, &add) {
         return text_response(500, &error);
     }
 
@@ -594,7 +620,7 @@ fn checkout(main: &Repo, number: u64, runner: &dyn Runner) -> Response {
 
     if let Err(error) = runner.run(&folder, "gh", &gh_checkout) {
         let remove = ["worktree", "remove", "--force", &folder_arg];
-        let _ = runner.run(dir, "git", &remove);
+        let _ = runner.git(dir, GitMode::Safe, &remove);
 
         return text_response(500, &error);
     }
@@ -670,7 +696,13 @@ mod tests {
     }
 
     impl Runner for StubRunner {
-        fn run(&self, dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
+        fn run_with(
+            &self,
+            dir: &Path,
+            program: &str,
+            args: &[&str],
+            _env: &[(&str, &str)],
+        ) -> Result<String, String> {
             let call = (dir.to_path_buf(), program.to_string(), strings(args));
             self.calls.lock().unwrap().push(call);
 

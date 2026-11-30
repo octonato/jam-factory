@@ -47,6 +47,8 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Terminal item**: The bar item that shows the worktree's terminal tabs.
 
+**Terminal wrapper**: The command, set by `terminalWrapper` in `~/.jam-factory/config.json`, that runs every Jam Board terminal. An example is a script that runs the terminal in a VM.
+
 **Sidebar**: The left column of the worktree page while a session item is selected. It holds the session strip and the session timeline.
 
 **Session strip**: The facts of the selected session, as pills, and its archive button.

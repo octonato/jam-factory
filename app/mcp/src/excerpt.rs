@@ -16,15 +16,35 @@
 
 use std::fmt;
 use std::fs;
-use std::path::Path;
-use std::process::Command;
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
 use jam_factory_store::StoreError;
+use jam_factory_store::git::GitMode;
 
 const FILE_START: &str = "diff --git ";
 const HUNK_START: &str = "@@ ";
 const RENAME_LINES: [&str; 2] = ["rename from ", "rename to "];
 const MIN_TICKS: usize = 3;
+
+/// The open flag that refuses a symlink in any segment of the path.
+#[cfg(target_os = "macos")]
+const NO_SYMLINKS: i32 = libc::O_NOFOLLOW_ANY;
+
+/// The open flag that refuses a symlink in the last segment of the path.
+#[cfg(not(target_os = "macos"))]
+const NO_SYMLINKS: i32 = libc::O_NOFOLLOW;
+
+/// A checked worktree and the git folder that every git call on it uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worktree {
+    /// The canonical worktree folder.
+    pub path: PathBuf,
+
+    /// The canonical git folder of the worktree.
+    pub git_dir: PathBuf,
+}
 
 /// An excerpt failure, with the code the MCP tools report.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,7 +183,7 @@ pub fn check_repo_path(file: &str) -> Result<(), ExcerptError> {
 
 /// Returns the file sections of the git diff from `base` to `head` in `worktree` whose old or new path is in `files`.
 pub fn git_diff(
-    worktree: &Path,
+    worktree: &Worktree,
     base: &str,
     head: &str,
     files: &[String],
@@ -172,6 +192,7 @@ pub fn git_diff(
         "diff",
         "--no-color",
         "--no-ext-diff",
+        "--no-textconv",
         "-M",
         "--src-prefix=a/",
         "--dst-prefix=b/",
@@ -205,7 +226,7 @@ pub fn git_diff(
 /// Returns lines `start` to `end` of `file`, 1-based and each with its line ending.
 /// Reads the file in `worktree`, or at `git_ref` when set.
 pub fn code_lines(
-    worktree: &Path,
+    worktree: &Worktree,
     file: &str,
     start: u32,
     end: u32,
@@ -214,12 +235,16 @@ pub fn code_lines(
     let text = match git_ref {
         Some(git_ref) => git(
             worktree,
-            &["show", "--end-of-options", &format!("{git_ref}:{file}")],
+            &[
+                "show",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--end-of-options",
+                &format!("{git_ref}:{file}"),
+            ],
         )?,
 
-        None => fs::read(worktree.join(file))
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .map_err(|e| ExcerptError::GitFailed(format!("Cannot read {file}: {e}")))?,
+        None => read_inside(&worktree.path, file)?,
     };
 
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
@@ -232,6 +257,45 @@ pub fn code_lines(
     }
 
     Ok(lines[start as usize - 1..end as usize].concat())
+}
+
+/// Returns the text of `file` in `worktree`, or `forbidden` when it resolves outside `worktree`.
+fn read_inside(worktree: &Path, file: &str) -> Result<String, ExcerptError> {
+    let cannot_read = |e: io::Error| ExcerptError::GitFailed(format!("Cannot read {file}: {e}"));
+
+    let base = fs::canonicalize(worktree).map_err(cannot_read)?;
+    let path = fs::canonicalize(worktree.join(file)).map_err(cannot_read)?;
+
+    if !path.starts_with(&base) {
+        return Err(StoreError::Forbidden(format!(
+            "{file} resolves outside the worktree {}",
+            worktree.display()
+        ))
+        .into());
+    }
+
+    read_without_symlinks(&path, file)
+}
+
+/// Returns the text at `path`, the canonical path of `file`, or `forbidden` when a segment of `path` is a symlink.
+fn read_without_symlinks(path: &Path, file: &str) -> Result<String, ExcerptError> {
+    let cannot_read = |e: io::Error| ExcerptError::GitFailed(format!("Cannot read {file}: {e}"));
+
+    let mut opened = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(NO_SYMLINKS)
+        .open(path)
+        .map_err(|e| match e.raw_os_error() {
+            Some(libc::ELOOP) => {
+                StoreError::Forbidden(format!("{file} has a symlink in its path")).into()
+            }
+            _ => cannot_read(e),
+        })?;
+
+    let mut bytes = Vec::new();
+    opened.read_to_end(&mut bytes).map_err(cannot_read)?;
+
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Splits `text` before each line that starts with `prefix`.
@@ -364,11 +428,16 @@ fn meets((start, end): (u32, u32), ranges: &[(u32, u32)]) -> bool {
     ranges.iter().any(|&(from, to)| start <= to && from <= end)
 }
 
-/// Runs git with `args` in `worktree` and returns its stdout, or `git_failed` with git's message.
-fn git(worktree: &Path, args: &[&str]) -> Result<String, ExcerptError> {
-    let output = Command::new("git")
+/// Runs git in `GitMode::Safe` with `args` on the folder and git folder of `worktree`, and returns its stdout, or `git_failed` with git's message.
+pub(crate) fn git(worktree: &Worktree, args: &[&str]) -> Result<String, ExcerptError> {
+    let output = GitMode::Safe
+        .command()
         .arg("-C")
-        .arg(worktree)
+        .arg(&worktree.path)
+        .arg("--git-dir")
+        .arg(&worktree.git_dir)
+        .arg("--work-tree")
+        .arg(&worktree.path)
         .args(args)
         .output()
         .map_err(|e| ExcerptError::GitFailed(format!("Cannot run git: {e}")))?;
@@ -386,8 +455,11 @@ fn git(worktree: &Path, args: &[&str]) -> Result<String, ExcerptError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::process::Command;
 
     use tempfile::TempDir;
 
@@ -409,7 +481,7 @@ mod tests {
     }
 
     /// Runs git with `args` in `dir`, and panics when it fails.
-    fn git(dir: &Path, args: &[&str]) {
+    pub(crate) fn git(dir: &Path, args: &[&str]) {
         let output = Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
             .args(["-c", "commit.gpgsign=false"])
@@ -423,7 +495,7 @@ mod tests {
     }
 
     /// Writes `text` to `f.txt` in `dir` and commits it.
-    fn commit(dir: &Path, text: &str) {
+    pub(crate) fn commit(dir: &Path, text: &str) {
         fs::write(dir.join("f.txt"), text).unwrap();
         git(dir, &["add", "f.txt"]);
         git(dir, &["commit", "-q", "-m", "change"]);
@@ -436,6 +508,37 @@ mod tests {
         commit(dir.path(), old);
         commit(dir.path(), new);
         dir
+    }
+
+    /// Returns the worktree of the git repo in `dir`, with its `.git` folder.
+    pub(crate) fn main_worktree(dir: &Path) -> Worktree {
+        Worktree {
+            path: dir.to_path_buf(),
+            git_dir: dir.join(".git"),
+        }
+    }
+
+    /// Writes a script in `dir` that creates `dir/marker`, and returns the script and the marker.
+    pub(crate) fn marker_script(dir: &Path) -> (PathBuf, PathBuf) {
+        let script = dir.join("marker.sh");
+        let marker = dir.join("marker");
+        let body = format!("#!/bin/sh\ntouch '{}'\n", marker.display());
+
+        fs::write(&script, body).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        (script, marker)
+    }
+
+    /// Sets the textconv, diff command and external diff of every file in `worktree` to `script`.
+    pub(crate) fn set_diff_commands(worktree: &Worktree, script: &Path) {
+        for key in ["diff.evil.textconv", "diff.evil.command", "diff.external"] {
+            git(&worktree.path, &["config", key, script.to_str().unwrap()]);
+        }
+
+        let info = worktree.git_dir.join("info");
+        fs::create_dir_all(&info).unwrap();
+        fs::write(info.join("attributes"), "* diff=evil\n").unwrap();
     }
 
     fn files() -> Vec<String> {
@@ -566,7 +669,7 @@ mod tests {
     fn git_diff_reads_a_temp_repo() {
         let dir = repo("one\n", "two\n");
 
-        let diff = git_diff(dir.path(), "HEAD~1", "HEAD", &files()).unwrap();
+        let diff = git_diff(&main_worktree(dir.path()), "HEAD~1", "HEAD", &files()).unwrap();
 
         assert!(diff.starts_with("diff --git a/f.txt b/f.txt\n"), "{diff}");
         assert!(diff.contains("-one\n+two\n"), "{diff}");
@@ -587,8 +690,10 @@ mod tests {
         git(dir.path(), &["add", "."]);
         git(dir.path(), &["commit", "-q", "-m", "rename"]);
 
+        let worktree = main_worktree(dir.path());
+
         for file in ["g.txt", "f.txt"] {
-            let diff = git_diff(dir.path(), "HEAD~1", "HEAD", &[file.to_string()]).unwrap();
+            let diff = git_diff(&worktree, "HEAD~1", "HEAD", &[file.to_string()]).unwrap();
 
             assert!(diff.starts_with("diff --git a/f.txt b/g.txt\n"), "{diff}");
             assert!(
@@ -631,7 +736,7 @@ mod tests {
     fn git_diff_of_no_change_is_empty_diff() {
         let dir = repo("one\n", "two\n");
 
-        let error = git_diff(dir.path(), "HEAD", "HEAD", &files()).unwrap_err();
+        let error = git_diff(&main_worktree(dir.path()), "HEAD", "HEAD", &files()).unwrap_err();
 
         assert_eq!(error.code(), "empty_diff");
     }
@@ -640,7 +745,7 @@ mod tests {
     fn git_diff_of_a_bad_ref_is_git_failed() {
         let dir = repo("one\n", "two\n");
 
-        let error = git_diff(dir.path(), "nope", "HEAD", &files()).unwrap_err();
+        let error = git_diff(&main_worktree(dir.path()), "nope", "HEAD", &files()).unwrap_err();
 
         assert_eq!(error.code(), "git_failed");
     }
@@ -651,8 +756,10 @@ mod tests {
         let out = dir.path().join("out.txt");
         let option = format!("--output={}", out.display());
 
-        let diff = git_diff(dir.path(), &option, "HEAD", &files()).unwrap_err();
-        let code = code_lines(dir.path(), "f.txt", 1, 1, Some(&option)).unwrap_err();
+        let worktree = main_worktree(dir.path());
+
+        let diff = git_diff(&worktree, &option, "HEAD", &files()).unwrap_err();
+        let code = code_lines(&worktree, "f.txt", 1, 1, Some(&option)).unwrap_err();
 
         assert_eq!(diff.code(), "git_failed");
         assert_eq!(code.code(), "git_failed");
@@ -663,19 +770,146 @@ mod tests {
     fn code_lines_reads_the_worktree_and_a_ref() {
         let dir = repo("1\n2\n3\n4\n", "one\ntwo\nthree\nfour\n");
 
-        let now = code_lines(dir.path(), "f.txt", 2, 3, None).unwrap();
-        let before = code_lines(dir.path(), "f.txt", 2, 3, Some("HEAD~1")).unwrap();
+        let worktree = main_worktree(dir.path());
+
+        let now = code_lines(&worktree, "f.txt", 2, 3, None).unwrap();
+        let before = code_lines(&worktree, "f.txt", 2, 3, Some("HEAD~1")).unwrap();
 
         assert_eq!(now, "two\nthree\n");
         assert_eq!(before, "2\n3\n");
     }
 
     #[test]
+    fn git_reads_the_given_git_folder_and_not_the_git_file() {
+        let dir = repo("1\n", "mine\n");
+        let other = repo("2\n", "other\n");
+
+        let git_dir = dir.path().join("moved.git");
+        fs::rename(dir.path().join(".git"), &git_dir).unwrap();
+
+        let redirect = format!("gitdir: {}\n", other.path().join(".git").display());
+        fs::write(dir.path().join(".git"), redirect).unwrap();
+
+        let worktree = Worktree {
+            path: dir.path().to_path_buf(),
+            git_dir,
+        };
+
+        let lines = code_lines(&worktree, "f.txt", 1, 1, Some("HEAD")).unwrap();
+        let diff = git_diff(&worktree, "HEAD~1", "HEAD", &files()).unwrap();
+
+        assert_eq!(lines, "mine\n");
+        assert!(diff.contains("-1\n+mine\n"), "{diff}");
+    }
+
+    #[test]
+    fn git_diff_runs_no_diff_command_of_a_submodule() {
+        let sub = repo("one\n", "two\n");
+        let dir = repo("one\n", "two\n");
+        let tools = tempfile::tempdir().unwrap();
+        let (script, marker) = marker_script(tools.path());
+        let url = sub.path().to_str().unwrap();
+        let allow_file = "protocol.file.allow=always";
+
+        git(
+            dir.path(),
+            &["-c", allow_file, "submodule", "add", url, "sub"],
+        );
+        git(dir.path(), &["commit", "-q", "-m", "add sub"]);
+        git(&dir.path().join("sub"), &["checkout", "-q", "HEAD~1"]);
+        git(dir.path(), &["add", "sub"]);
+        git(dir.path(), &["commit", "-q", "-m", "move sub"]);
+        git(dir.path(), &["config", "diff.submodule", "diff"]);
+
+        let submodule = Worktree {
+            path: dir.path().join("sub"),
+            git_dir: dir.path().join(".git/modules/sub"),
+        };
+        set_diff_commands(&submodule, &script);
+
+        let sub_files = ["sub".to_string()];
+        let diff = git_diff(&main_worktree(dir.path()), "HEAD~1", "HEAD", &sub_files).unwrap();
+
+        assert!(diff.contains("Subproject commit"), "{diff}");
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn code_lines_at_a_commit_runs_no_command_of_the_repo() {
+        let dir = repo("one\n", "two\n");
+        let tools = tempfile::tempdir().unwrap();
+        let (script, marker) = marker_script(tools.path());
+        let worktree = main_worktree(dir.path());
+
+        let tree = super::git(&worktree, &["rev-parse", "HEAD^{tree}"]).unwrap();
+        let signed = tools.path().join("signed");
+        let object = format!(
+            "tree {}\nauthor t <t@t> 1 +0000\ncommitter t <t@t> 1 +0000\n\
+             gpgsig -----BEGIN PGP SIGNATURE-----\n \n -----END PGP SIGNATURE-----\n\nsigned\n",
+            tree.trim()
+        );
+        fs::write(&signed, object).unwrap();
+
+        let path = signed.to_str().unwrap();
+        let commit = super::git(&worktree, &["hash-object", "-t", "commit", "-w", path]).unwrap();
+        let commit = commit.trim();
+
+        let signing = [
+            ("log.showSignature", "true"),
+            ("gpg.program", script.to_str().unwrap()),
+        ];
+
+        for (key, value) in signing {
+            git(dir.path(), &["config", key, value]);
+        }
+
+        git(dir.path(), &["update-ref", "refs/heads/signed", commit]);
+        set_diff_commands(&worktree, &script);
+
+        // ":/signed|:f.txt" names the signed commit, not a file.
+        let lines = code_lines(&worktree, "f.txt", 1, 1, Some(":/signed|")).unwrap();
+
+        assert!(lines.starts_with(&format!("commit {commit}")), "{lines}");
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn code_lines_at_a_ref_fetches_no_missing_object() {
+        let dir = repo("one\n", "two\n");
+        let tools = tempfile::tempdir().unwrap();
+        let (script, marker) = marker_script(tools.path());
+        let worktree = main_worktree(dir.path());
+
+        let blob = super::git(&worktree, &["rev-parse", "HEAD:f.txt"]).unwrap();
+        let (folder, file) = blob.trim().split_at(2);
+        fs::remove_file(dir.path().join(".git/objects").join(folder).join(file)).unwrap();
+
+        let promisor = [
+            ("core.repositoryFormatVersion", "1"),
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.url", tools.path().to_str().unwrap()),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.uploadpack", script.to_str().unwrap()),
+        ];
+
+        for (key, value) in promisor {
+            git(dir.path(), &["config", key, value]);
+        }
+
+        let error = code_lines(&worktree, "f.txt", 1, 1, Some("HEAD")).unwrap_err();
+
+        assert_eq!(error.code(), "git_failed");
+        assert!(!marker.exists());
+    }
+
+    #[test]
     fn code_lines_refuses_bad_ranges() {
         let dir = repo("1\n2\n3\n4\n", "one\ntwo\nthree\nfour\n");
 
+        let worktree = main_worktree(dir.path());
+
         for (start, end) in [(0, 1), (3, 2), (1, 9)] {
-            let error = code_lines(dir.path(), "f.txt", start, end, None).unwrap_err();
+            let error = code_lines(&worktree, "f.txt", start, end, None).unwrap_err();
 
             assert_eq!(error.code(), "bad_range", "{start}-{end}");
         }
@@ -685,10 +919,64 @@ mod tests {
     fn code_lines_of_a_missing_file_is_git_failed() {
         let dir = repo("one\n", "two\n");
 
-        let in_worktree = code_lines(dir.path(), "gone.txt", 1, 1, None).unwrap_err();
-        let at_ref = code_lines(dir.path(), "gone.txt", 1, 1, Some("HEAD")).unwrap_err();
+        let worktree = main_worktree(dir.path());
+
+        let in_worktree = code_lines(&worktree, "gone.txt", 1, 1, None).unwrap_err();
+        let at_ref = code_lines(&worktree, "gone.txt", 1, 1, Some("HEAD")).unwrap_err();
 
         assert_eq!(in_worktree.code(), "git_failed");
         assert_eq!(at_ref.code(), "git_failed");
+    }
+
+    #[test]
+    fn code_lines_refuses_a_symlink_out_of_the_worktree() {
+        let dir = repo("one\n", "two\n");
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("secret"), "top secret\n").unwrap();
+
+        symlink(outside.path().join("secret"), dir.path().join("notes.txt")).unwrap();
+        symlink(outside.path(), dir.path().join("docs")).unwrap();
+
+        for file in ["notes.txt", "docs/secret"] {
+            let error = code_lines(&main_worktree(dir.path()), file, 1, 1, None).unwrap_err();
+
+            assert_eq!(error.code(), "forbidden", "{file}");
+            assert!(error.to_string().contains(file), "{error}");
+            assert!(!error.to_string().contains("top secret"), "{error}");
+        }
+    }
+
+    #[test]
+    fn code_lines_follows_a_symlink_inside_the_worktree() {
+        let dir = repo("1\n2\n", "one\ntwo\n");
+        fs::create_dir(dir.path().join("docs")).unwrap();
+        symlink("../f.txt", dir.path().join("docs/link.txt")).unwrap();
+
+        let lines = code_lines(&main_worktree(dir.path()), "docs/link.txt", 2, 2, None).unwrap();
+
+        assert_eq!(lines, "two\n");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_swapped_for_a_symlink_after_the_check_is_forbidden() {
+        let dir = repo("one\n", "two\n");
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("secret"), "top secret\n").unwrap();
+
+        let docs = dir.path().join("docs");
+        fs::create_dir(&docs).unwrap();
+        fs::write(docs.join("secret"), "public\n").unwrap();
+
+        let path = fs::canonicalize(docs.join("secret")).unwrap();
+
+        fs::remove_dir_all(&docs).unwrap();
+        symlink(outside.path(), &docs).unwrap();
+
+        let error = read_without_symlinks(&path, "docs/secret").unwrap_err();
+
+        assert_eq!(error.code(), "forbidden");
+        assert!(error.to_string().contains("docs/secret"), "{error}");
+        assert!(!error.to_string().contains("top secret"), "{error}");
     }
 }

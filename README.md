@@ -119,7 +119,7 @@ Antigravity invokes these skills with `/jam:take`, `/jam:verify`, and so on. The
 
 ### Factory setup
 
-The factory keeps session state in files outside your Git repositories. The `jam-factory-mcp` server owns those files. Each plugin starts it as the `jam-factory` MCP server. The skills read and write session files only through that server.
+The factory keeps session state in files outside your Git repositories. The `jam-factory-mcp` server owns those files. The Claude Code plugin reaches it over HTTP as the `jam-factory` MCP server. The other plugins start it on stdio under the same name. The skills read and write session files only through that server.
 
 Install the server from a clone of this repository. The build needs [rustup](https://rustup.rs/) and [mise](https://mise.jdx.dev/). `mise install` adds `just`, Node and the Tauri CLI:
 
@@ -151,6 +151,16 @@ just app::uninstall-server
 
 The environment variable `JAM_FACTORY_PORT` overrides `port` for `jam-factory-server` and Jam Board. It must be a number from 1 to 65535. `./try-branch` uses it to run a second server and board, as [Try a branch's board](#try-a-branchs-board) shows.
 
+`jam-factory-server` starts `jam-factory-mcp --http`, which serves the factory tools at `http://127.0.0.1:8732/mcp` while the server runs. The Claude Code plugin connects to it there. To serve it on another port, set `mcpPort` to a number from 1 to 65535. The environment variable `JAM_FACTORY_MCP_PORT` overrides `mcpPort`.
+
+The MCP answers only requests whose Host header is `127.0.0.1` or `localhost` with the MCP port. To accept another host name, such as the one a VM uses to reach the host, add it to `allowedHosts`. Each entry is a non-empty host name, without a `:` or a `/`. The MCP accepts it with the MCP port:
+
+```json
+{ "mcpPort": 9001, "allowedHosts": ["host.lima.internal"] }
+```
+
+The Claude Code plugin reads the MCP URL from the environment variable `JAM_FACTORY_MCP_URL`, `http://localhost:8732/mcp` by default. Set it when you change `mcpPort`, or when the agent runs in a VM, as [Run agents in a VM](#run-agents-in-a-vm) shows.
+
 To list main checkouts in the Jam Board pop-ups (⇧⌘B, ⇧⌘W and ⇧⌘G) and on its PRs pages, set `repos` to an object keyed by each repo's local `org/repo`:
 
 ```json
@@ -176,7 +186,17 @@ A bad key or value, an unknown field or a key that does not match its `location`
 - A `repos` list of paths gives `repos is a list; use an object keyed by org/repo, see the README`. Move each path into the `location` of its key.
 - A top-level `github` map gives `github moved into each repos entry`. Move each GitHub name into the `github` of its key.
 
+A session's `worktree` must be the main checkout of the `repos` entry for the session's `org/repo`, or one of that checkout's linked worktrees. `jam-factory-mcp` refuses any other path with the error `forbidden`. So add each repo you run sessions in to `repos`.
+
 The ⇧⌘B and ⇧⌘W pop-up lists each checkout with its linked worktrees. A worktree's page lists its live sessions and runs a shell or lazygit in each tab. When the worktree's branch has an open PR, the page's card is the PR's row as the PRs page shows it, with the reviewed and draft chips and the worktree's actions. `jam-factory-server` reads `repos` on each request, so a change to `repos` needs no restart.
+
+Jam Board runs each terminal on the host, in the worktree folder: a shell tab runs `$SHELL -l`, a Claude tab runs `$SHELL -l -i -c claude`, and a lazygit tab runs `lazygit`. To run every terminal through another command, such as a script that runs it in a VM, set `terminalWrapper` to that command and its arguments. Jam Board appends the terminal's program and arguments, and runs the result in the worktree folder. With this setting, a shell tab runs `sb $SHELL -l`:
+
+```json
+{ "terminalWrapper": ["sb"] }
+```
+
+`terminalWrapper` must be a non-empty list of non-empty strings. Jam Board finds the command on the `PATH` of `jam-factory-server`, then in `/opt/homebrew/bin` and `/usr/local/bin`. The launchd agent's `PATH` holds only the system folders, so save the command in one of these two folders, or give its absolute path. Jam Board reads `terminalWrapper` each time it opens a terminal, so a change applies to the next terminal. When `terminalWrapper` is not valid, Jam Board opens no terminal and shows the error in the tab.
 
 To create a worktree, press `b` on the PRs page of a main checkout. Enter the worktree name. Jam Board creates a new branch at the main checkout's HEAD in a sibling folder named after the worktree, then opens the worktree page. To prefix the branch with your GitHub user, set `githubUser`. With `"githubUser": "octonato"`, the name `rate-limit` gives the branch `octonato/rate-limit` in the folder `rate-limit`:
 
@@ -224,7 +244,7 @@ jb ~/Sources/octonato/jam-factory/rate-limit
 
 To remove a worktree, press `d` on its worktree page. Confirm in the dialog. Jam Board runs `git worktree remove`, which refuses a worktree with modified or untracked files. It then deletes the branch when it is merged, and closes the worktree's terminals. Jam Board then returns to the GitHub tab. A standalone window closes.
 
-Restart `jam-factory-server` after you change `root` or `port`:
+Restart `jam-factory-server` after you change `root`, `port`, `mcpPort` or `allowedHosts`:
 
 ```sh
 launchctl kickstart -k "gui/$(id -u)/io.github.octonato.jam-factory.server"
@@ -250,6 +270,109 @@ git switch -c my-feature
 ```
 
 Then invoke the factory with a description: `/jam:take Add rate limiting` in Claude Code or Antigravity, `$jam:take Add rate limiting` in Codex, or `/take Add rate limiting` in Gemini.
+
+### Run agents in a VM
+
+This example runs Claude Code and Codex in [Lima](https://lima-vm.io/) VMs that mount only your source trees. `jam-factory-server`, Jam Board, the factory and `jam-factory-mcp` stay on the host.
+
+Install Lima on the host:
+
+```sh
+brew install lima
+```
+
+Each VM mounts one source tree, writable, at its path on the host. This excerpt of `~/.lima/personal.yaml` mounts `~/Sources/octonato` in the VM `personal`:
+
+```yaml
+mounts:
+  - location: "~/Sources/octonato"
+    writable: true
+```
+
+Lima mounts each `location` at the same path in the VM. Lima's default template also mounts your home folder: leave that entry out. Create and start the VM, which Lima names after the file:
+
+```sh
+limactl start ~/.lima/personal.yaml
+```
+
+On the host, the script `sb` runs a command in the VM that mounts the current folder, or a shell there without a command. Save it as `sb` in `/usr/local/bin` or `/opt/homebrew/bin`, where both your shell and `jam-factory-server` find it. Make it executable:
+
+```sh
+#!/bin/sh
+# Runs a command, or a shell, in the Lima VM that mounts the current folder.
+
+case "$PWD/" in
+  "$HOME/Sources/akka/"*) vm=akka ;;
+  "$HOME/Sources/octonato/"*) vm=personal ;;
+  *)
+    echo "sb: $PWD is not in a VM's source tree" >&2
+    exit 1
+    ;;
+esac
+
+exec limactl shell --workdir "$PWD" "$vm" "$@"
+```
+
+Each `case` line maps a host folder to the VM that mounts it. Outside these folders, `sb` prints an error, exits with 1 and starts nothing.
+
+Run each agent through `sb`. Save this script as `claude` in a folder that comes first on your `PATH`, ahead of any real `claude`, and make it executable:
+
+```sh
+#!/bin/sh
+exec sb claude "$@"
+```
+
+Save the same script as `codex`, with `codex` in place of `claude`.
+
+Set up each VM from a shell in it, such as `limactl shell personal`:
+
+1. Install Claude Code and Codex, and log in to each.
+2. Install the jam plugin, as [Claude Code](#claude-code) and [Codex](#codex) show.
+3. Point the Claude Code plugin at the MCP on the host. Add this line to `~/.profile`, which the login shell of `limactl shell` reads:
+
+   ```sh
+   export JAM_FACTORY_MCP_URL=http://host.lima.internal:8732/mcp
+   ```
+
+4. Point Codex at the same MCP. Add this entry to `~/.codex/config.toml`:
+
+   ```toml
+   [mcp_servers.jam-factory]
+   url = "http://host.lima.internal:8732/mcp"
+   ```
+
+5. Install `lazygit`, and your host login shell at its host path, such as `/bin/zsh`. Jam Board's terminals run them in the VM.
+
+Lima forwards `host.lima.internal` to the host's `127.0.0.1`. With another `mcpPort`, use that port in both URLs.
+
+On the host, add the VM's host name to `allowedHosts` in `~/.jam-factory/config.json`, and make Jam Board run its terminals through `sb` with `terminalWrapper`:
+
+```json
+{ "allowedHosts": ["host.lima.internal"], "terminalWrapper": ["sb"] }
+```
+
+Restart `jam-factory-server` after you change `allowedHosts`. A change to `terminalWrapper` applies to the next terminal. A shell tab then runs `sb $SHELL -l`, and a Claude tab runs `claude` in the VM through `sb`.
+
+Through `host.lima.internal`, an agent in the VM reaches every loopback port of the host, so it can call `jam-factory-server` as well as the MCP. Jam Board limits what such a call can do on the host:
+
+- Jam Board's terminals run through `sb`, so a terminal runs in the VM of its worktree.
+- Jam Board's git calls turn off the repo's hooks and fsmonitor. Its local git calls also turn off the repo's pager, external diff and signature check, the system git config and every fetch.
+- Jam Board's open actions only open apps on your screen: IntelliJ, Zed, an iTerm tab or a GitHub page.
+
+The MCP reads and writes only these places:
+
+| Place | Read | Write |
+|---|---|---|
+| The session's own folder in the factory | yes | yes |
+| The session's worktree | yes | no |
+| Other sessions in the factory | yes | no |
+| Anything else | no | no |
+
+The MCP follows symlinks before it checks a path. It refuses any other access with the error `forbidden`.
+
+The VM sees only what it mounts. When the agent config links to a folder outside the source tree, mount that folder at its host path too. Examples are a symlinked skills folder, or the jam checkout that a local Codex marketplace points to.
+
+`jam-factory-server` starts the MCP, so the factory tools work only while `jam-factory-server` runs.
 
 ## Factory workflow: `/jam:take`
 
@@ -417,7 +540,7 @@ Adapted from the `teach` skill of https://github.com/mattpocock/skills (MIT). Se
 
 ```
 ~/.jam-factory/
-  config.json                    optional: { "root": "<root>", "port": <port>, "repos": { "<org/repo>": { "location": "<path>", "github": "<owner/name>", "specDir": "<folder>" }, ... }, "githubUser": "<login>", "githubSignInHosts": ["<host>", ...] }
+  config.json                    optional: { "root": "<root>", "port": <port>, "mcpPort": <port>, "allowedHosts": ["<host>", ...], "repos": { "<org/repo>": { "location": "<path>", "github": "<owner/name>", "specDir": "<folder>" }, ... }, "githubUser": "<login>", "githubSignInHosts": ["<host>", ...], "terminalWrapper": ["<command>", "<argument>", ...] }
 <root>/                          ~/.jam-factory/factory by default
   <org>/<repo>/sessions/<branch>/<session id>/
     session.json                 the session's mode, stage, round and counts
@@ -582,11 +705,11 @@ These files are for you, not for the project. Add `.nogit/` to your global gitig
 `./try-branch` runs a branch's `jam-factory-server` and Jam Board beside the installed ones. Run it at the root of the branch's worktree:
 
 ```sh
-./try-branch              # port 8732
-./try-branch --port 8740
+./try-branch              # port 8740, MCP port 8741
+./try-branch --port 8750  # port 8750, MCP port 8751
 ```
 
-It builds both in release mode in the worktree's `app/target`. It leaves `/Applications` and `~/.local/bin` untouched. It starts the branch server with `JAM_FACTORY_PORT` set to the port, and writes the server log to `.nogit/try-branch/server.log`. Once the server answers, it runs the branch board in the foreground on the same port. It stops the branch server when the board quits or on Ctrl+C.
+It builds both in release mode in the worktree's `app/target`. It leaves `/Applications` and `~/.local/bin` untouched. It starts the branch server with `JAM_FACTORY_PORT` set to the port and `JAM_FACTORY_MCP_PORT` set to the port plus one, and writes the server log to `.nogit/try-branch/server.log`. It stops with an error when either port is in use. Once the server answers, it runs the branch board in the foreground on the same port. It stops the branch server when the board quits or on Ctrl+C.
 
 The branch pair shares these with the installed board:
 

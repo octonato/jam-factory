@@ -15,7 +15,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
@@ -41,13 +41,20 @@ fn free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
-/// A temp home folder whose config file holds `port`.
+/// A temp home folder whose config file holds `port` and a free MCP port.
 fn home_with_port(port: u16) -> TempDir {
-    let home = tempfile::tempdir().unwrap();
-    let config = config_path(home.path());
+    let mcp_port = free_port();
 
-    fs::create_dir_all(config.parent().unwrap()).unwrap();
-    fs::write(&config, format!(r#"{{ "port": {port} }}"#)).unwrap();
+    home_with_config(&format!(r#"{{ "port": {port}, "mcpPort": {mcp_port} }}"#))
+}
+
+/// A temp home folder whose config file is `config`.
+fn home_with_config(config: &str) -> TempDir {
+    let home = tempfile::tempdir().unwrap();
+    let path = config_path(home.path());
+
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, config).unwrap();
 
     home
 }
@@ -62,6 +69,25 @@ fn link_mcp_binary(home: &Path, mcp: &Path) {
     fs::create_dir_all(&bin).unwrap();
 
     symlink(mcp, bin.join("jam-factory-mcp")).unwrap();
+}
+
+/// Writes a `jam-factory-mcp` script into `{home}/.local/bin` that runs `mcp`, and returns the file where its `--http` run writes its pid.
+fn link_pid_writing_mcp(home: &Path, mcp: &Path) -> PathBuf {
+    let bin = home.join(".local").join("bin");
+    fs::create_dir_all(&bin).unwrap();
+
+    let pid_file = home.join("http.pid");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = --http ]; then echo $$ > '{}'; fi\nexec '{}' \"$@\"\n",
+        pid_file.display(),
+        mcp.display()
+    );
+
+    let program = bin.join("jam-factory-mcp");
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+
+    pid_file
 }
 
 /// Starts the server on `home`, with a bare `PATH` and its stderr piped.
@@ -120,6 +146,26 @@ fn dashboard_status(port: u16) -> Option<u16> {
     status_line.split_whitespace().nth(1)?.parse().ok()
 }
 
+/// Whether something accepts connections on `127.0.0.1:{port}`.
+fn listening(port: u16) -> bool {
+    TcpStream::connect(("127.0.0.1", port)).is_ok()
+}
+
+/// Polls `condition` for up to `TIMEOUT`, and returns whether it held.
+fn eventually(condition: impl Fn() -> bool) -> bool {
+    let start = Instant::now();
+
+    while !condition() {
+        if start.elapsed() > TIMEOUT {
+            return false;
+        }
+
+        thread::sleep(POLL);
+    }
+
+    true
+}
+
 #[test]
 fn serves_the_dashboard_on_the_config_port() {
     let Some(mcp) = mcp_binary() else {
@@ -144,6 +190,83 @@ fn serves_the_dashboard_on_the_config_port() {
     child.wait().unwrap();
 
     assert_eq!(status, Some(200));
+}
+
+#[test]
+fn killing_the_server_stops_the_http_mcp() {
+    let Some(mcp) = mcp_binary() else {
+        eprintln!("skipped: jam-factory-mcp is not built");
+        return;
+    };
+
+    let port = free_port();
+    let mcp_port = free_port();
+    let home = home_with_config(&format!(r#"{{ "port": {port}, "mcpPort": {mcp_port} }}"#));
+    link_mcp_binary(home.path(), &mcp);
+
+    let mut child = start(home.path());
+    let served = eventually(|| listening(mcp_port));
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    assert!(served, "the HTTP MCP did not listen");
+    assert!(
+        eventually(|| !listening(mcp_port)),
+        "the HTTP MCP outlived the server"
+    );
+}
+
+#[test]
+fn the_server_exits_when_the_http_mcp_dies() {
+    let Some(mcp) = mcp_binary() else {
+        eprintln!("skipped: jam-factory-mcp is not built");
+        return;
+    };
+
+    let port = free_port();
+    let home = home_with_port(port);
+    let pid_file = link_pid_writing_mcp(home.path(), &mcp);
+
+    let mut child = start(home.path());
+
+    if !eventually(|| listening(port)) {
+        child.kill().unwrap();
+        panic!("the server did not listen");
+    }
+
+    let pid = fs::read_to_string(&pid_file).unwrap();
+    let killed = Command::new("kill")
+        .args(["-9", pid.trim()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+
+    let (status, stderr) = wait_for_exit(child);
+
+    assert!(!status.success(), "{stderr}");
+    assert!(stderr.contains("The HTTP MCP stopped"), "{stderr}");
+}
+
+#[test]
+fn bad_allowed_hosts_exit_with_an_error() {
+    let Some(mcp) = mcp_binary() else {
+        eprintln!("skipped: jam-factory-mcp is not built");
+        return;
+    };
+
+    let port = free_port();
+    let mcp_port = free_port();
+    let home = home_with_config(&format!(
+        r#"{{ "port": {port}, "mcpPort": {mcp_port}, "allowedHosts": ["a:1"] }}"#
+    ));
+    link_mcp_binary(home.path(), &mcp);
+
+    let (status, stderr) = wait_for_exit(start(home.path()));
+
+    assert!(!status.success(), "{stderr}");
+    assert!(stderr.contains("allowedHosts"), "{stderr}");
+    assert!(!stderr.contains("Serving on"), "{stderr}");
 }
 
 #[test]

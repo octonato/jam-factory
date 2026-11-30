@@ -19,6 +19,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use jam_factory_store::git::GitMode;
 use jam_factory_store::sessions::SESSION_FILE;
 
 use super::api::{
@@ -157,7 +158,8 @@ pub struct GitLister;
 
 impl Lister for GitLister {
     fn files(&self, worktree: &Path) -> Vec<String> {
-        let output = Command::new("git")
+        let output = GitMode::Safe
+            .command()
             .arg("-C")
             .arg(worktree)
             .args([
@@ -1140,6 +1142,30 @@ fi
             runner.calls.into_inner(),
             [zed(&f.worktree, &file_arg(&f.worktree, "Nope.scala", ""))]
         );
+    }
+
+    #[test]
+    fn git_lister_runs_no_fsmonitor_of_the_repo() {
+        let f = fixture();
+        if !track(&f.worktree, &["a/Foo.scala"]) {
+            eprintln!("skipped: git is missing");
+            return;
+        }
+        let outside = f.worktree.parent().unwrap();
+        let script = outside.join("marker.sh");
+        let marker = outside.join("marker");
+        write_program(&script, &format!("touch '{}'\n", marker.display()));
+        git(
+            &f.worktree,
+            &["config", "core.fsmonitor", &script.to_string_lossy()],
+        );
+
+        git(&f.worktree, &["status", "--porcelain"]);
+        assert!(marker.exists(), "plain git runs the fsmonitor");
+        fs::remove_file(&marker).unwrap();
+
+        assert_eq!(GitLister.files(&f.worktree), ["a/Foo.scala"]);
+        assert!(!marker.exists());
     }
 
     #[test]

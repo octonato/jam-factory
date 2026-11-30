@@ -14,7 +14,7 @@
 
 //! The MCP tools, each one store call or one worktree excerpt appended to a session file.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use jam_factory_store::sessions::SESSION_FILE;
@@ -27,7 +27,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::excerpt::{self, ExcerptError};
+use crate::access;
+use crate::excerpt::{self, ExcerptError, Worktree};
 
 /// A session named by its org, its repo, its branch and its id.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -236,13 +237,15 @@ impl SessionArgs {
 /// The MCP server of the factory folder.
 pub struct FactoryServer {
     store: Arc<Store>,
+    home: PathBuf,
     tool_router: ToolRouter<FactoryServer>,
 }
 
 impl FactoryServer {
-    pub fn new(store: Store) -> FactoryServer {
+    pub fn new(store: Store, home: PathBuf) -> FactoryServer {
         FactoryServer {
             store: Arc::new(store),
+            home,
             tool_router: FactoryServer::tool_router(),
         }
     }
@@ -292,14 +295,18 @@ impl FactoryServer {
     }
 
     #[tool(
-        description = "Creates a session folder `{category}-{YYYYMMDD-HHMM}-{head}` on the branch, or `review-pr{pr}-{YYYYMMDD-HHMM}-{head}` for a review with `pr`, with `fields` in its `session.json`. A `lesson` also gets `assets/course.css` and `assets/quiz.js`. Returns `org`, `repo`, `branch`, `session` and the version. A branch holds at most one live `session` and one live `review`. Fails with `exists` when the branch already holds a live one of the category."
+        description = "Creates a session folder `{category}-{YYYYMMDD-HHMM}-{head}` on the branch, or `review-pr{pr}-{YYYYMMDD-HHMM}-{head}` for a review with `pr`, with `fields` in its `session.json`. A `lesson` also gets `assets/course.css` and `assets/quiz.js`. Returns `org`, `repo`, `branch`, `session` and the version. A branch holds at most one live `session` and one live `review`. Fails with `exists` when the branch already holds a live one of the category. Fails with `forbidden` when `fields.worktree` is not the main checkout of `org/repo` in `~/.jam-factory/config.json` or one of its linked worktrees."
     )]
     async fn start_session(
         &self,
         Parameters(args): Parameters<StartSessionArgs>,
     ) -> CallToolResult {
+        let home = self.home.clone();
+
         self.run(move |store| {
             let category: Category = args.category.parse()?;
+
+            access::check_session_fields(&home, &args.org, &args.repo, &args.fields)?;
 
             let started = store.start_session(
                 &args.org,
@@ -379,9 +386,11 @@ impl FactoryServer {
     }
 
     #[tool(
-        description = "Appends the git diff of `files` from `base` to `head` in the session's worktree as a fenced diff block, keeping only the hunks that meet `lines` when given."
+        description = "Appends the git diff of `files` from `base` to `head` in the session's worktree as a fenced diff block, keeping only the hunks that meet `lines` when given. Fails with `forbidden` when the session's worktree is not a configured main checkout or one of its linked worktrees."
     )]
     async fn append_diff(&self, Parameters(args): Parameters<AppendDiffArgs>) -> CallToolResult {
+        let home = self.home.clone();
+
         self.run(move |store| {
             if args.files.is_empty() {
                 return Err(ExcerptError::BadPath("files is empty".to_string()));
@@ -392,7 +401,7 @@ impl FactoryServer {
             }
 
             let s = args.session_args.session_ref()?;
-            let worktree = worktree(store, &s)?;
+            let worktree = worktree(store, &home, &s)?;
             let diff = excerpt::git_diff(&worktree, &args.base, &args.head, &args.files)?;
 
             let body = match &args.lines {
@@ -407,14 +416,16 @@ impl FactoryServer {
     }
 
     #[tool(
-        description = "Appends lines `start` to `end` of a worktree file, or of the file at `ref`, as a fenced code block."
+        description = "Appends lines `start` to `end` of a worktree file, or of the file at `ref`, as a fenced code block. Fails with `forbidden` when the session's worktree is not a configured main checkout or one of its linked worktrees, or when the file resolves outside the worktree."
     )]
     async fn append_code(&self, Parameters(args): Parameters<AppendCodeArgs>) -> CallToolResult {
+        let home = self.home.clone();
+
         self.run(move |store| {
             excerpt::check_repo_path(&args.file)?;
 
             let s = args.session_args.session_ref()?;
-            let worktree = worktree(store, &s)?;
+            let worktree = worktree(store, &home, &s)?;
             let git_ref = args.git_ref.as_deref();
             let body = excerpt::code_lines(&worktree, &args.file, args.start, args.end, git_ref)?;
 
@@ -453,14 +464,19 @@ impl FactoryServer {
     }
 
     #[tool(
-        description = "Merges fields into an existing `session.json`. Sets `updated` to the current UTC time."
+        description = "Merges fields into an existing `session.json`. Sets `updated` to the current UTC time. Fails with `forbidden` when `fields.worktree` is not the main checkout of `org/repo` in `~/.jam-factory/config.json` or one of its linked worktrees."
     )]
     async fn update_session(
         &self,
         Parameters(args): Parameters<UpdateSessionArgs>,
     ) -> CallToolResult {
+        let home = self.home.clone();
+
         self.run(move |store| {
             let s = args.session_args.session_ref()?;
+
+            access::check_session_fields(&home, s.org(), s.repo(), &args.fields)?;
+
             let version = store.update_session(&s, &args.fields)?;
             Ok(json!({ "version": version }))
         })
@@ -487,17 +503,20 @@ impl ServerHandler for FactoryServer {
     }
 }
 
-/// Returns the string `worktree` of the `session.json` of `s`.
-fn worktree(store: &Store, s: &SessionRef) -> Result<PathBuf, ExcerptError> {
+/// Returns the checked `worktree` of the `session.json` of `s`, when `allowed_worktree` accepts it.
+fn worktree(store: &Store, home: &Path, s: &SessionRef) -> Result<Worktree, ExcerptError> {
     let session = store.read_file(s, SESSION_FILE)?;
 
     let data: Value = serde_json::from_str(&session.content)
         .map_err(|e| StoreError::BadJson(format!("{SESSION_FILE} does not parse: {e}")))?;
 
-    match data.get("worktree").and_then(Value::as_str) {
-        Some(worktree) => Ok(PathBuf::from(worktree)),
-        None => Err(StoreError::BadJson(format!("{SESSION_FILE} has no string worktree")).into()),
-    }
+    let Some(worktree) = data.get("worktree").and_then(Value::as_str) else {
+        return Err(StoreError::BadJson(format!("{SESSION_FILE} has no string worktree")).into());
+    };
+
+    let allowed = access::allowed_worktree(home, s.org(), s.repo(), Path::new(worktree))?;
+
+    Ok(allowed)
 }
 
 /// Returns the hunks of `diff` that meet `lines`, or `empty_diff` when none does.
@@ -526,4 +545,290 @@ fn error_reply(error: &ExcerptError) -> Value {
         "message": error.to_string(),
         "current_version": current_version,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use serde::de::DeserializeOwned;
+
+    use crate::access::tests::{checkout, home, linked};
+    use crate::excerpt::tests::{commit, git, main_worktree, marker_script, set_diff_commands};
+
+    const SECRET: &str = "top secret\n";
+
+    /// Returns a server on the default factory of `home`.
+    fn server(home: &Path) -> FactoryServer {
+        let store = Store::new(home.join(".jam-factory").join("factory"));
+
+        FactoryServer::new(store, home.to_path_buf())
+    }
+
+    fn params<T: DeserializeOwned>(value: Value) -> Parameters<T> {
+        Parameters(serde_json::from_value(value).unwrap())
+    }
+
+    fn fields(value: Value) -> Map<String, Value> {
+        match value {
+            Value::Object(fields) => fields,
+            _ => panic!("not an object: {value}"),
+        }
+    }
+
+    /// Returns the JSON reply of `result`, or the code of its error.
+    fn reply(result: CallToolResult) -> Result<Value, String> {
+        let text = result
+            .content
+            .first()
+            .and_then(ContentBlock::as_text)
+            .map(|content| content.text.clone())
+            .unwrap();
+
+        let value: Value = serde_json::from_str(&text).unwrap();
+
+        if result.is_error == Some(true) {
+            Err(value["code"].as_str().unwrap().to_string())
+        } else {
+            Ok(value)
+        }
+    }
+
+    /// Starts the session `o/r/main` through the store, with `worktree` in its `session.json`.
+    fn stored_session(server: &FactoryServer, worktree: &Path) -> Value {
+        let fields = fields(json!({ "worktree": worktree.to_str().unwrap() }));
+
+        let started = server
+            .store
+            .start_session(
+                "o",
+                "r",
+                "main",
+                Category::Session,
+                "3f00486",
+                None,
+                &fields,
+            )
+            .unwrap();
+
+        json!({ "org": "o", "repo": "r", "branch": "main", "session": started.session.session() })
+    }
+
+    fn session_data(server: &FactoryServer, session: &Value) -> Value {
+        let s = SessionRef::new("o", "r", "main", session["session"].as_str().unwrap()).unwrap();
+        let read = server.store.read_file(&s, SESSION_FILE).unwrap();
+
+        serde_json::from_str(&read.content).unwrap()
+    }
+
+    fn session_files(server: &FactoryServer, session: &Value) -> Vec<String> {
+        let s = SessionRef::new("o", "r", "main", session["session"].as_str().unwrap()).unwrap();
+
+        server.store.list_files(&s).unwrap()
+    }
+
+    fn with(session: &Value, more: Value) -> Value {
+        let mut merged = fields(session.clone());
+        merged.extend(fields(more));
+
+        Value::Object(merged)
+    }
+
+    fn start_args(worktree: &Path) -> Value {
+        json!({
+            "org": "o",
+            "repo": "r",
+            "branch": "main",
+            "category": "session",
+            "head": "3f00486",
+            "fields": { "worktree": worktree.to_str().unwrap() },
+        })
+    }
+
+    #[tokio::test]
+    async fn start_session_with_the_home_folder_is_forbidden() {
+        let home = home(&["o/r"]);
+        checkout(home.path(), "o/r");
+        let server = server(home.path());
+
+        let result = server.start_session(params(start_args(home.path()))).await;
+
+        assert_eq!(reply(result).unwrap_err(), "forbidden");
+
+        let sessions = server
+            .store
+            .list_sessions(&SessionFilter::default())
+            .unwrap();
+        assert!(sessions.is_empty(), "{sessions:?}");
+    }
+
+    #[tokio::test]
+    async fn start_session_with_a_configured_worktree_works() {
+        let home = home(&["o/r"]);
+        let main = checkout(home.path(), "o/r");
+        let feature = linked(&main, "feature");
+        let server = server(home.path());
+
+        let started = server.start_session(params(start_args(&feature))).await;
+        let session = reply(started).unwrap();
+
+        assert_eq!(
+            session_data(&server, &session)["worktree"],
+            feature.to_str().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn update_session_to_tmp_is_forbidden() {
+        let home = home(&["o/r"]);
+        let main = checkout(home.path(), "o/r");
+        let server = server(home.path());
+
+        let started = server.start_session(params(start_args(&main))).await;
+        let session = reply(started).unwrap();
+
+        let update = with(&session, json!({ "fields": { "worktree": "/tmp" } }));
+        let result = server.update_session(params(update)).await;
+
+        assert_eq!(reply(result).unwrap_err(), "forbidden");
+        assert_eq!(
+            session_data(&server, &session)["worktree"],
+            main.to_str().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn update_session_without_worktree_works_on_a_stale_session() {
+        let home = home(&["o/r"]);
+        checkout(home.path(), "o/r");
+        let server = server(home.path());
+        let session = stored_session(&server, home.path());
+
+        let update = with(&session, json!({ "fields": { "stage": "plan" } }));
+        let result = server.update_session(params(update)).await;
+
+        assert!(reply(result).is_ok());
+        assert_eq!(session_data(&server, &session)["stage"], "plan");
+    }
+
+    #[tokio::test]
+    async fn append_code_on_a_hand_edited_worktree_is_forbidden() {
+        let home = home(&["o/r"]);
+        checkout(home.path(), "o/r");
+        fs::write(home.path().join("secret.txt"), SECRET).unwrap();
+        let server = server(home.path());
+        let session = stored_session(&server, home.path());
+
+        let code = json!({ "path": "notes.md", "file": "secret.txt", "start": 1, "end": 1 });
+        let result = server.append_code(params(with(&session, code))).await;
+
+        assert_eq!(reply(result).unwrap_err(), "forbidden");
+        assert_eq!(session_files(&server, &session), [SESSION_FILE]);
+    }
+
+    #[tokio::test]
+    async fn append_diff_on_a_hand_edited_worktree_is_forbidden() {
+        let home = home(&["o/r"]);
+        checkout(home.path(), "o/r");
+        git(home.path(), &["init", "-q"]);
+        commit(home.path(), "one\n");
+        commit(home.path(), SECRET);
+        let server = server(home.path());
+        let session = stored_session(&server, home.path());
+
+        let diff =
+            json!({ "path": "notes.md", "base": "HEAD~1", "head": "HEAD", "files": ["f.txt"] });
+        let result = server.append_diff(params(with(&session, diff))).await;
+
+        assert_eq!(reply(result).unwrap_err(), "forbidden");
+        assert_eq!(session_files(&server, &session), [SESSION_FILE]);
+    }
+
+    #[tokio::test]
+    async fn append_code_and_diff_read_a_linked_worktree() {
+        let home = home(&["o/r"]);
+        let main = checkout(home.path(), "o/r");
+        let feature = linked(&main, "feature");
+        commit(&feature, "feature\n");
+        let server = server(home.path());
+        let session = stored_session(&server, &feature);
+
+        let code =
+            json!({ "path": "notes.md", "file": "f.txt", "start": 1, "end": 1, "ref": "HEAD" });
+        let diff =
+            json!({ "path": "notes.md", "base": "HEAD~1", "head": "HEAD", "files": ["f.txt"] });
+
+        assert!(reply(server.append_code(params(with(&session, code))).await).is_ok());
+        assert!(reply(server.append_diff(params(with(&session, diff))).await).is_ok());
+
+        let s = SessionRef::new("o", "r", "main", session["session"].as_str().unwrap()).unwrap();
+        let notes = server.store.read_file(&s, "notes.md").unwrap().content;
+
+        assert!(notes.contains("\nfeature\n"), "{notes}");
+        assert!(notes.contains("-one\n+feature\n"), "{notes}");
+    }
+
+    #[tokio::test]
+    async fn append_diff_runs_no_textconv_driver_of_the_repo() {
+        let home = home(&["o/r"]);
+        let main = checkout(home.path(), "o/r");
+        commit(&main, "two\n");
+        let (script, marker) = marker_script(home.path());
+        set_diff_commands(&main_worktree(&main), &script);
+        let server = server(home.path());
+        let session = stored_session(&server, &main);
+
+        let diff =
+            json!({ "path": "notes.md", "base": "HEAD~1", "head": "HEAD", "files": ["f.txt"] });
+
+        assert!(reply(server.append_diff(params(with(&session, diff))).await).is_ok());
+        assert!(!marker.exists());
+
+        let s = SessionRef::new("o", "r", "main", session["session"].as_str().unwrap()).unwrap();
+        let notes = server.store.read_file(&s, "notes.md").unwrap().content;
+
+        assert!(notes.contains("-one\n+two\n"), "{notes}");
+    }
+
+    #[tokio::test]
+    async fn append_code_through_a_symlinked_main_is_forbidden() {
+        let home = home(&["o/r"]);
+        fs::write(home.path().join("secret.txt"), SECRET).unwrap();
+        let main = home.path().join("Sources/o/r/main");
+        fs::create_dir_all(main.parent().unwrap()).unwrap();
+        symlink(home.path(), &main).unwrap();
+        let server = server(home.path());
+        let session = stored_session(&server, &main);
+
+        let code = json!({ "path": "notes.md", "file": "secret.txt", "start": 1, "end": 1 });
+        let result = server.append_code(params(with(&session, code))).await;
+
+        assert_eq!(reply(result).unwrap_err(), "forbidden");
+        assert_eq!(session_files(&server, &session), [SESSION_FILE]);
+    }
+
+    #[tokio::test]
+    async fn append_code_at_a_ref_through_a_git_file_is_forbidden() {
+        let home = home(&["o/r"]);
+        let main = checkout(home.path(), "o/r");
+        let xy = checkout(home.path(), "x/y");
+        commit(&xy, SECRET);
+
+        let git_dir = main.join(".git");
+        fs::remove_dir_all(&git_dir).unwrap();
+        fs::write(&git_dir, format!("gitdir: {}\n", xy.join(".git").display())).unwrap();
+
+        let server = server(home.path());
+        let session = stored_session(&server, &main);
+
+        let code =
+            json!({ "path": "notes.md", "file": "f.txt", "start": 1, "end": 1, "ref": "HEAD" });
+        let result = server.append_code(params(with(&session, code))).await;
+
+        assert_eq!(reply(result).unwrap_err(), "forbidden");
+        assert_eq!(session_files(&server, &session), [SESSION_FILE]);
+    }
 }

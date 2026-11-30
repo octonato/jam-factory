@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Finds the factory root, the server port, the repos, the GitHub user and the GitHub sign-in hosts from `~/.jam-factory/config.json`.
+//! Finds the factory root, the server port, the MCP port, the repos, the GitHub user, the GitHub sign-in hosts, the allowed hosts and the terminal wrapper from `~/.jam-factory/config.json`.
 
 use std::env;
 use std::ffi::OsString;
@@ -30,6 +30,8 @@ pub const CONFIG_FILE: &str = "config.json";
 pub const DEFAULT_ROOT: &str = "factory";
 pub const DEFAULT_PORT: u16 = 8731;
 pub const PORT_VAR: &str = "JAM_FACTORY_PORT";
+pub const DEFAULT_MCP_PORT: u16 = 8732;
+pub const MCP_PORT_VAR: &str = "JAM_FACTORY_MCP_PORT";
 
 /// A config file that cannot be read, with its path and the reason.
 #[derive(Debug, Error)]
@@ -39,14 +41,14 @@ pub struct RootError {
     pub reason: String,
 }
 
-/// A server port that cannot be read from the config file or from `JAM_FACTORY_PORT`.
+/// A server port that cannot be read from the config file or from the variable `name`.
 #[derive(Debug, Error)]
 pub enum PortError {
     #[error("Cannot read the server port from {}: {reason}", path.display())]
     Config { path: PathBuf, reason: String },
 
-    #[error("Cannot read the server port from {PORT_VAR}: {value:?} is not between 1 and 65535")]
-    Var { value: OsString },
+    #[error("Cannot read the server port from {name}: {value:?} is not between 1 and 65535")]
+    Var { name: &'static str, value: OsString },
 }
 
 /// A config file whose repos cannot be read, with its path and the reason.
@@ -62,9 +64,62 @@ struct RootConfig {
     root: Option<String>,
 }
 
+/// A config file whose allowed hosts cannot be read, with its path and the reason.
+#[derive(Debug, Error)]
+#[error("Cannot read allowedHosts from {}: {reason}", path.display())]
+pub struct AllowedHostsError {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+/// A port setting: its variable, its config field and its default.
+struct PortSetting {
+    var: &'static str,
+    field: &'static str,
+    default: u16,
+}
+
+const SERVER_PORT: PortSetting = PortSetting {
+    var: PORT_VAR,
+    field: "port",
+    default: DEFAULT_PORT,
+};
+
+const MCP_PORT: PortSetting = PortSetting {
+    var: MCP_PORT_VAR,
+    field: "mcpPort",
+    default: DEFAULT_MCP_PORT,
+};
+
 #[derive(Default, Deserialize)]
 struct PortConfig {
     port: Option<u16>,
+}
+
+#[derive(Default, Deserialize)]
+struct McpPortConfig {
+    #[serde(rename = "mcpPort")]
+    port: Option<u16>,
+}
+
+#[derive(Default, Deserialize)]
+struct AllowedHostsConfig {
+    #[serde(rename = "allowedHosts")]
+    hosts: Option<Vec<String>>,
+}
+
+/// A config file whose terminal wrapper cannot be read, with its path and the reason.
+#[derive(Debug, Error)]
+#[error("Cannot read terminalWrapper from {}: {reason}", path.display())]
+pub struct TerminalWrapperError {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+#[derive(Default, Deserialize)]
+struct TerminalWrapperConfig {
+    #[serde(rename = "terminalWrapper")]
+    wrapper: Option<Vec<String>>,
 }
 
 /// A config file whose GitHub user cannot be read, with its path and the reason.
@@ -151,8 +206,28 @@ pub fn resolve_port(home: &Path) -> Result<u16, PortError> {
 
 /// Returns the server port from `var`, else from the config for the home folder `home`.
 fn resolve_port_with(home: &Path, var: Option<OsString>) -> Result<u16, PortError> {
+    port_with(home, &SERVER_PORT, var, |config: PortConfig| config.port)
+}
+
+/// Returns the MCP port from `JAM_FACTORY_MCP_PORT`, else from the config for the home folder `home`.
+pub fn resolve_mcp_port(home: &Path) -> Result<u16, PortError> {
+    resolve_mcp_port_with(home, env::var_os(MCP_PORT_VAR))
+}
+
+/// Returns the MCP port from `var`, else from the config for the home folder `home`.
+fn resolve_mcp_port_with(home: &Path, var: Option<OsString>) -> Result<u16, PortError> {
+    port_with(home, &MCP_PORT, var, |config: McpPortConfig| config.port)
+}
+
+/// Returns the port of `setting` from `var`, else the one that `field` takes from the config for the home folder `home`.
+fn port_with<T: Default + DeserializeOwned>(
+    home: &Path,
+    setting: &PortSetting,
+    var: Option<OsString>,
+    field: impl FnOnce(T) -> Option<u16>,
+) -> Result<u16, PortError> {
     if let Some(value) = var {
-        return parse_port_var(value);
+        return parse_port_var(setting.var, value);
     }
 
     let path = home.join(CONFIG_DIR).join(CONFIG_FILE);
@@ -162,22 +237,25 @@ fn resolve_port_with(home: &Path, var: Option<OsString>) -> Result<u16, PortErro
         reason,
     };
 
-    let config: PortConfig = read_config(&path).map_err(error)?;
+    let config: T = read_config(&path).map_err(error)?;
 
-    match config.port {
-        None => Ok(DEFAULT_PORT),
-        Some(0) => Err(error("port 0 is not between 1 and 65535".to_string())),
+    match field(config) {
+        None => Ok(setting.default),
+        Some(0) => Err(error(format!(
+            "{} 0 is not between 1 and 65535",
+            setting.field
+        ))),
         Some(port) => Ok(port),
     }
 }
 
-/// Parses a `JAM_FACTORY_PORT` value as a port from 1 to 65535.
-fn parse_port_var(value: OsString) -> Result<u16, PortError> {
+/// Parses the value of the variable `name` as a port from 1 to 65535.
+fn parse_port_var(name: &'static str, value: OsString) -> Result<u16, PortError> {
     let port = value.to_str().and_then(|text| text.parse::<u16>().ok());
 
     match port {
         Some(port) if port != 0 => Ok(port),
-        _ => Err(PortError::Var { value }),
+        _ => Err(PortError::Var { name, value }),
     }
 }
 
@@ -334,6 +412,56 @@ pub fn resolve_sign_in_hosts(home: &Path) -> Result<Vec<String>, SignInHostsErro
     }
 
     Ok(hosts)
+}
+
+/// Returns the `allowedHosts` of the config for the home folder `home`.
+pub fn resolve_allowed_hosts(home: &Path) -> Result<Vec<String>, AllowedHostsError> {
+    let path = home.join(CONFIG_DIR).join(CONFIG_FILE);
+
+    let error = |reason: String| AllowedHostsError {
+        path: path.clone(),
+        reason,
+    };
+
+    let config: AllowedHostsConfig = read_config(&path).map_err(error)?;
+    let hosts = config.hosts.unwrap_or_default();
+
+    if let Some(host) = hosts.iter().find(|host| !is_allowed_host(host)) {
+        return Err(error(format!("host {host:?} is empty or holds a : or a /")));
+    }
+
+    Ok(hosts)
+}
+
+/// Tells whether `host` is a non-empty string without `:` or `/`.
+fn is_allowed_host(host: &str) -> bool {
+    !host.is_empty() && !host.contains([':', '/'])
+}
+
+/// Returns the `terminalWrapper` command of the config for the home folder `home`, or `None` when it is missing.
+pub fn resolve_terminal_wrapper(home: &Path) -> Result<Option<Vec<String>>, TerminalWrapperError> {
+    let path = home.join(CONFIG_DIR).join(CONFIG_FILE);
+
+    let error = |reason: String| TerminalWrapperError {
+        path: path.clone(),
+        reason,
+    };
+
+    let config: TerminalWrapperConfig = read_config(&path).map_err(error)?;
+
+    let Some(wrapper) = config.wrapper else {
+        return Ok(None);
+    };
+
+    if wrapper.is_empty() {
+        return Err(error("the list is empty".to_string()));
+    }
+
+    if wrapper.iter().any(String::is_empty) {
+        return Err(error("the list holds an empty string".to_string()));
+    }
+
+    Ok(Some(wrapper))
 }
 
 /// Tells whether `pattern` is a host, or `*.` plus a domain, made of letters, digits, `-` and dots.
@@ -552,6 +680,47 @@ mod tests {
     }
 
     #[test]
+    fn mcp_port_defaults_to_8732() {
+        let home = tempfile::tempdir().unwrap();
+
+        let port = resolve_mcp_port_with(home.path(), None).unwrap();
+        assert_eq!(port, 8732);
+
+        write_config(home.path(), r#"{ "port": 9000 }"#);
+        let port = resolve_mcp_port_with(home.path(), None).unwrap();
+        assert_eq!(port, 8732);
+    }
+
+    #[test]
+    fn mcp_port_reads_the_var_then_the_config() {
+        let home = tempfile::tempdir().unwrap();
+        write_config(home.path(), r#"{ "mcpPort": 9001 }"#);
+
+        let port = resolve_mcp_port_with(home.path(), None).unwrap();
+        assert_eq!(port, 9001);
+
+        let port = resolve_mcp_port_with(home.path(), Some("9002".into())).unwrap();
+        assert_eq!(port, 9002);
+    }
+
+    #[test]
+    fn bad_mcp_port_names_its_variable() {
+        let home = tempfile::tempdir().unwrap();
+
+        let err = resolve_mcp_port_with(home.path(), Some("x".into())).unwrap_err();
+        assert!(err.to_string().contains("JAM_FACTORY_MCP_PORT"), "{err}");
+        assert!(err.to_string().contains(r#""x""#), "{err}");
+
+        let config = write_config(home.path(), r#"{ "mcpPort": 0 }"#);
+        let err = resolve_mcp_port_with(home.path(), None).unwrap_err();
+        assert!(
+            err.to_string().contains(&config.display().to_string()),
+            "{err}"
+        );
+        assert!(err.to_string().contains("mcpPort"), "{err}");
+    }
+
+    #[test]
     fn bad_port_does_not_break_root() {
         let home = tempfile::tempdir().unwrap();
 
@@ -700,6 +869,20 @@ mod tests {
     }
 
     #[test]
+    fn unknown_image_field_is_an_error() {
+        let home = tempfile::tempdir().unwrap();
+        let config = write_config(home.path(), r#"{ "repos": { "a/b": { "image": "x" } } }"#);
+
+        let err = resolve_repo_entries(home.path()).unwrap_err();
+
+        assert!(
+            err.to_string().contains(&config.display().to_string()),
+            "{err}"
+        );
+        assert!(err.reason.contains("image"), "{err}");
+    }
+
+    #[test]
     fn key_must_match_location() {
         let home = tempfile::tempdir().unwrap();
         write_config(
@@ -821,6 +1004,121 @@ mod tests {
             );
             assert!(err.reason.contains(entry), "{text}: {err}");
         }
+    }
+
+    #[test]
+    fn allowed_hosts_default_to_empty() {
+        let home = tempfile::tempdir().unwrap();
+
+        let hosts = resolve_allowed_hosts(home.path()).unwrap();
+        assert_eq!(hosts, Vec::<String>::new());
+
+        write_config(home.path(), r#"{ "root": "/x" }"#);
+        let hosts = resolve_allowed_hosts(home.path()).unwrap();
+        assert_eq!(hosts, Vec::<String>::new());
+    }
+
+    #[test]
+    fn allowed_hosts_are_read() {
+        let home = tempfile::tempdir().unwrap();
+        write_config(home.path(), r#"{ "allowedHosts": ["host.lima.internal"] }"#);
+
+        let hosts = resolve_allowed_hosts(home.path()).unwrap();
+
+        assert_eq!(hosts, vec!["host.lima.internal"]);
+    }
+
+    #[test]
+    fn bad_allowed_hosts_are_errors() {
+        let home = tempfile::tempdir().unwrap();
+
+        for value in ["3", r#"[""]"#, r#"["a:1"]"#, r#"["a/b"]"#, "[1]"] {
+            let text = format!(r#"{{ "allowedHosts": {value} }}"#);
+            let config = write_config(home.path(), &text);
+
+            let err = resolve_allowed_hosts(home.path()).unwrap_err();
+
+            assert!(
+                err.to_string().contains(&config.display().to_string()),
+                "{text}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_wrapper_defaults_to_none() {
+        let home = tempfile::tempdir().unwrap();
+
+        assert_eq!(resolve_terminal_wrapper(home.path()).unwrap(), None);
+
+        write_config(home.path(), r#"{ "root": "/x" }"#);
+        assert_eq!(resolve_terminal_wrapper(home.path()).unwrap(), None);
+    }
+
+    #[test]
+    fn terminal_wrapper_is_read() {
+        let home = tempfile::tempdir().unwrap();
+
+        write_config(home.path(), r#"{ "terminalWrapper": ["sb"] }"#);
+        let wrapper = resolve_terminal_wrapper(home.path()).unwrap();
+        assert_eq!(wrapper, Some(vec!["sb".to_string()]));
+
+        write_config(
+            home.path(),
+            r#"{ "terminalWrapper": ["/bin/sb", "--vm", "a b"] }"#,
+        );
+        let wrapper = resolve_terminal_wrapper(home.path()).unwrap();
+        assert_eq!(
+            wrapper,
+            Some(vec![
+                "/bin/sb".to_string(),
+                "--vm".to_string(),
+                "a b".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn bad_terminal_wrapper_is_an_error() {
+        let home = tempfile::tempdir().unwrap();
+
+        for value in [
+            "[]",
+            r#"[""]"#,
+            r#"["sb", ""]"#,
+            r#""sb""#,
+            "[1]",
+            "{}",
+            "3",
+        ] {
+            let text = format!(r#"{{ "terminalWrapper": {value} }}"#);
+            let config = write_config(home.path(), &text);
+
+            let err = resolve_terminal_wrapper(home.path()).unwrap_err();
+
+            assert!(
+                err.to_string().contains(&config.display().to_string()),
+                "{text}: {err}"
+            );
+            assert!(err.to_string().contains("terminalWrapper"), "{text}: {err}");
+        }
+
+        let config = write_config(home.path(), "not json");
+        let err = resolve_terminal_wrapper(home.path()).unwrap_err();
+        assert!(
+            err.to_string().contains(&config.display().to_string()),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn bad_terminal_wrapper_does_not_break_port() {
+        let home = tempfile::tempdir().unwrap();
+        write_config(home.path(), r#"{ "port": 9000, "terminalWrapper": [] }"#);
+
+        let port = resolve_port_with(home.path(), None).unwrap();
+
+        assert_eq!(port, 9000);
     }
 
     #[test]

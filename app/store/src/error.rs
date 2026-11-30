@@ -45,6 +45,10 @@ pub enum StoreError {
     #[error("{0}")]
     BadJson(String),
 
+    /// The path leads outside the folder the call may use.
+    #[error("{0}")]
+    Forbidden(String),
+
     /// Any other file error.
     #[error("{0}")]
     Io(String),
@@ -60,6 +64,7 @@ impl StoreError {
             StoreError::ManyMatches => "many_matches",
             StoreError::BadName(_) => "bad_name",
             StoreError::BadJson(_) => "bad_json",
+            StoreError::Forbidden(_) => "forbidden",
             StoreError::Io(_) => "io",
         }
     }
@@ -78,6 +83,7 @@ impl StoreError {
             "many_matches" => StoreError::ManyMatches,
             "bad_name" => StoreError::BadName(message),
             "bad_json" => StoreError::BadJson(message),
+            "forbidden" => StoreError::Forbidden(message),
             _ => StoreError::Io(message),
         }
     }
@@ -112,6 +118,16 @@ mod tests {
 
             assert_eq!(back, error);
         }
+    }
+
+    #[test]
+    fn forbidden_round_trips_through_code() {
+        let error = StoreError::Forbidden("/a/b.md is outside /c".to_string());
+
+        let back = StoreError::from_code(error.code(), &error.to_string(), None);
+
+        assert_eq!(error.code(), "forbidden");
+        assert_eq!(back, error);
     }
 
     #[test]

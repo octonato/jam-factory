@@ -16,6 +16,7 @@
 
 pub mod error;
 pub mod files;
+pub mod git;
 pub mod migrate;
 pub mod name;
 pub mod root;

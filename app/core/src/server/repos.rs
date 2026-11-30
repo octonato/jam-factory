@@ -16,9 +16,11 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use jam_factory_store::root::{RepoEntry, resolve_github_user, resolve_repo_entries};
+use jam_factory_store::git::GitMode;
+use jam_factory_store::root::{
+    RepoEntry, resolve_github_user, resolve_repo_entries, resolve_terminal_wrapper,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -44,9 +46,14 @@ pub trait RepoList: Send + Sync {
     fn spec_dirs(&self) -> Result<BTreeMap<String, String>, String> {
         Ok(BTreeMap::new())
     }
+
+    /// The command that runs every board terminal, `None` without one, or the reason it cannot be read.
+    fn terminal_wrapper(&self) -> Result<Option<Vec<String>>, String> {
+        Ok(None)
+    }
 }
 
-/// The `repos` entries and the GitHub user of `~/.jam-factory/config.json` under `home`, read again on every call.
+/// The `repos` entries, the GitHub user and the terminal wrapper of `~/.jam-factory/config.json` under `home`, read again on every call.
 pub struct ConfigRepos {
     pub home: PathBuf,
 }
@@ -85,6 +92,10 @@ impl RepoList for ConfigRepos {
             .into_iter()
             .filter_map(|entry| Some((entry.key, entry.spec_dir?)))
             .collect())
+    }
+
+    fn terminal_wrapper(&self) -> Result<Option<Vec<String>>, String> {
+        resolve_terminal_wrapper(&self.home).map_err(|error| error.to_string())
     }
 }
 
@@ -204,7 +215,8 @@ fn worktrees(path: &Path) -> Result<(Option<String>, Vec<Worktree>), String> {
         return Err(format!("{} is not a folder", path.display()));
     }
 
-    let output = Command::new("git")
+    let output = GitMode::Safe
+        .command()
         .arg("-C")
         .arg(path)
         .args(["worktree", "list", "--porcelain"])
@@ -277,7 +289,7 @@ fn with_github(mut listed: Vec<Repo>, github: &BTreeMap<String, String>) -> Vec<
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::process::Stdio;
+    use std::process::{Command, Stdio};
 
     use super::*;
 
@@ -549,6 +561,28 @@ mod tests {
             repos.spec_dirs(),
             Ok(BTreeMap::from([("x/y".to_string(), "specs".to_string())]))
         );
+    }
+
+    #[test]
+    fn config_repos_re_reads_the_terminal_wrapper() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".jam-factory").join("config.json");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+
+        let repos = ConfigRepos {
+            home: home.path().to_path_buf(),
+        };
+
+        assert_eq!(repos.terminal_wrapper(), Ok(None));
+
+        fs::write(&config, r#"{"terminalWrapper": ["sb"]}"#).unwrap();
+        assert_eq!(repos.terminal_wrapper(), Ok(Some(vec!["sb".to_string()])));
+
+        fs::write(&config, r#"{"terminalWrapper": []}"#).unwrap();
+        let error = repos.terminal_wrapper().unwrap_err();
+        assert!(error.contains("terminalWrapper"), "{error}");
+
+        assert_eq!(FixedRepos(vec![]).terminal_wrapper(), Ok(None));
     }
 
     #[test]

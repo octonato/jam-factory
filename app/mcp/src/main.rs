@@ -12,22 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Serves the factory folder over MCP on stdio, or exports a session with `export`.
+//! Serves the factory folder over MCP on stdio or, with `--http`, over HTTP, or exports a session with `export`.
 
+mod access;
 mod excerpt;
 mod export;
+mod http;
 mod tools;
 
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::thread;
 
 use jam_factory_store::{Store, root};
 use rmcp::ServiceExt;
 use rmcp::transport::stdio;
+use tokio::sync::oneshot;
 
 use crate::tools::FactoryServer;
 
 const EXPORT: &str = "export";
+const HTTP: &str = "--http";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -54,16 +60,13 @@ async fn main() -> ExitCode {
 
     let store = Store::new(root);
 
-    match store.migrate() {
-        Ok(moved) => {
-            for m in moved {
-                eprintln!("Moved the session {} to {}", m.from, m.to);
-            }
-        }
-        Err(error) => eprintln!("Cannot move the old sessions: {error}"),
+    if args.first().is_some_and(|arg| arg == HTTP) {
+        return run_http(store, home).await;
     }
 
-    let server = FactoryServer::new(store);
+    migrate(&store);
+
+    let server = FactoryServer::new(store, home);
 
     let service = match server.serve(stdio()).await {
         Ok(service) => service,
@@ -79,6 +82,66 @@ async fn main() -> ExitCode {
     }
 
     ExitCode::SUCCESS
+}
+
+/// Serves `store` over HTTP on the MCP port, for the hosts in `allowedHosts`, until the server fails or stdin closes.
+async fn run_http(store: Store, home: PathBuf) -> ExitCode {
+    let port = match root::resolve_mcp_port(&home) {
+        Ok(port) => port,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let allowed_hosts = match root::resolve_allowed_hosts(&home) {
+        Ok(hosts) => hosts,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    migrate(&store);
+
+    eprintln!("Serving MCP on http://127.0.0.1:{port}/mcp");
+
+    tokio::select! {
+        result = http::serve(store, home, port, allowed_hosts) => {
+            if let Err(error) = result {
+                eprintln!("Cannot serve MCP on 127.0.0.1:{port}: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+
+        () = stdin_closed() => {}
+    }
+
+    ExitCode::SUCCESS
+}
+
+/// Waits until stdin, read on its own thread, reaches its end or fails.
+async fn stdin_closed() {
+    let (closed, wait) = oneshot::channel();
+
+    thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+        let _ = closed.send(());
+    });
+
+    let _ = wait.await;
+}
+
+/// Moves the old sessions of `store` to their current place, and prints each move or the error.
+fn migrate(store: &Store) {
+    match store.migrate() {
+        Ok(moved) => {
+            for m in moved {
+                eprintln!("Moved the session {} to {}", m.from, m.to);
+            }
+        }
+        Err(error) => eprintln!("Cannot move the old sessions: {error}"),
+    }
 }
 
 /// Runs `export` with `args` in the current folder, and prints its result or its error.

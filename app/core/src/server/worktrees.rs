@@ -19,6 +19,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use jam_factory_store::git::GitMode;
 use serde::Serialize;
 use serde_json::json;
 
@@ -59,7 +60,7 @@ fn all_stats(main: &Repo, runner: &dyn Runner) -> Vec<WorktreeStats> {
     let base = match &main.branch {
         Some(branch) => Some(branch.clone()),
         None => runner
-            .run(Path::new(&main.path), "git", &["rev-parse", "HEAD"])
+            .git(Path::new(&main.path), GitMode::Safe, &["rev-parse", "HEAD"])
             .ok()
             .map(|sha| sha.trim().to_string()),
     };
@@ -76,7 +77,7 @@ fn stats(path: &str, base: Option<&str>, runner: &dyn Runner) -> WorktreeStats {
 
     let fork = base.and_then(|base| {
         runner
-            .run(dir, "git", &["merge-base", base, "HEAD"])
+            .git(dir, GitMode::Safe, &["merge-base", base, "HEAD"])
             .ok()
             .map(|sha| sha.trim().to_string())
     });
@@ -92,12 +93,16 @@ fn stats(path: &str, base: Option<&str>, runner: &dyn Runner) -> WorktreeStats {
 
     let range = format!("{fork}..HEAD");
     let title = runner
-        .run(dir, "git", &["log", "--reverse", "--format=%s", &range])
+        .git(
+            dir,
+            GitMode::Safe,
+            &["log", "--reverse", "--format=%s", &range],
+        )
         .ok()
         .and_then(|log| first_line(&log));
 
     let counts = runner
-        .run(dir, "git", &["diff", "--numstat", &fork])
+        .git(dir, GitMode::Safe, &["diff", "--numstat", &fork])
         .ok()
         .map(|numstat| line_counts(&numstat));
 
@@ -245,7 +250,7 @@ pub fn branch_name(user: Option<&str>, name: &str) -> String {
 fn create(main: &Path, branch: &str, runner: &dyn Runner) -> Result<PathBuf, Response> {
     let check = ["check-ref-format", "--branch", branch];
 
-    if runner.run(main, "git", &check).is_err() {
+    if runner.git(main, GitMode::Safe, &check).is_err() {
         return Err(text_response(
             400,
             &format!("{branch} is not a valid branch name"),
@@ -255,7 +260,7 @@ fn create(main: &Path, branch: &str, runner: &dyn Runner) -> Result<PathBuf, Res
     let reference = format!("refs/heads/{branch}");
     let verify = ["rev-parse", "--verify", "--quiet", &reference];
 
-    if runner.run(main, "git", &verify).is_ok() {
+    if runner.git(main, GitMode::Safe, &verify).is_ok() {
         return Err(text_response(
             409,
             &format!("Branch {branch} already exists"),
@@ -281,7 +286,7 @@ fn create(main: &Path, branch: &str, runner: &dyn Runner) -> Result<PathBuf, Res
     let folder_arg = folder.to_string_lossy();
     let add = ["worktree", "add", "-b", branch, &folder_arg, "HEAD"];
 
-    if let Err(error) = runner.run(main, "git", &add) {
+    if let Err(error) = runner.git(main, GitMode::NoHooks, &add) {
         return Err(text_response(500, &error));
     }
 
@@ -297,11 +302,13 @@ fn refresh(main: &Path, runner: &dyn Runner) -> Result<(), String> {
         "@{upstream}",
     ];
 
-    if runner.run(main, "git", &upstream).is_err() {
+    if runner.git(main, GitMode::Safe, &upstream).is_err() {
         return Ok(());
     }
 
-    runner.run(main, "git", &["pull", "--ff-only"]).map(|_| ())
+    runner
+        .git(main, GitMode::NoHooks, &["pull", "--ff-only"])
+        .map(|_| ())
 }
 
 /// Removes the linked worktree named by the `path` query field of `request`, deletes its branch when merged, and kills its terminals.
@@ -321,12 +328,12 @@ fn remove(
 
     let remove = ["worktree", "remove", path.as_str()];
 
-    if let Err(error) = runner.run(&main, "git", &remove) {
+    if let Err(error) = runner.git(&main, GitMode::Safe, &remove) {
         return text_response(409, &error);
     }
 
     if let Some(branch) = branch {
-        let _ = runner.run(&main, "git", &["branch", "-d", &branch]);
+        let _ = runner.git(&main, GitMode::Safe, &["branch", "-d", &branch]);
     }
 
     terminals.kill_in(Path::new(&path));
@@ -715,9 +722,15 @@ mod tests {
     }
 
     impl Runner for GhStub {
-        fn run(&self, dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
+        fn run_with(
+            &self,
+            dir: &Path,
+            program: &str,
+            args: &[&str],
+            env: &[(&str, &str)],
+        ) -> Result<String, String> {
             if program != "gh" {
-                return SystemRunner { bin: None }.run(dir, program, args);
+                return SystemRunner { bin: None }.run_with(dir, program, args, env);
             }
 
             let args = args.iter().map(|arg| arg.to_string()).collect();
@@ -947,6 +960,80 @@ mod tests {
         assert_eq!(stats_reply(&repos(&main, None), &linked).status, 404);
         assert_eq!(get(&repos(&main, None), "/api/worktrees/stats").status, 404);
         assert_eq!(get(&repos(&main, None), "/api/worktrees/other").status, 404);
+    }
+
+    /// Writes a script in `dir` that creates `dir/marker`, and returns the script and the marker.
+    fn marker_script(dir: &Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = dir.join("marker.sh");
+        let marker = dir.join("marker");
+
+        fs::write(
+            &script,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        (script, marker)
+    }
+
+    #[test]
+    fn stats_run_no_fsmonitor_of_the_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let repos = repos(&main, None);
+        let (script, marker) = marker_script(dir.path());
+
+        commit_file(&main, "a.txt", "one\n", "base");
+        let fix = add_worktree(&main, "fix");
+        fs::write(fix.join("a.txt"), "two\n").unwrap();
+        git(
+            &main,
+            &["config", "core.fsmonitor", &script.to_string_lossy()],
+        );
+
+        git(&fix, &["status", "--porcelain"]);
+        assert!(marker.exists(), "plain git runs the fsmonitor");
+        fs::remove_file(&marker).unwrap();
+
+        let response = stats_reply(&repos, &main);
+        let reply: Value = serde_json::from_slice(&response.body).unwrap();
+
+        assert_eq!(reply["worktrees"][0]["additions"], 1, "{reply}");
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn creating_a_worktree_runs_no_hook_of_the_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let (script, marker) = marker_script(dir.path());
+
+        let hooks = main.join(".git/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        fs::copy(&script, hooks.join("post-checkout")).unwrap();
+
+        add_worktree(&main, "plain");
+        assert!(marker.exists(), "plain git runs the hook");
+        fs::remove_file(&marker).unwrap();
+
+        let response = post(
+            &repos(&main, None),
+            &Terminals::default(),
+            &request(&main, "fix"),
+        );
+
+        assert_eq!(response.status, 200, "{}", text(&response));
+        assert!(main.parent().unwrap().join("fix").exists());
+        assert!(!marker.exists());
     }
 
     /// Whether the main checkout `main` holds the branch `branch`.

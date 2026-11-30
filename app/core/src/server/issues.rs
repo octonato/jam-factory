@@ -140,7 +140,13 @@ mod tests {
     }
 
     impl Runner for StubRunner {
-        fn run(&self, dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
+        fn run_with(
+            &self,
+            dir: &Path,
+            program: &str,
+            args: &[&str],
+            _env: &[(&str, &str)],
+        ) -> Result<String, String> {
             let call = (dir.to_path_buf(), program.to_string(), strings(args));
             self.calls.lock().unwrap().push(call);
 

@@ -125,7 +125,7 @@ Create it once with `start_session`, as **Start a session** says. After that, ch
 - `category`: `session`, `review`, `walk` or `lesson`. `start_session` sets it.
 - `branch`: the full name of the branch the session runs on.
 - `repo`: the name of the worktree's parent folder.
-- `worktree`: an absolute path.
+- `worktree`: an absolute path: a main checkout from `~/.jam-factory/config.json` or one of its linked worktrees.
 - `mode`: `default`, `autonomous` or `interactive`. The skill's **Modes** section says when each one asks me something. A missing field means `default`.
 - `flow`: `build`, `review`, `vibe` or `walk`. A missing field means `build`. `skills/walk-through/state.md` defines a walk session.
 - `pr`: the PR number. Only review sessions set it.

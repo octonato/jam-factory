@@ -56,11 +56,7 @@ impl Store {
 
     /// Lists the files of the session `s`, recursively, as sorted relative paths without dot files.
     pub fn list_files(&self, s: &SessionRef) -> Result<Vec<String>, StoreError> {
-        let dir = self.dir(s);
-
-        if !dir.is_dir() {
-            return Err(session_not_found(s));
-        }
+        let dir = self.checked_dir(s)?;
 
         let mut files = Vec::new();
         walk(&dir, "", &mut files)?;
@@ -73,7 +69,10 @@ impl Store {
     pub fn read_file(&self, s: &SessionRef, path: &str) -> Result<FileRead, StoreError> {
         check_path(path)?;
 
-        let Some(bytes) = read(&self.dir(s).join(path))? else {
+        let target = self.checked_dir(s)?.join(path);
+        contained(&self.root, &target)?;
+
+        let Some(bytes) = read(&target)? else {
             return Err(file_not_found(s, path));
         };
 
@@ -92,18 +91,17 @@ impl Store {
         expected_version: Option<&str>,
     ) -> Result<String, StoreError> {
         check_path(path)?;
+        let dir = self.checked_dir(s)?;
         let _lock = self.lock(s)?;
 
-        rewrite(&self.dir(s), path, |current| {
-            match (current, expected_version) {
-                (None, None) => Ok(content.to_string()),
-                (None, Some(_)) => Err(file_not_found(s, path)),
-                (Some(_), None) => Err(file_exists(s, path)),
+        rewrite(&dir, path, |current| match (current, expected_version) {
+            (None, None) => Ok(content.to_string()),
+            (None, Some(_)) => Err(file_not_found(s, path)),
+            (Some(_), None) => Err(file_exists(s, path)),
 
-                (Some(bytes), Some(expected)) => {
-                    check_version(bytes, expected)?;
-                    Ok(content.to_string())
-                }
+            (Some(bytes), Some(expected)) => {
+                check_version(bytes, expected)?;
+                Ok(content.to_string())
             }
         })
     }
@@ -117,9 +115,10 @@ impl Store {
         new_str: &str,
     ) -> Result<String, StoreError> {
         check_path(path)?;
+        let dir = self.checked_dir(s)?;
         let _lock = self.lock(s)?;
 
-        rewrite(&self.dir(s), path, |current| {
+        rewrite(&dir, path, |current| {
             let Some(bytes) = current else {
                 return Err(file_not_found(s, path));
             };
@@ -136,9 +135,10 @@ impl Store {
         content: &str,
     ) -> Result<String, StoreError> {
         check_path(path)?;
+        let dir = self.checked_dir(s)?;
         let _lock = self.lock(s)?;
 
-        rewrite(&self.dir(s), path, |current| match current {
+        rewrite(&dir, path, |current| match current {
             None => Ok(content.to_string()),
             Some(bytes) => Ok(format!("{}{content}", text(path, bytes)?)),
         })
@@ -148,11 +148,14 @@ impl Store {
     pub fn move_file(&self, s: &SessionRef, from: &str, to: &str) -> Result<String, StoreError> {
         check_path(from)?;
         check_path(to)?;
+        let dir = self.checked_dir(s)?;
         let _lock = self.lock(s)?;
 
-        let dir = self.dir(s);
         let source = dir.join(from);
         let target = dir.join(to);
+
+        contained(&dir, &source)?;
+        contained(&dir, &target)?;
 
         let Some(bytes) = read(&source)? else {
             return Err(file_not_found(s, from));
@@ -176,9 +179,11 @@ impl Store {
         expected_version: &str,
     ) -> Result<(), StoreError> {
         check_path(path)?;
+        let dir = self.checked_dir(s)?;
         let _lock = self.lock(s)?;
 
-        let target = self.dir(s).join(path);
+        let target = dir.join(path);
+        contained(&dir, &target)?;
 
         let Some(bytes) = read(&target)? else {
             return Err(file_not_found(s, path));
@@ -229,6 +234,19 @@ impl Store {
     pub(crate) fn dir(&self, s: &SessionRef) -> PathBuf {
         self.branch_dir(s.org(), s.repo(), s.branch())
             .join(s.session())
+    }
+
+    /// The folder of the session `s`, or `not_found` when it is missing and `forbidden` when it is outside the root.
+    pub(crate) fn checked_dir(&self, s: &SessionRef) -> Result<PathBuf, StoreError> {
+        let dir = self.dir(s);
+
+        if !dir.is_dir() {
+            return Err(session_not_found(s));
+        }
+
+        contained(&self.root, &dir)?;
+
+        Ok(dir)
     }
 
     /// The folder that holds the sessions of `branch`.
@@ -282,6 +300,7 @@ where
     F: FnOnce(Option<&[u8]>) -> Result<String, StoreError>,
 {
     let target = dir.join(path);
+    contained(dir, &target)?;
 
     let current = read(&target)?;
     let content = change(current.as_deref())?;
@@ -289,6 +308,54 @@ where
     write_atomic(&target, content.as_bytes())?;
 
     Ok(version(content.as_bytes()))
+}
+
+/// Returns `forbidden` unless `target`, with symlinks followed, is inside `base`.
+pub(crate) fn contained(base: &Path, target: &Path) -> Result<(), StoreError> {
+    let canonical_base = fs::canonicalize(base).map_err(|e| io_error(base, e))?;
+
+    if resolve(target)?.starts_with(&canonical_base) {
+        return Ok(());
+    }
+
+    Err(StoreError::Forbidden(format!(
+        "{} is outside {}",
+        target.display(),
+        base.display()
+    )))
+}
+
+/// Canonicalizes the nearest existing ancestor of `target` and joins the missing rest, or returns `forbidden` at a broken symlink.
+fn resolve(target: &Path) -> Result<PathBuf, StoreError> {
+    let mut missing = Vec::new();
+    let mut current = target;
+
+    let found = loop {
+        let e = match fs::canonicalize(current) {
+            Ok(found) => break found,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => e,
+            Err(e) => return Err(io_error(current, e)),
+        };
+
+        if current.is_symlink() {
+            return Err(StoreError::Forbidden(format!(
+                "{} is a broken symlink",
+                current.display()
+            )));
+        }
+
+        let (Some(parent), Some(name)) = (current.parent(), current.file_name()) else {
+            return Err(io_error(target, e));
+        };
+
+        missing.push(name);
+        current = parent;
+    };
+
+    Ok(missing
+        .iter()
+        .rev()
+        .fold(found, |path, name| path.join(name)))
 }
 
 /// The lowercase hex SHA-256 of `bytes`.
@@ -446,6 +513,7 @@ pub(crate) fn io_error(path: &Path, e: io::Error) -> StoreError {
 mod tests {
     use std::collections::HashSet;
     use std::fmt::Debug;
+    use std::os::unix::fs::symlink;
     use std::thread;
 
     use tempfile::TempDir;
@@ -740,6 +808,240 @@ mod tests {
         assert_eq!(code(store.edit_file(&s, "spec.md", "a", "b")), "not_found");
         assert_eq!(code(store.delete_file(&s, "spec.md", "v")), "not_found");
         assert!(!store.dir(&s).exists());
+    }
+
+    /// A session next to `session()` in the same factory.
+    fn other() -> SessionRef {
+        SessionRef::new("o", "r", "b", "other").unwrap()
+    }
+
+    fn entries(folder: &Path) -> usize {
+        fs::read_dir(folder).unwrap().count()
+    }
+
+    #[test]
+    fn read_of_a_symlink_out_of_the_factory_is_forbidden() {
+        let (_root, store) = store();
+        let s = session();
+
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret");
+        fs::write(&secret, "secret\n").unwrap();
+        symlink(&secret, store.dir(&s).join("spec.md")).unwrap();
+
+        let error = store.read_file(&s, "spec.md").unwrap_err();
+
+        assert_eq!(error.code(), "forbidden");
+        assert!(error.to_string().contains("spec.md"), "{error}");
+        assert!(!error.to_string().contains("secret\n"), "{error}");
+    }
+
+    #[test]
+    fn read_of_a_symlink_to_another_session_is_allowed() {
+        let (_root, store) = store();
+        let s = session();
+        let other = other();
+
+        fs::create_dir_all(store.dir(&other)).unwrap();
+        store.write_file(&other, "spec.md", HELLO, None).unwrap();
+        symlink(
+            store.dir(&other).join("spec.md"),
+            store.dir(&s).join("spec.md"),
+        )
+        .unwrap();
+
+        let read = store.read_file(&s, "spec.md").unwrap();
+
+        assert_eq!(read.content, HELLO);
+        assert_eq!(read.version, HELLO_VERSION);
+    }
+
+    #[test]
+    fn write_through_a_symlinked_folder_is_forbidden() {
+        let (_root, store) = store();
+        let s = session();
+
+        let outside = tempfile::tempdir().unwrap();
+        symlink(outside.path(), store.dir(&s).join("round-1")).unwrap();
+
+        let result = store.write_file(&s, "round-1/x.md", HELLO, None);
+
+        assert_eq!(code(result), "forbidden");
+        assert_eq!(entries(outside.path()), 0);
+    }
+
+    #[test]
+    fn write_to_a_new_folder_under_a_symlinked_folder_is_forbidden() {
+        let (_root, store) = store();
+        let s = session();
+
+        let outside = tempfile::tempdir().unwrap();
+        symlink(outside.path(), store.dir(&s).join("round-1")).unwrap();
+
+        let result = store.write_file(&s, "round-1/new/x.md", HELLO, None);
+
+        assert_eq!(code(result), "forbidden");
+        assert!(!outside.path().join("new").exists());
+    }
+
+    #[test]
+    fn write_over_a_symlinked_file_is_forbidden() {
+        let (_root, store) = store();
+        let s = session();
+
+        let outside = tempfile::tempdir().unwrap();
+        let config = outside.path().join("config.json");
+        let content = "{\"repos\": {}}\n";
+        fs::write(&config, content).unwrap();
+
+        let link = store.dir(&s).join("notes.md");
+        symlink(&config, &link).unwrap();
+
+        let current = version(content.as_bytes());
+        let result = store.write_file(&s, "notes.md", HELLO, Some(&current));
+
+        assert_eq!(code(result), "forbidden");
+        assert_eq!(fs::read_to_string(&config).unwrap(), content);
+        assert!(link.is_symlink());
+    }
+
+    #[test]
+    fn write_to_another_session_through_a_symlink_is_forbidden() {
+        let (_root, store) = store();
+        let s = session();
+        let other = other();
+
+        fs::create_dir_all(store.dir(&other)).unwrap();
+        store.write_file(&other, "spec.md", HELLO, None).unwrap();
+        symlink(store.dir(&other), store.dir(&s).join("link")).unwrap();
+
+        let write = store.write_file(&s, "link/x.md", HELLO, None);
+        let edit = store.edit_file(&s, "link/spec.md", "hello", "bye");
+
+        assert_eq!(code(write), "forbidden");
+        assert_eq!(code(edit), "forbidden");
+        assert!(!store.dir(&other).join("x.md").exists());
+        assert_eq!(store.read_file(&other, "spec.md").unwrap().content, HELLO);
+    }
+
+    #[test]
+    fn append_move_edit_and_delete_through_a_symlink_are_forbidden() {
+        let (_root, store) = store();
+        let s = session();
+        let dir = store.dir(&s);
+        store.write_file(&s, "a.md", HELLO, None).unwrap();
+
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.md");
+        let content = "secret\n";
+        fs::write(&secret, content).unwrap();
+
+        symlink(&secret, dir.join("notes.md")).unwrap();
+        symlink(outside.path(), dir.join("round-1")).unwrap();
+
+        let current = version(content.as_bytes());
+
+        assert_eq!(code(store.append_file(&s, "notes.md", "x\n")), "forbidden");
+        assert_eq!(
+            code(store.append_file(&s, "round-1/runs.jsonl", "x\n")),
+            "forbidden"
+        );
+        assert_eq!(
+            code(store.edit_file(&s, "notes.md", "secret", "x")),
+            "forbidden"
+        );
+        assert_eq!(code(store.move_file(&s, "notes.md", "b.md")), "forbidden");
+        assert_eq!(
+            code(store.move_file(&s, "a.md", "round-1/a.md")),
+            "forbidden"
+        );
+        assert_eq!(
+            code(store.delete_file(&s, "notes.md", &current)),
+            "forbidden"
+        );
+
+        assert_eq!(fs::read_to_string(&secret).unwrap(), content);
+        assert_eq!(entries(outside.path()), 1);
+        assert!(dir.join("notes.md").is_symlink());
+        assert!(dir.join("a.md").is_file());
+        assert!(!dir.join("b.md").exists());
+    }
+
+    #[test]
+    fn a_symlinked_session_folder_out_of_the_root_is_forbidden() {
+        let (_root, store) = store();
+        let s = SessionRef::new("octonato", "jam-factory", "main", "walk-out").unwrap();
+
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("spec.md"), HELLO).unwrap();
+        symlink(outside.path(), store.dir(&s)).unwrap();
+
+        assert_eq!(code(store.list_files(&s)), "forbidden");
+        assert_eq!(code(store.read_file(&s, "spec.md")), "forbidden");
+        assert_eq!(code(store.write_file(&s, "x.md", HELLO, None)), "forbidden");
+        assert_eq!(entries(outside.path()), 1);
+    }
+
+    #[test]
+    fn a_broken_symlink_is_forbidden() {
+        let (_root, store) = store();
+        let s = session();
+        let dir = store.dir(&s);
+
+        let outside = tempfile::tempdir().unwrap();
+        symlink(outside.path().join("new.md"), dir.join("notes.md")).unwrap();
+        symlink(outside.path().join("new"), dir.join("round-1")).unwrap();
+
+        assert_eq!(
+            code(store.write_file(&s, "notes.md", HELLO, None)),
+            "forbidden"
+        );
+        assert_eq!(
+            code(store.write_file(&s, "round-1/x.md", HELLO, None)),
+            "forbidden"
+        );
+        assert_eq!(code(store.read_file(&s, "notes.md")), "forbidden");
+        assert_eq!(entries(outside.path()), 0);
+        assert!(dir.join("notes.md").is_symlink());
+    }
+
+    #[test]
+    fn plain_files_still_work() {
+        let (_root, store) = store();
+        let s = session();
+
+        let written = store.write_file(&s, "round-1/a.md", HELLO, None).unwrap();
+        let read = store.read_file(&s, "round-1/a.md").unwrap();
+
+        assert_eq!(read.version, written);
+
+        let appended = store.append_file(&s, "round-1/a.md", "more\n").unwrap();
+        store.move_file(&s, "round-1/a.md", "round-2/b.md").unwrap();
+
+        assert_eq!(
+            store.read_file(&s, "round-2/b.md").unwrap().content,
+            "hello\nmore\n"
+        );
+
+        store.delete_file(&s, "round-2/b.md", &appended).unwrap();
+
+        assert!(store.list_files(&s).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_root_behind_a_symlink_still_works() {
+        let (root, _store) = store();
+        let links = tempfile::tempdir().unwrap();
+        let link = links.path().join("factory");
+        symlink(root.path(), &link).unwrap();
+
+        let store = Store::new(link);
+        let s = session();
+
+        store.write_file(&s, "round-1/a.md", HELLO, None).unwrap();
+
+        assert_eq!(store.read_file(&s, "round-1/a.md").unwrap().content, HELLO);
+        assert_eq!(store.list_files(&s).unwrap(), ["round-1/a.md"]);
     }
 
     #[test]
