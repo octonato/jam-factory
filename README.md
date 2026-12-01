@@ -133,6 +133,16 @@ just install
 
 `just install` also installs a launchd agent that keeps `jam-factory-server` running on port 8731. Jam Board and the editors read sessions from `jam-factory-server`. Jam Board shows an error when `jam-factory-server` is down. The log is `~/.jam-factory/logs/server.log`.
 
+To install one part, run one of these recipes. Each runs the gates first, like `just install`:
+
+| Recipe | What it installs |
+|---|---|
+| `just install-board` | Jam Board and `jb`. It leaves the server agent running, so open agent sessions keep their MCP connection. |
+| `just install-mcp` | `jam-factory-mcp`. It then restarts the server agent, which starts the new HTTP MCP. |
+| `just install-server` | `jam-factory-server` and its launchd agent. It then reloads the agent. |
+
+Quit and reopen Jam Board after `just install-board` to run the new version.
+
 `jam-factory-server` serves the dashboard at `http://127.0.0.1:8731/dashboard.html`. The port in that URL follows `port` in `~/.jam-factory/config.json`.
 
 Press `?` on any Jam Board page to list the keyboard shortcuts of every page. Press `?` or `Esc` to close the list.

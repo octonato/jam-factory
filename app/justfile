@@ -29,9 +29,26 @@ build: check test
 # Run the gates, then install Jam Board, both servers and jb.
 install: build deploy
 
-# Copy the app bundle to /Applications and both servers and jb to ~/.local/bin, reload the server agent, then clean the target directory.
+# Run the gates, then install Jam Board and jb.
+install-board: build deploy-board
+    just clean
+
+# Run the gates, then install jam-factory-mcp and restart the server agent.
+install-mcp: build deploy-mcp restart-server
+    just clean
+
+# Run the gates, then install jam-factory-server and reload the server agent.
+install-server: build deploy-server
+    just clean
+
+# Install Jam Board, both servers and jb, then clean the target directory.
 [private]
-deploy:
+deploy: deploy-board deploy-mcp deploy-server
+    just clean
+
+# Copy the app bundle to /Applications and jb to ~/.local/bin.
+[private]
+deploy-board:
     #!/usr/bin/env bash
     set -euo pipefail
 
@@ -52,18 +69,40 @@ deploy:
 
     cp -R "target/release/bundle/macos/Jam Board.app" /Applications/
 
+    cargo build --release -p jb
+    mkdir -p "$HOME/.local/bin"
+    rm -f "$HOME/.local/bin/jb"
+    cp target/release/jb "$HOME/.local/bin/"
+
+# Copy jam-factory-mcp to ~/.local/bin.
+[private]
+deploy-mcp:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    JAM_FACTORY_VERSION="$(./version build)"
+    export JAM_FACTORY_VERSION
+    echo "Installing jam-factory-mcp v${JAM_FACTORY_VERSION}"
+
     cargo build --release -p jam-factory-mcp
     mkdir -p "$HOME/.local/bin"
     rm -f "$HOME/.local/bin/jam-factory-mcp"
     cp target/release/jam-factory-mcp "$HOME/.local/bin/"
 
+# Copy jam-factory-server to ~/.local/bin, then write the server agent plist and reload the agent.
+[private]
+deploy-server:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    JAM_FACTORY_VERSION="$(./version build)"
+    export JAM_FACTORY_VERSION
+    echo "Installing jam-factory-server v${JAM_FACTORY_VERSION}"
+
     cargo build --release -p jam-factory-server
+    mkdir -p "$HOME/.local/bin"
     rm -f "$HOME/.local/bin/jam-factory-server"
     cp target/release/jam-factory-server "$HOME/.local/bin/"
-
-    cargo build --release -p jb
-    rm -f "$HOME/.local/bin/jb"
-    cp target/release/jb "$HOME/.local/bin/"
 
     mkdir -p "$HOME/.jam-factory/logs" "$HOME/Library/LaunchAgents"
 
@@ -98,7 +137,16 @@ deploy:
     launchctl bootout "gui/$(id -u)/{{server_label}}" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$plist"
 
-    just clean
+# Restart the server agent, which restarts the HTTP MCP.
+[private]
+restart-server:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    if ! launchctl kickstart -k "gui/$(id -u)/{{server_label}}"; then
+        echo "Error: the server agent is not loaded. Run 'just install-server'." >&2
+        exit 1
+    fi
 
 # Stop the server agent and remove its plist and binary.
 uninstall-server:
