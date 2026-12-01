@@ -4848,15 +4848,37 @@ test('slash focuses the PR filter and the filter narrows the rows', async () => 
   assert.equal(app.context.location.hash, prHash(sdkMain, 12))
 })
 
-test('a click on a PR row selects it', async () => {
+test('a click on a PR row selects it and opens its PR page', async () => {
   const app = await prsApp(prPageRepos, prsJson(prList))
 
   clickPr(app, 7)
   assert.equal(app.run('selectedItem'), 7)
-  assert.deepEqual(prClasses(app), ['row pr', 'row pr selected'])
+  assert.equal(app.context.location.hash, prHash(sdkMain, 7))
 
   clickPr(app, null)
   assert.equal(app.run('selectedItem'), 7)
+})
+
+test('a click on a PR row opens its PR page and posts nothing', async () => {
+  const { app, posts } = await checkoutApp()
+
+  clickPr(app, 12)
+  await settle()
+  assert.deepEqual(posts, [])
+  assert.equal(app.run('selectedItem'), 12)
+  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
+})
+
+test('a click on a checked-out PR row only selects it', async () => {
+  const repos = plain(prPageRepos)
+  repos.repos[0].worktrees.push(fixLogin)
+  const { app, posts } = await checkoutApp(repos)
+
+  clickPr(app, 12)
+  await settle()
+  assert.deepEqual(posts, [])
+  assert.equal(app.run('selectedItem'), 12)
+  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
 })
 
 // Returns the worktree rows of the PRs page, each with its class, its path, its body text, its chips text and its icons HTML.

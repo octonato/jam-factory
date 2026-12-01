@@ -3170,6 +3170,7 @@ function shownPr(number) {
 }
 
 // Runs the action of the clicked icon, or selects the worktree or PR whose row was clicked.
+// A click on a PR no worktree holds also opens its PR page.
 // Cmd+click on a row in the app also opens its worktree page, or the PR page of a PR no worktree holds, in a new window.
 function onPrListClick(event) {
   const button = event.target.closest('button[data-action]')
@@ -3192,11 +3193,19 @@ function onPrListClick(event) {
   selectedItem = wipRow ? wipRow.dataset.path : Number(row.dataset.number)
   renderPrsPage(prsView.path)
 
-  if (!event.metaKey || window.__TAURI__ === undefined) return
-
-  if (wipRow) return runWipAction(prsView.path, selectedItem, 'window')
+  if (event.metaKey) return openRowInWindow(wipRow, selectedItem)
+  if (wipRow) return
 
   const pr = shownPr(selectedItem)
+  if (pr !== undefined && prWorktree(findRepo(prsView.path), pr) === undefined) runPrAction(prsView.path, pr, 'page')
+}
+
+// Opens the worktree or PR `key` of the shown PRs page in a new window. Does nothing outside the app.
+function openRowInWindow(wipRow, key) {
+  if (window.__TAURI__ === undefined) return
+  if (wipRow) return runWipAction(prsView.path, key, 'window')
+
+  const pr = shownPr(key)
   if (pr !== undefined) runPrAction(prsView.path, pr, 'window')
 }
 
