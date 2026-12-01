@@ -1229,13 +1229,14 @@ test('the shortcuts dialog lists every key of the key tables', () => {
   const app = dashboard()
   const sections = plain(app.run('SHORTCUTS'))
   const keysOf = (title) => sections.find((section) => section.title === title).rows.flatMap((row) => row.keys)
-  const tables = plain(app.run('({ ACTION_KEYS, WORKTREE_KEYS, PR_KEYS, keys: [NEW_WORKTREE_KEY, REMOVE_WORKTREE_KEY] })'))
+  const tables = plain(app.run('({ ACTION_KEYS, WORKTREE_KEYS, PR_KEYS, PR_PAGE_KEYS, keys: [NEW_WORKTREE_KEY, REMOVE_WORKTREE_KEY] })'))
 
   const expected = [
     ['Sessions', Object.keys(tables.ACTION_KEYS)],
     ['Worktree page', [...Object.keys(tables.WORKTREE_KEYS), tables.keys[1]]],
     ['Session item', [...Object.keys(tables.WORKTREE_KEYS), tables.keys[1]]],
     ['PRs page', [...Object.keys(tables.PR_KEYS), tables.keys[0]]],
+    ['PR page', Object.keys(tables.PR_PAGE_KEYS)],
   ]
   for (const [title, keys] of expected) {
     for (const key of keys) assert.ok(keysOf(title).includes(key), `${title} lists ${key}`)
@@ -1264,6 +1265,9 @@ const selectRepos = {
 
 // Returns the hash of the PRs page of `path`.
 const prsHashOf = (path) => `#/prs/${encodeURIComponent(path)}`
+
+// Returns the hash of the PR page of PR `number` of the main checkout at `path`.
+const prHash = (path, number) => `#/pr/${encodeURIComponent(path)}/${number}`
 
 // Gives `app` a fake app API and returns the arguments of each `open_window` call.
 function appOpener(app) {
@@ -2733,12 +2737,12 @@ const tabNames = (app) => [...app.elements.get('term-tabs').innerHTML.matchAll(/
 // Returns the elements in the terminal pane of the worktree page.
 const shownTerms = (app) => app.elements.get('term-view').children
 
-// Returns the items of the worktree bar, each with its decoded link and its text.
-const barLinks = (app) => [...app.elements.get('worktree-bar').innerHTML.matchAll(/<a class="bar-item[^"]*" href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)]
+// Returns the items of the bar `id`, each with its decoded link and its text.
+const barLinks = (app, id = 'worktree-bar') => [...app.elements.get(id).innerHTML.matchAll(/<a class="bar-item[^"]*" href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)]
   .map((match) => ({ href: unescapeHtml(match[1]), text: textOf(match[2]) }))
 
-// Returns the decoded links of the worktree bar items that carry `aria-current`.
-const currentBarLinks = (app) => [...app.elements.get('worktree-bar').innerHTML.matchAll(/href="([^"]*)" aria-current="page"/g)]
+// Returns the decoded links of the items of the bar `id` that carry `aria-current`.
+const currentBarLinks = (app, id = 'worktree-bar') => [...app.elements.get(id).innerHTML.matchAll(/href="([^"]*)" aria-current="page"/g)]
   .map((match) => unescapeHtml(match[1]))
 
 // Returns the element ids in the markup of the shown page.
@@ -4841,7 +4845,7 @@ test('slash focuses the PR filter and the filter narrows the rows', async () => 
   assert.ok(press(app, 'Enter', {}, field))
   assert.equal(field.focused, false)
   assert.equal(app.run('selectedItem'), 12)
-  assert.equal(app.context.location.hash, hash)
+  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
 })
 
 test('a click on a PR row selects it', async () => {
@@ -5104,6 +5108,17 @@ test('c on a checked-out PR goes to its worktree page', async () => {
   }
 })
 
+test('Enter on a new PR opens its PR page and posts nothing', async () => {
+  const { app, posts } = await checkoutApp()
+  press(app, 'ArrowDown')
+
+  assert.ok(press(app, 'Enter'))
+  await settle()
+  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
+  assert.equal(app.run('selectedItem'), 12)
+  assert.deepEqual(posts, [])
+})
+
 test('c on a new PR checks it out, reloads the repos, then goes to the worktree page', async () => {
   const stubs = await checkoutApp()
   const { app, posts, reposHashes } = stubs
@@ -5257,24 +5272,16 @@ test('Cmd+click on a checked-out PR opens its worktree page in a new app window'
   assert.equal(app.run('selectedItem'), 12)
 })
 
-test('Cmd+click on a new PR checks it out, then opens its worktree page in a new app window', async () => {
-  const stubs = await checkoutApp()
-  const { app, posts } = stubs
+test('Cmd+click on a new PR opens its PR page in a new app window', async () => {
+  const { app, posts } = await checkoutApp()
   const opened = appOpener(app)
 
   clickPr(app, 12, { metaKey: true })
   await settle()
-  assert.deepEqual(posts, [checkoutUrl(12)])
-  assert.deepEqual(prClasses(app), ['row pr selected busy', 'row pr'])
-  assert.deepEqual(opened, [])
-
-  clickPr(app, 12, { metaKey: true })
-  await settle()
-  assert.deepEqual(posts, [checkoutUrl(12)])
-
-  await finishCheckout(stubs)
-  assert.deepEqual(opened, [worktreeHashOf(fixLogin.path)])
+  assert.deepEqual(opened, [prHash(sdkMain, 12)])
+  assert.deepEqual(posts, [])
   assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.run('selectedItem'), 12)
 })
 
 test('Cmd+click on a PR in a browser only selects it', async () => {
@@ -5438,8 +5445,425 @@ test('a worktree page opened another way returns to the home page', async () => 
   assert.equal(app.context.location.hash, '#/')
 })
 
-// Returns a standalone dashboard opened on `hash`, before any poll of an api that lists `sessions`, answers `api/repos` with `repos` and accepts every POST.
-function standaloneDashboard(hash, sessions = [], repos = worktreeRepos) {
+// Returns a dashboard on `hash` with the URL query `search` after one poll, with fake terminal classes, the POST URLs, the `[command, args]` of each invoke, and the answers of the pending checkouts and PR views.
+// It answers `api/repos` with `repos`, `api/prs/cached` with 404, `api/prs?path=…` with `prsReply()`, and, in the app when `tauri` is set, each invoke as `tauri(command)` does.
+async function prPageApp(repos = plain(prPageRepos), hash = prHash(sdkMain, 12), tauri = undefined, prsReply = prsJson(prList), search = '') {
+  const posts = []
+  const invoked = []
+  const checkouts = []
+  const views = []
+  const invoke = (command, args) => {
+    invoked.push(args === undefined ? [command] : [command, plain(args)])
+    return tauri(command)
+  }
+
+  const app = dashboard({
+    search,
+    hash,
+    tauri: tauri === undefined ? undefined : { core: { invoke } },
+    fetcher: (url, options) => {
+      if (options?.method === 'POST') {
+        posts.push(url)
+        if (url.startsWith('api/prs/checkout?')) return new Promise((resolve) => checkouts.push(resolve))
+        return response('', true, { status: 204 })
+      }
+      if (url === 'api/repos') return response(JSON.stringify(repos))
+      if (url === 'api/sessions') return sessionsReply([])
+      if (url.startsWith('api/prs/cached?')) return response('', false, { status: 404 })
+      if (url.startsWith('api/prs?path=')) return prsReply()
+      if (url.startsWith('api/prs/view?')) return new Promise((resolve) => views.push(resolve))
+      return response('', false, { status: 404 })
+    },
+  })
+  const stubs = terminalStubs(app)
+  await app.run('poll()')
+  await settle()
+  return { app, posts, invoked, checkouts, views, repos, ...stubs }
+}
+
+// Returns the text of the card of the PR page.
+const prPageCardText = (app) => textOf(app.elements.get('pr-page-card').innerHTML)
+
+// Returns the `data-action` of each icon of the card of the PR page.
+const prPageActions = (app) => [...app.elements.get('pr-page-card').innerHTML.matchAll(/data-action="([^"]*)"/g)].map((match) => match[1])
+
+// Clicks the icon of `action` on the card of the PR page.
+function clickPrPageCard(app, action) {
+  const button = { dataset: { action } }
+  const target = { closest: (selector) => (selector === 'button[data-action]' ? button : null) }
+  app.elements.get('pr-page-card').dispatch('click', { target })
+}
+
+// Returns the `github_view_show` call of PR `number` of `sdkMain` at `zoom` over the page of a dashboard of the default size.
+const prShow = (number, zoom = 1) => [
+  'github_view_show',
+  { view: 'worktree', path: `pr:${sdkMain}#${number}`, url: prList.find((pr) => pr.number === number).url, x: 0, y: 0, width: 1200, height: 800, viewportHeight: 800, zoom },
+]
+
+test('parseRoute reads a PR page route', () => {
+  const app = dashboard()
+
+  assert.equal(app.run("prHash('/a b', 12)"), prHash('/a b', 12))
+  assert.deepEqual(plain(app.run(`parseRoute(${JSON.stringify(prHash('/a b', 12))})`)), { kind: 'pr', path: '/a b', number: 12 })
+
+  for (const hash of ['#/pr/%2Fa/0', '#/pr/%2Fa/012', '#/pr/%2Fa/1.5', '#/pr/%2Fa/x', '#/pr/%2Fa']) {
+    assert.equal(app.run(`parseRoute(${JSON.stringify(hash)}).kind`), 'session', hash)
+  }
+})
+
+test('a PR page shows the PR card and only the GitHub item', async () => {
+  const { app, posts } = await prPageApp()
+
+  assert.deepEqual(pageIds(app), ['pr-page-card', 'pr-page-bar', 'github-view'])
+  assert.match(app.elements.get('page').innerHTML, /<div class="session-page github-item">/)
+  assert.equal(prPageCardText(app), `${prTexts[0]} reviewed`)
+  assert.match(app.elements.get('pr-page-card').innerHTML, /^\s*<div class="row pr">\s*<div class="body">/)
+  assert.deepEqual(prPageActions(app), ['checkout', 'github', 'refresh'])
+
+  assert.deepEqual(barLinks(app, 'pr-page-bar'), [{ href: prHash(sdkMain, 12), text: 'GitHub' }])
+  assert.deepEqual(currentBarLinks(app, 'pr-page-bar'), [prHash(sdkMain, 12)])
+  assert.doesNotMatch(app.elements.get('pr-page-bar').innerHTML, /Terminal/)
+  assert.deepEqual(posts, [])
+})
+
+test('a PR page in the app shows the PR in the GitHub view', async () => {
+  const { app, invoked } = await prPageApp(undefined, undefined, async () => {})
+
+  assert.deepEqual(invoked, [prShow(12)])
+  assert.equal(app.elements.get('github-view').innerHTML, '')
+})
+
+test('a PR page after another PR page shows its own PR in the GitHub view', async () => {
+  const { app, invoked } = await prPageApp(undefined, undefined, async () => {})
+
+  navigate(app, prHash(sdkMain, 7))
+  await settle()
+  assert.equal(prPageCardText(app), `${prTexts[1]} to review draft`)
+  assert.deepEqual(invoked, [prShow(12), prShow(7)])
+})
+
+test('a failed show of the PR view shows the error until the page is left', async () => {
+  const error = 'Cannot open the GitHub view'
+  let failing = true
+  const invokeReply = async (command) => {
+    if (command !== 'github_view_show' || !failing) return
+    failing = false
+    throw error
+  }
+  const { app, invoked } = await prPageApp(undefined, undefined, invokeReply)
+
+  assert.equal(app.elements.get('github-view').innerHTML, error)
+  assert.deepEqual(invoked, [prShow(12), ['github_view_hide', { view: 'worktree' }]])
+
+  await app.run('poll()')
+  await settle()
+  assert.equal(invoked.length, 2)
+
+  navigate(app, prsHashOf(sdkMain))
+  navigate(app, prHash(sdkMain, 12))
+  await settle()
+  assert.equal(app.elements.get('github-view').innerHTML, '')
+  assert.deepEqual(invoked, [prShow(12), ['github_view_hide', { view: 'worktree' }], prShow(12)])
+})
+
+test('a PR page in a browser links to the PR', async () => {
+  const { app } = await prPageApp()
+
+  assert.equal(app.elements.get('github-view').innerHTML, `<a href="${prList[0].url}" target="_blank" rel="noopener">Open PR #12 on GitHub</a>`)
+})
+
+test('a text size step on a PR page in the app zooms the GitHub view and stores the zoom', async () => {
+  const { app, invoked } = await prPageApp(undefined, undefined, async () => {})
+
+  app.run('stepTextSize(1)')
+  await settle()
+  assert.deepEqual(invoked, [prShow(12), prShow(12, 1.1)])
+  assert.equal(app.run('fontSize'), 18)
+  assert.equal(app.run("localStorage.getItem('jam-board-github-zoom')"), '1.1')
+})
+
+test('the zoom keys step the board font on a PR page in a browser', async () => {
+  const { app } = await prPageApp()
+
+  assert.ok(press(app, '=', { metaKey: true }))
+  assert.equal(app.run('fontSize'), 19)
+  assert.equal(app.run('githubZoom'), 1)
+})
+
+test('a PR page whose PR is not open says so', async () => {
+  let land
+  const pending = () => new Promise((resolve) => (land = resolve))
+  const { app, invoked } = await prPageApp(undefined, prHash(sdkMain, 99), async () => {}, pending)
+
+  assert.equal(prPageCardText(app), 'loading…')
+
+  land(prsJson(prList)())
+  await settle()
+  assert.equal(prPageCardText(app), 'PR #99 is not open.')
+  assert.deepEqual(prPageActions(app), [])
+  assert.equal(app.elements.get('github-view').innerHTML, '')
+  assert.deepEqual(invoked, [])
+})
+
+test('a PR page of an unconfigured checkout shows the reason', async () => {
+  const { app } = await prPageApp(undefined, prHash('/nowhere', 12))
+
+  assert.match(app.elements.get('page').innerHTML, /<span class="empty">not a configured repo<\/span>/)
+  assert.deepEqual(app.calls.filter((url) => url.startsWith('api/prs')), [])
+})
+
+test('a PR page in the app whose PR gains a worktree shows its GitHub item', async () => {
+  const { app, repos } = await prPageApp(undefined, undefined, async () => {})
+
+  repos.repos[0].worktrees.push(fixLogin)
+  await app.run('poll()')
+  await settle()
+  assert.equal(app.context.location.hash, githubHashOf(fixLogin.path))
+  assert.deepEqual(pageIds(app), ['worktree-card', 'worktree-bar', 'github-view'])
+})
+
+test('a PR page in a browser whose PR gains a worktree shows its Terminal item', async () => {
+  const { app, repos } = await prPageApp()
+
+  repos.repos[0].worktrees.push(fixLogin)
+  await app.run('poll()')
+  await settle()
+  assert.equal(app.context.location.hash, worktreeHashOf(fixLogin.path))
+  assert.deepEqual(pageIds(app), ['worktree-card', 'worktree-bar', 'term-tabs', 'term-view'])
+})
+
+test('o on a PR page posts to the PR open route', async () => {
+  const { app, posts } = await prPageApp()
+  const open = 'api/prs/open?path=%2Fs%2Fakka%2Fsdk%2Fmain&number=12'
+
+  assert.ok(press(app, 'o'))
+  await settle()
+  assert.deepEqual(posts, [open])
+  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
+
+  clickPrPageCard(app, 'github')
+  await settle()
+  assert.deepEqual(posts, [open, open])
+})
+
+test('u on a PR page refreshes the PR card', async () => {
+  const { app, posts, views } = await prPageApp()
+
+  assert.ok(press(app, 'u'))
+  assert.deepEqual(viewCalls(app), [viewUrl(12)])
+  assert.match(prPageCardText(app), /refreshing…/)
+
+  views.shift()(response(JSON.stringify({ error: null, pr: { ...prList[0], title: 'Fix login v2' } })))
+  await settle()
+  assert.equal(prPageCardText(app), '#12 Fix login v2 alice · +10 −3 CI passing · approved reviewed')
+
+  clickPrPageCard(app, 'refresh')
+  assert.deepEqual(viewCalls(app), [viewUrl(12), viewUrl(12)])
+  views.shift()(response(JSON.stringify({ error: null, pr: null })))
+  await settle()
+  assert.equal(prPageCardText(app), 'PR #12 is not open.')
+
+  assert.equal(press(app, 'o'), false)
+  assert.equal(press(app, 'u'), false)
+  assert.deepEqual(posts, [])
+  assert.equal(viewCalls(app).length, 2)
+})
+
+// Opens the PR page of PR 12 from the PRs page of `app` with the filter `fix`.
+async function openFilteredPrPage(app) {
+  typePrFilter(app, 'fix')
+  press(app, 'ArrowDown')
+
+  assert.ok(press(app, 'Enter'))
+  app.window.dispatch('hashchange')
+  await settle()
+  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
+  assert.equal(app.run('prFilter'), '')
+}
+
+test('l, Escape and Cmd+[ on a PR page return to the PRs page with its selection and filter', async () => {
+  for (const [key, modifiers] of [['l'], ['Escape'], ['[', { metaKey: true }]]) {
+    const { app } = await checkoutApp()
+    await openFilteredPrPage(app)
+
+    assert.ok(press(app, key, modifiers), `${key} is taken`)
+    assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+    assert.equal(app.run('selectedItem'), 12)
+
+    app.window.dispatch('hashchange')
+    await settle()
+    assert.equal(app.elements.get('pr-filter').value, 'fix')
+    assert.deepEqual(prClasses(app), ['row pr selected'])
+  }
+})
+
+// Returns each hash `app` goes to from now on.
+function hashRecorder(app) {
+  const hashes = []
+  const { location } = app.context
+  let hash = location.hash
+
+  Object.defineProperty(location, 'hash', {
+    get: () => hash,
+    set: (value) => {
+      hash = value
+      hashes.push(value)
+    },
+  })
+  return hashes
+}
+
+// Asserts that `app` shows the worktree page of `fixLogin` with one new shell tab, the only socket of `sockets`.
+function assertShellTab({ app, sockets }) {
+  assert.equal(app.context.location.hash, worktreeHashOf(fixLogin.path))
+  assert.equal(sockets.length, 1)
+  assert.equal(sockets[0].url, `ws://127.0.0.1:8731/api/terminal?path=${encodedFixLogin}&program=shell&name=shell%201&cols=100&rows=30`)
+  assert.deepEqual(tabNames(app), ['shell 1*'])
+}
+
+test('c on a PR page checks it out and opens a shell tab on the worktree page', async () => {
+  const stubs = await prPageApp()
+  const { app, posts } = stubs
+
+  assert.ok(press(app, 'c'))
+  await settle()
+  assert.deepEqual(posts, [checkoutUrl(12)])
+  assert.match(prPageCardText(app), /checking out…/)
+
+  await finishCheckout(stubs)
+  assertShellTab(stubs)
+  assert.equal(app.run('prBusy.size'), 0)
+  assert.equal(app.run('prPageCheckouts.size'), 0)
+})
+
+test('the check-out button on a PR page does the same', async () => {
+  const stubs = await prPageApp()
+  const { app, posts } = stubs
+
+  clickPrPageCard(app, 'checkout')
+  await settle()
+  assert.deepEqual(posts, [checkoutUrl(12)])
+  assert.match(prPageCardText(app), /checking out…/)
+
+  await finishCheckout(stubs)
+  assertShellTab(stubs)
+})
+
+test("the repos reload of the page's own check out does not show the GitHub item", async () => {
+  const stubs = await prPageApp()
+
+  assert.ok(press(stubs.app, 'c'))
+  await settle()
+  const hashes = hashRecorder(stubs.app)
+
+  await finishCheckout(stubs)
+  assert.equal(hashes.includes(githubHashOf(fixLogin.path)), false, hashes.join(' '))
+  assertShellTab(stubs)
+})
+
+test('a second key during a PR page check out sends nothing', async () => {
+  const stubs = await prPageApp()
+  const { app, posts } = stubs
+
+  assert.ok(press(app, 'c'))
+  assert.ok(press(app, 'c'))
+  clickPrPageCard(app, 'checkout')
+  await settle()
+  assert.deepEqual(posts, [checkoutUrl(12)])
+
+  await finishCheckout(stubs)
+  assert.deepEqual(posts, [checkoutUrl(12)])
+  assertShellTab(stubs)
+})
+
+test('a failed PR page check out keeps the page and tells the error', async () => {
+  const { app, checkouts, sockets } = await prPageApp()
+  const body = 'Branch alice/fix-login exists locally without a worktree'
+
+  assert.ok(press(app, 'c'))
+  checkouts.shift()(response(body, false, { status: 409 }))
+  await settle()
+  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
+  assert.equal(app.elements.get('modal').open, true)
+  assert.equal(app.elements.get('modal-text').textContent, `Could not check out PR #12: ${body}`)
+  assert.equal(app.run('prBusy.size'), 0)
+  assert.doesNotMatch(prPageCardText(app), /checking out…/)
+
+  closeModal(app, '')
+  await settle()
+  assert.equal(app.run('prPageCheckouts.size'), 0)
+  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
+  assert.equal(sockets.length, 0)
+})
+
+test('leaving the PR page during its check out opens no tab', async () => {
+  const stubs = await prPageApp()
+  const { app, sockets } = stubs
+
+  assert.ok(press(app, 'c'))
+  navigate(app, prsHashOf(sdkMain))
+  await finishCheckout(stubs)
+  assert.equal(sockets.length, 0)
+  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.run('prPageCheckouts.size'), 0)
+})
+
+test('c on a PR page whose PR is not open does nothing', async () => {
+  const { app, posts } = await prPageApp(undefined, prHash(sdkMain, 99))
+
+  assert.equal(press(app, 'c'), false)
+  await settle()
+  assert.deepEqual(posts, [])
+})
+
+test('a standalone PR window keeps the new worktree in scope after check out', async () => {
+  const root = prHash(sdkMain, 12)
+  const stubs = await prPageApp(undefined, root, undefined, undefined, '?standalone')
+  const { app } = stubs
+
+  assert.ok(press(app, 'c'))
+  await finishCheckout(stubs)
+  app.window.dispatch('hashchange')
+  await settle()
+  assertShellTab(stubs)
+  assert.equal(scoped(app, worktreeHashOf(fixLogin.path)), true)
+  assert.equal(scoped(app, githubHashOf(fixLogin.path)), true)
+
+  assert.ok(press(app, 'l'))
+  assert.equal(app.context.location.hash, root)
+
+  app.window.dispatch('hashchange')
+  await settle()
+  assert.equal(app.context.location.hash, worktreeHashOf(fixLogin.path))
+
+  app.window.dispatch('hashchange')
+  assert.equal(app.context.location.hash, worktreeHashOf(fixLogin.path))
+})
+
+test('a back key on a worktree page entered from a PR page returns to the PRs page with its selection and filter', async () => {
+  const stubs = await checkoutApp()
+  const { app } = stubs
+  await openFilteredPrPage(app)
+
+  assert.ok(press(app, 'c'))
+  await finishCheckout(stubs)
+  app.window.dispatch('hashchange')
+  await settle()
+  assertShellTab(stubs)
+
+  assert.ok(press(app, 'l'))
+  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.run('selectedItem'), 12)
+
+  app.window.dispatch('hashchange')
+  await settle()
+  assert.equal(app.elements.get('pr-filter').value, 'fix')
+  assert.deepEqual(prClasses(app), ['row pr selected'])
+})
+
+// Returns a standalone dashboard opened on `hash`, before any poll of an api that lists `sessions`, answers `api/repos` with `repos`,
+// `api/prs?path=…` with `prsReply()` and accepts every POST.
+function standaloneDashboard(hash, sessions = [], repos = worktreeRepos, prsReply = () => response('', false, { status: 404 })) {
   return dashboard({
     search: '?standalone',
     hash,
@@ -5447,14 +5871,15 @@ function standaloneDashboard(hash, sessions = [], repos = worktreeRepos) {
       if (options?.method === 'POST') return response('', true, { status: 204 })
       if (url === 'api/repos') return response(JSON.stringify(repos))
       if (url === 'api/sessions') return sessionsReply(sessions.map(sessionEntry))
+      if (url.startsWith('api/prs?path=')) return prsReply()
       return response('', false, { status: 404 })
     },
   })
 }
 
-// Returns the dashboard of `standaloneDashboard(hash, sessions, repos)` after one poll.
-async function standaloneApp(hash, sessions = [], repos = worktreeRepos) {
-  const app = standaloneDashboard(hash, sessions, repos)
+// Returns the dashboard of `standaloneDashboard(hash, sessions, repos, prsReply)` after one poll.
+async function standaloneApp(hash, sessions = [], repos = worktreeRepos, prsReply = undefined) {
+  const app = standaloneDashboard(hash, sessions, repos, prsReply)
   await app.run('poll()')
   await settle()
   return app
@@ -5756,6 +6181,32 @@ test('a back key off the root goes back within scope', async () => {
   assert.equal(prsRoot.context.location.hash, prsHashOf(sdkMain))
 })
 
+test('a standalone PRs window may open a PR page of its checkout', async () => {
+  const app = await standaloneApp(prsHashOf(sdkMain), [], prPageRepos, prsJson(prList))
+  press(app, 'ArrowDown')
+
+  assert.ok(press(app, 'Enter'))
+  app.window.dispatch('hashchange')
+  await settle()
+  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
+  assert.equal(app.run('shownHash'), prHash(sdkMain, 12))
+  assert.equal(scoped(app, prHash(orMain, 12)), false)
+
+  assert.ok(press(app, 'Escape'))
+  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+})
+
+test('a standalone PR window keeps other pages out of scope', async () => {
+  const root = prHash(sdkMain, 12)
+  const app = await standaloneApp(root, [], prPageRepos, prsJson(prList))
+
+  for (const hash of [prsHashOf(sdkMain), prHash(sdkMain, 7), '#/sessions']) {
+    navigate(app, hash)
+    assert.equal(app.context.location.hash, root, hash)
+    assert.equal(app.run('shownHash'), root, hash)
+  }
+})
+
 // Gives `app` a fake app window API whose `setTitle` runs `setTitle`, and returns the titles it sets.
 function titleRecorder(app, setTitle = async () => {}) {
   const titles = []
@@ -5773,8 +6224,8 @@ function titleRecorder(app, setTitle = async () => {}) {
 }
 
 // Returns a standalone dashboard opened on `hash` and the titles it sets over one poll.
-async function titledApp(hash, sessions = [], repos = worktreeRepos) {
-  const app = standaloneDashboard(hash, sessions, repos)
+async function titledApp(hash, sessions = [], repos = worktreeRepos, prsReply = undefined) {
+  const app = standaloneDashboard(hash, sessions, repos, prsReply)
   const titles = titleRecorder(app)
   await app.run('poll()')
   await settle()
@@ -5806,6 +6257,14 @@ test('a standalone PRs window names its repo', async () => {
   const { titles } = await titledApp(prsHashOf(sdkMain), [], selectRepos)
 
   assert.deepEqual(titles, ['Jam · sdk PRs'])
+})
+
+test('a standalone PR window names its repo and PR', async () => {
+  const unloaded = standaloneDashboard(prHash(sdkMain, 12), [], prPageRepos, prsJson(prList))
+  assert.equal(unloaded.run('standaloneTitle()'), null)
+
+  const { titles } = await titledApp(prHash(sdkMain, 12), [], prPageRepos, prsJson(prList))
+  assert.deepEqual(titles, ['Jam · sdk #12 Fix login'])
 })
 
 test('the title is set once per change', async () => {

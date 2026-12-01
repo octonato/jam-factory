@@ -1358,6 +1358,12 @@ const PR_ACTIONS = [
   { action: 'github', title: 'Open on GitHub (o)', icon: ACTION_ICONS.github },
   { action: 'refresh', title: 'Refresh PR (u)', icon: ACTION_ICONS.refresh },
 ]
+// The card icons of the PR page.
+const PR_PAGE_ACTIONS = [
+  { action: 'checkout', title: 'Check out (c)', icon: ACTION_ICONS.worktree },
+  { action: 'github', title: 'Open on GitHub (o)', icon: ACTION_ICONS.github },
+  { action: 'refresh', title: 'Refresh PR (u)', icon: ACTION_ICONS.refresh },
+]
 const WIP_ACTIONS = [
   { action: 'worktree', title: 'Open worktree page (c)', icon: ACTION_ICONS.worktree },
   { action: 'zed', title: 'Open in Zed (e)', icon: ACTION_ICONS.zed },
@@ -1401,7 +1407,8 @@ const REVIEW_LABELS = {
 const TOOL_LABELS = { intellij: 'IntelliJ', zed: 'Zed', iterm: 'iTerm', github: 'GitHub' }
 const ACTION_KEYS = { c: 'worktree', a: 'archive', t: 'iterm', e: 'zed', i: 'intellij', o: 'github', g: 'lazygit' }
 const WORKTREE_KEYS = { o: 'github', i: 'intellij', e: 'zed', g: 'lazygit', t: 'shell' }
-const PR_KEYS = { c: 'worktree', Enter: 'worktree', r: 'claude', e: 'zed', i: 'intellij', o: 'github', u: 'refresh' }
+const PR_KEYS = { c: 'worktree', Enter: 'page', r: 'claude', e: 'zed', i: 'intellij', o: 'github', u: 'refresh' }
+const PR_PAGE_KEYS = { c: 'checkout', o: 'github', u: 'refresh' }
 const WIP_KEYS = { c: 'worktree', Enter: 'worktree', r: 'claude', e: 'zed', i: 'intellij', u: 'refresh' }
 const BACK_KEYS = ['l', 'Escape', 'Meta+[']
 // The pop-up tabs in the order of the tab strip, each with its label.
@@ -1533,13 +1540,23 @@ const SHORTCUTS = [
       { keys: ['↑', '↓'], text: 'Move the selection' },
       { keys: ['/'], text: 'Filter the worktrees and PRs' },
       { keys: ['b'], text: 'Create a worktree' },
-      { keys: ['c', 'Enter'], text: 'Check out the PR and open its worktree page' },
-      { keys: ['⌘ click'], text: 'Check out the PR and open its worktree page in a new window' },
+      { keys: ['c'], text: 'Check out the PR and open its worktree page' },
+      { keys: ['Enter'], text: 'Open the PR page, or the worktree page of a checked-out PR' },
+      { keys: ['⌘ click'], text: 'Open the PR page in a new window, or the worktree page of a checked-out PR' },
       { keys: ['r'], text: 'Check out the PR and open Claude in a tab' },
       { keys: ['e'], text: 'Check out the PR and open it in Zed' },
       { keys: ['i'], text: 'Check out the PR and open it in IntelliJ' },
       { keys: ['o'], text: 'Open the PR on GitHub' },
       { keys: ['u'], text: 'Refresh the PR, or the line counts of a worktree without a PR' },
+    ],
+  },
+  {
+    title: 'PR page',
+    rows: [
+      { keys: ['l', 'Esc', '⌘['], text: 'Go back' },
+      { keys: ['c'], text: 'Check out the PR and open a shell in a tab' },
+      { keys: ['o'], text: 'Open the PR on GitHub' },
+      { keys: ['u'], text: 'Refresh the PR' },
     ],
   },
 ]
@@ -1578,11 +1595,13 @@ let worktreeView = { path: null, el: null, item: null, card: '', bar: '', tabs: 
 let githubTab = { path: null, url: null, error: null, loading: false, seq: 0 }
 // The error of the last failed show of the home view, or null.
 let homeError = null
-// The GitHub view the page last sent: its `view`, `home` or `worktree`, `shown` while the page asked it to show, and the `bounds` and zoom last sent.
-let githubView = { view: null, shown: false, bounds: null }
+// The GitHub view the page last sent: its `view`, `home` or `worktree`, its `path` key, `shown` while the page asked it to show, and the `bounds` and zoom last sent.
+let githubView = { view: null, path: null, shown: false, bounds: null }
 // The GitHub view commands sent so far, each run after the one before.
 let githubQueue = Promise.resolve()
 let prsView = { path: null, el: null, card: '', list: '' }
+// The shown PR page: its main checkout path, its PR number, its element, the HTML of its parts, and the error of the last failed show of its GitHub view.
+let prPageView = { path: null, number: null, el: null, card: '', bar: '', view: '', error: null }
 let lastView = { key: null, path: null, text: null, version: null }
 let editing = null
 // The terminal tabs of each worktree path: `{ tabs, active, shells }`, where `shells` is the highest shell number used.
@@ -1615,6 +1634,8 @@ let orgFilter = null
 // The selected row of the PRs page: the number of a PR, the path of a worktree without a PR, or null.
 let selectedItem = null
 let prFilter = ''
+// The filter of the PRs page the shown PR page was entered from.
+let prPageFilter = ''
 // The open pop-up: `{ tab, filter, selected }`, where `selected` is the path of the selected row or null. Null while the pop-up is closed.
 let jump = null
 // The tab strip HTML last drawn in the pop-up.
@@ -1623,6 +1644,8 @@ let jumpTabsHtml = ''
 let githubPopup = null
 // The `${path}#${number}` keys of the PRs whose checkout runs.
 const prBusy = new Set()
+// The `prBusy` keys of the PRs whose checkout the PR page runs.
+const prPageCheckouts = new Set()
 // True while the board asks for a worktree name or creates the worktree.
 let creatingWorktree = false
 // True while the board asks to confirm a worktree removal or removes the worktree.
@@ -1954,7 +1977,8 @@ async function loadTerminals() {
   }
 }
 
-// Returns the page of `hash`: the home page in the app or the sessions in a browser, the sessions, the terminals, a worktree with its path, the GitHub item of a worktree with its path, the PRs of a main checkout with its path, or a session with its file path.
+// Returns the page of `hash`: the home page in the app or the sessions in a browser, the sessions, the terminals, a worktree with its path, the GitHub item of a worktree with its path, the PRs of a main checkout with its path,
+// a PR page with the path of its main checkout and its PR number, or a session with its file path.
 function parseRoute(hash) {
   const segments = hash.replace(/^#\/?/, '').split('/').filter((s) => s !== '').map(decode)
   if (segments.length === 0) return { kind: window.__TAURI__ === undefined ? 'sessions' : 'home' }
@@ -1963,6 +1987,7 @@ function parseRoute(hash) {
   if (segments.length === 2 && segments[0] === 'worktree') return { kind: 'worktree', path: segments[1] }
   if (segments.length === 2 && segments[0] === 'github') return { kind: 'github', path: segments[1] }
   if (segments.length === 2 && segments[0] === 'prs') return { kind: 'prs', path: segments[1] }
+  if (segments.length === 3 && segments[0] === 'pr' && /^[1-9]\d*$/.test(segments[2])) return { kind: 'pr', path: segments[1], number: Number(segments[2]) }
 
   const [org, repo = '', branch = '', id = '', ...rest] = segments
   return { kind: 'session', org, repo, branch, id, path: rest.length > 0 ? rest.join('/') : null }
@@ -1978,6 +2003,10 @@ function prsHash(path) {
 
 function githubHash(path) {
   return `#/github/${encodeURIComponent(path)}`
+}
+
+function prHash(path, number) {
+  return `#/pr/${encodeURIComponent(path)}/${number}`
 }
 
 // Returns `{org}/{repo}/{branch}/{id}` of `session`, each segment percent-encoded.
@@ -2758,15 +2787,37 @@ function homeShows() {
   return homeView.el !== null && homeView.el === $('page').firstElementChild
 }
 
-// Returns true when `route` shows a GitHub view: the home page, or the GitHub item of a worktree that has one.
+// Returns true when the route and the page show the PR page of `prPageView`.
+function prPageShows() {
+  const route = parseRoute(location.hash)
+  if (route.kind !== 'pr' || route.path !== prPageView.path || route.number !== prPageView.number) return false
+
+  return prPageView.el !== null && prPageView.el === $('page').firstElementChild
+}
+
+// Returns true when `route` shows a GitHub view: the home page, the GitHub item of a worktree that has one, or a PR page in the app.
 function routeShowsGithub(route) {
-  return route.kind === 'home' || (route.kind === 'github' && hasGithubItem(route.path))
+  return route.kind === 'home' || (route.kind === 'github' && hasGithubItem(route.path)) || (route.kind === 'pr' && window.__TAURI__ !== undefined)
+}
+
+// Returns the PR that the shown PR page shows in the GitHub view of the app, or undefined when the page lacks the PR or the show failed.
+function prPageViewPr() {
+  if (window.__TAURI__ === undefined || prPageView.error !== null || !prPageShows()) return undefined
+  return prPagePr(prPageView)
 }
 
 // Returns the GitHub view the page shows as `{ view, path, url, fail }`, where `fail` takes the error of a failed show.
-// Returns the home view on the home page while it has no error, the worktree view on the GitHub item of `githubTab` with its URL, or else null.
+// Returns the home view on the home page while it has no error, the worktree view of the PR of a PR page with the key `pr:{path}#{number}`,
+// the worktree view on the GitHub item of `githubTab` with its URL, or else null.
 function githubTarget() {
   if (homeShows() && homeError === null) return { view: 'home', path: HOME_KEY, url: HOME_URL, fail: failHomeView }
+
+  const pr = prPageViewPr()
+  if (pr !== undefined) {
+    const shown = prPageView
+    return { view: 'worktree', path: `pr:${shown.path}#${shown.number}`, url: pr.url, fail: (err) => failPrView(shown, err) }
+  }
+
   if (githubTab.url === null || !githubItemShows()) return null
 
   const { path, url, seq } = githubTab
@@ -2780,7 +2831,7 @@ function queueGithub(step) {
   return run
 }
 
-// Shows the GitHub view of `githubTarget()` over its placeholder, or moves it there when the placeholder or the viewport moved, or zooms it when its zoom changed.
+// Shows the GitHub view of `githubTarget()` over its placeholder, or moves it there when the placeholder or the viewport moved, or zooms it when its zoom changed, or loads its page when its key changed.
 // Sends the placeholder bounds in viewport coordinates, the viewport height and the zoom.
 // Does nothing when the page shows no GitHub view or a pop-up shows.
 function showGithubView() {
@@ -2789,10 +2840,11 @@ function showGithubView() {
 
   const rect = $('github-view').getBoundingClientRect()
   const bounds = { x: rect.left, y: rect.top, width: rect.width, height: rect.height, viewportHeight: window.innerHeight, zoom: githubZoom }
-  if (githubView.shown && githubView.view === target.view && JSON.stringify(bounds) === JSON.stringify(githubView.bounds)) return
+  const same = githubView.view === target.view && githubView.path === target.path
+  if (githubView.shown && same && JSON.stringify(bounds) === JSON.stringify(githubView.bounds)) return
 
   const { view, path, url, fail } = target
-  githubView = { view, shown: true, bounds }
+  githubView = { view, path, shown: true, bounds }
   queueGithub(() => window.__TAURI__.core.invoke('github_view_show', { view, path, url, ...bounds })).catch(fail)
 }
 
@@ -2817,6 +2869,14 @@ function failGithubView(seq, err) {
 // Writes `err` in the placeholder of the home page and hides the home view.
 function failHomeView(err) {
   homeError = String(err)
+  render()
+}
+
+// Writes `err` in the placeholder of the PR page `shown` and hides its GitHub view, unless another PR page was built since.
+function failPrView(shown, err) {
+  if (prPageView !== shown) return
+
+  shown.error = String(err)
   render()
 }
 
@@ -3110,7 +3170,7 @@ function shownPr(number) {
 }
 
 // Runs the action of the clicked icon, or selects the worktree or PR whose row was clicked.
-// Cmd+click on a row in the app also opens its worktree page in a new window, after the checkout of a PR.
+// Cmd+click on a row in the app also opens its worktree page, or the PR page of a PR no worktree holds, in a new window.
 function onPrListClick(event) {
   const button = event.target.closest('button[data-action]')
   if (button?.dataset.path !== undefined) {
@@ -3153,6 +3213,109 @@ function movePrSelection(step) {
   selectedItem = keys[next]
   renderPrsPage(prsView.path)
   $('pr-list').querySelector('.row.selected')?.scrollIntoView({ block: 'nearest' })
+}
+
+// Returns PR `route.number` of the main checkout at `route.path` from `worktreePrs`, or undefined.
+function prPagePr(route) {
+  if (worktreePrs?.path !== route.path) return undefined
+  return worktreePrs.prs?.find((pr) => pr.number === route.number)
+}
+
+// Returns the path of the worktree that holds the PR of the PR page `route`, or null while none does or the PR page checks the PR out.
+function prPageHolder(route) {
+  const repo = findRepo(route.path)
+  const pr = prPagePr(route)
+  if (repo === undefined || pr === undefined || prPageCheckouts.has(prBusyKey(route.path, pr))) return null
+
+  return prWorktree(repo, pr)?.path ?? null
+}
+
+// Returns the card of the PR page of `pr` in `repo`: the row of `pr` as the PRs page shows it, with the PR page icons.
+function prPageCardHtml(repo, pr) {
+  return `
+    <div class="row pr">${prBodyHtml(pr, prMarker(repo, pr, undefined))}
+      <div class="foot">
+        <div class="pr-chips">${prChips(pr)}</div>
+        <div class="actions">${actionButtons(PR_PAGE_ACTIONS)}</div>
+      </div>
+    </div>`
+}
+
+// Returns what replaces the card of the PR page of PR `number` while the PR list lacks it: loading until the fresh list lands, then that the PR is not open.
+function missingPrHtml(number) {
+  if (!worktreePrs?.fresh) return '<span class="empty">loading…</span>'
+  return `<span class="empty">PR #${escape(number)} is not open.</span>`
+}
+
+// Returns the bar of the PR page of PR `number` of the main checkout at `path`: its GitHub item as the current page.
+function prPageBarHtml(path, number) {
+  return `<a class="bar-item" href="${escape(prHash(path, number))}" aria-current="page"><svg viewBox="0 0 16 16" aria-hidden="true">${ACTION_ICONS.github}</svg> GitHub</a>`
+}
+
+// Returns the placeholder of the GitHub view of the PR page of `pr`: the error of its last show or nothing in the app, a link to the PR in a browser, or nothing without `pr`.
+function prPageViewHtml(pr) {
+  if (pr === undefined) return ''
+  if (window.__TAURI__ !== undefined) return escape(prPageView.error ?? '')
+  return `<a href="${escape(pr.url)}" target="_blank" rel="noopener">Open PR #${escape(pr.number)} on GitHub</a>`
+}
+
+// Writes `html` into the element `id` when it differs from the part `key` of the PR page.
+function updatePrPagePart(key, id, html) {
+  if (prPageView[key] === html) return
+
+  $(id).innerHTML = html
+  prPageView[key] = html
+}
+
+// Replaces `#page` with the PR page of PR `number` of the main checkout at `path`: the card, the bar and the placeholder of the GitHub view.
+function buildPrPage(path, number) {
+  $('page').innerHTML = `
+    <div class="session-page github-item">
+      <div class="session-bar" id="pr-page-card"></div>
+      <nav class="worktree-bar" id="pr-page-bar"></nav>
+      <section class="viewer">
+        <div class="github-view" id="github-view"></div>
+      </section>
+    </div>`
+  $('pr-page-card').addEventListener('click', onPrPageCardAction)
+  prPageView = { path, number, el: $('page').firstElementChild, card: '', bar: '', view: '', error: null }
+}
+
+// Renders the PR page `route`: the card of its PR, the bar with its GitHub item, and the PR in the GitHub view of the app or a link to the PR in a browser.
+function renderPrPage(route) {
+  const { path, number } = route
+  const repo = findRepo(path)
+  if (repo === undefined) {
+    hideGithubView()
+    $('page').innerHTML = `<div class="column"><p>${missingRepoHtml()}</p></div>`
+    return
+  }
+
+  if (worktreePrs?.path !== path) loadWorktreePrs(path)
+
+  if (prPageView.el !== $('page').firstElementChild || prPageView.path !== path || prPageView.number !== number) {
+    buildPrPage(path, number)
+  }
+
+  const pr = prPagePr(route)
+  updatePrPagePart('card', 'pr-page-card', pr === undefined ? missingPrHtml(number) : prPageCardHtml(repo, pr))
+  updatePrPagePart('bar', 'pr-page-bar', prPageBarHtml(path, number))
+  updatePrPagePart('view', 'github-view', prPageViewHtml(pr))
+
+  if (pr === undefined || prPageView.error !== null) hideGithubView()
+  else showGithubView()
+}
+
+// Runs the PR action of the clicked card button of the PR page, or its check out.
+function onPrPageCardAction(event) {
+  const button = event.target.closest('button[data-action]')
+  if (!button) return
+
+  const pr = prPagePr(prPageView)
+  if (pr === undefined) return
+
+  if (button.dataset.action === 'checkout') checkOutPrPage(prPageView.path, pr)
+  else runPrAction(prPageView.path, pr, button.dataset.action)
 }
 
 function missingScripts() {
@@ -5384,7 +5547,32 @@ async function prCheckout(path, pr) {
   return folder
 }
 
-// Fetches `pr` of the main checkout at `path` again and replaces its row, or drops the row when the PR is no longer open.
+// Checks out `pr` of the main checkout at `path` from its PR page, then opens a shell tab on the new worktree page while the PR page still shows.
+// Does nothing while its checkout runs.
+async function checkOutPrPage(path, pr) {
+  const key = prBusyKey(path, pr)
+  if (prBusy.has(key)) return
+
+  prPageCheckouts.add(key)
+  let folder = null
+  try {
+    folder = await prCheckout(path, pr)
+  } finally {
+    prPageCheckouts.delete(key)
+  }
+
+  if (folder !== null && location.hash === prHash(path, pr.number)) openWorktree(folder, 'shell')
+  else render()
+}
+
+// Returns `prs` with the PR of the number of `pr` replaced by `fresh`, or without it when `fresh` is null.
+function withFreshPr(prs, pr, fresh) {
+  return fresh === null
+    ? prs.filter((shown) => shown.number !== pr.number)
+    : prs.map((shown) => (shown.number === pr.number ? fresh : shown))
+}
+
+// Fetches `pr` of the main checkout at `path` again and replaces its row and its PR page card, or drops them when the PR is no longer open.
 // Does nothing while its refresh runs. Tells the user the error.
 async function refreshPr(path, pr) {
   const key = prBusyKey(path, pr)
@@ -5404,23 +5592,30 @@ async function refreshPr(path, pr) {
   const error = stringOrNull(reply?.error)
   const fresh = reply?.pr !== null && typeof reply?.pr === 'object' ? reply.pr : null
 
-  if (error === null && prsState?.path === path) {
-    prsState.prs = fresh === null
-      ? prsState.prs.filter((shown) => shown.number !== pr.number)
-      : prsState.prs.map((shown) => (shown.number === pr.number ? fresh : shown))
-  }
+  if (error === null && prsState?.path === path) prsState.prs = withFreshPr(prsState.prs, pr, fresh)
+  if (error === null && worktreePrs?.path === path && worktreePrs.prs !== null) worktreePrs.prs = withFreshPr(worktreePrs.prs, pr, fresh)
 
   render()
   if (error !== null) await tell(`Could not refresh PR #${pr.number}: ${error}`)
 }
 
-// Runs the PR action `action` on `pr` of the main checkout at `path`, after its checkout for every action but `github` and `refresh`. Does nothing while its checkout runs. The page actions run only while this PRs page shows.
+// Runs the PR action `action` on `pr` of the main checkout at `path`, after its checkout for every action but `github` and `refresh`.
+// `page` and `window` open the PR page of `pr` while no worktree holds it. Does nothing while its checkout runs. The page actions run only while this PRs page shows.
 async function runPrAction(path, pr, action) {
   if (action === 'refresh') return refreshPr(path, pr)
   if (prBusy.has(prBusyKey(path, pr))) return
 
   if (action === 'github') {
     return postOpen(`api/prs/open?path=${encodeURIComponent(path)}&number=${pr.number}`, `PR #${pr.number}`, 'github')
+  }
+
+  const repo = findRepo(path)
+  const held = repo !== undefined && prWorktree(repo, pr) !== undefined
+  if (!held && action === 'window') return openWindow(prHash(path, pr.number))
+  if (!held && action === 'page') {
+    selectedItem = pr.number
+    location.hash = prHash(path, pr.number)
+    return
   }
 
   const folder = await prCheckout(path, pr)
@@ -5433,7 +5628,7 @@ async function runPrAction(path, pr, action) {
   if (route.kind !== 'prs' || route.path !== path) return
 
   selectedItem = pr.number
-  if (action === 'worktree') location.hash = worktreeHash(folder)
+  if (action === 'worktree' || action === 'page') location.hash = worktreeHash(folder)
   else if (action === 'claude') openWorktree(folder, 'claude')
 }
 
@@ -5600,10 +5795,12 @@ function renderTabs(kind) {
 
 // Shows the page of the route and syncs the window title. While the editor is open, shows only the edited file.
 // A route that opens a worktree on its Terminal item goes to its GitHub item instead when `opensOnGithub` says so.
+// A route to a PR page goes to the worktree that holds its PR, when one does: to its GitHub item when it has one, else to its Terminal item.
 // A route off the Terminal item parks the shown worktree terminal. A route off the Terminal item of the edited tab name drops the edit.
-// A route off the home page and off a GitHub item hides the GitHub view. A route off the home page drops the error of the home view.
-// A route into a worktree page records its origin. A route off the PRs page drops its PRs, selection and filter.
-// A route off the worktree pages drops their PRs. Redraws the open pop-ups. Marks the shown tab in attention seen, then renders again.
+// A route off the home page, off a GitHub item and off a PR page hides the GitHub view. A route off the home page drops the error of the home view.
+// A route into a worktree page records its origin. A route into a PR page from its PRs page keeps the PRs filter.
+// A route off the PRs page drops its PRs, selection and filter.
+// A route off the worktree pages and off the PR pages drops their PRs. Redraws the open pop-ups. Marks the shown tab in attention seen, then renders again.
 function render() {
   if (jump !== null) renderJump()
   if (githubPopup !== null) renderGithubPopup()
@@ -5614,12 +5811,20 @@ function render() {
     location.replace(githubHash(route.path))
     route = parseRoute(location.hash)
   }
+
+  const holder = route.kind === 'pr' ? prPageHolder(route) : null
+  if (holder !== null) {
+    location.replace(hasGithubItem(holder) ? githubHash(holder) : worktreeHash(holder))
+    route = parseRoute(location.hash)
+  }
+
   if (route.kind !== 'worktree') parkWorktreeTerminal()
   if (!routeShowsGithub(route)) hideGithubView()
   if (route.kind !== 'home') homeError = null
   if (renaming !== null && (route.kind !== 'worktree' || route.path !== renaming.path)) renaming = null
   recordPageOrigin(route)
-  if (routePage(route) === null) worktreePrs = null
+  recordPrPageFilter(route)
+  if (routePage(route) === null && route.kind !== 'pr') worktreePrs = null
 
   if (route.kind !== 'prs') {
     prsState = null
@@ -5644,6 +5849,7 @@ function renderPage(route) {
   if (route.kind === 'worktree') return renderWorktreePage(route.path, null, null)
   if (route.kind === 'github') return renderWorktreePage(route.path, null, null, true)
   if (route.kind === 'prs') return renderPrsPage(route.path)
+  if (route.kind === 'pr') return renderPrPage(route)
 
   const session = state.sessions.find((s) => sessionHref(s) === sessionHref(route))
   if (!session) return renderNotFound()
@@ -5651,7 +5857,7 @@ function renderPage(route) {
   renderWorktreePage(sessionWorktree(session), session, route.path)
 }
 
-// Sets `pageOrigin` to the shown page when `route` enters a worktree page from another page, and records the session `route` shows.
+// Sets `pageOrigin` to the shown page, or to the PRs page of a shown PR page, when `route` enters a worktree page from another page, and records the session `route` shows.
 function recordPageOrigin(route) {
   const page = routePage(route)
   if (page === null) return
@@ -5661,15 +5867,24 @@ function recordPageOrigin(route) {
     pageOrigin = { hash: null, selectedItem: null, prFilter: '', dir: null }
     if (shown.kind === 'sessions') pageOrigin.hash = '#/sessions'
     if (shown.kind === 'prs') Object.assign(pageOrigin, { hash: shownHash, selectedItem, prFilter })
+    if (shown.kind === 'pr') Object.assign(pageOrigin, { hash: prsHash(shown.path), selectedItem: shown.number, prFilter: prPageFilter })
   }
 
   if (route.kind === 'session') pageOrigin.dir = state.sessions.find((s) => sessionHref(s) === sessionHref(route)).dir
+}
+
+// Sets `prPageFilter` to the PRs filter when `route` enters a PR page from its PRs page, and clears it when `route` is no PR page.
+function recordPrPageFilter(route) {
+  const shown = parseRoute(shownHash)
+  if (route.kind !== 'pr') prPageFilter = ''
+  else if (shown.kind === 'prs' && shown.path === route.path) prPageFilter = prFilter
 }
 
 // Returns true when `route` shows the root page of a standalone window, whatever file of a session it shows.
 function isRoot(route) {
   if (standaloneRoot === null || route.kind !== standaloneRoot.kind) return false
   if (route.kind === 'session') return sessionHref(route) === sessionHref(standaloneRoot)
+  if (route.kind === 'pr') return route.path === standaloneRoot.path && route.number === standaloneRoot.number
   return route.path === standaloneRoot.path
 }
 
@@ -5687,12 +5902,20 @@ function standaloneWorktrees() {
     const repo = reposState?.repos.find((r) => r.path === standaloneRoot.path)
     return repo === undefined ? [] : repo.worktrees.map((worktree) => worktree.path)
   }
+
+  if (standaloneRoot.kind === 'pr') {
+    const repo = findRepo(standaloneRoot.path)
+    const pr = prPagePr(standaloneRoot)
+    const worktree = repo === undefined || pr === undefined ? undefined : prWorktree(repo, pr)
+    return worktree === undefined ? [] : [worktree.path]
+  }
   return []
 }
 
 // Returns true when the window may show `route`.
 function inScope(route) {
   if (standaloneRoot === null || isRoot(route)) return true
+  if (route.kind === 'pr') return standaloneRoot.kind === 'prs' && standaloneRoot.path === route.path
 
   const worktrees = standaloneWorktrees()
   const scoped = (path) => worktrees.some((worktree) => sameWorktree(worktree, path))
@@ -5727,6 +5950,12 @@ function standaloneTitle() {
   if (standaloneRoot.kind === 'prs') {
     const repo = findRepo(standaloneRoot.path)
     return repo === undefined ? null : `Jam · ${repo.repo} PRs`
+  }
+
+  if (standaloneRoot.kind === 'pr') {
+    const repo = findRepo(standaloneRoot.path)
+    const pr = prPagePr(standaloneRoot)
+    return repo === undefined || pr === undefined ? null : `Jam · ${repo.repo} #${standaloneRoot.number} ${pr.title}`
   }
   return null
 }
@@ -5935,6 +6164,26 @@ function prsKey(key, path) {
   if (pr === undefined || !Object.hasOwn(PR_KEYS, key)) return false
 
   runPrAction(path, pr, PR_KEYS[key])
+  return true
+}
+
+// Runs the PR page shortcut for `key` on the PR page `route` and returns true when it acted.
+function prPageKey(key, route) {
+  if (BACK_KEYS.includes(key)) {
+    const target = backTarget(prsHash(route.path))
+    if (target === null) return true
+
+    selectedItem = route.number
+    prFilter = prPageFilter
+    location.hash = target
+    return true
+  }
+
+  const pr = prPagePr(route)
+  if (pr === undefined || !Object.hasOwn(PR_PAGE_KEYS, key)) return false
+
+  if (PR_PAGE_KEYS[key] === 'checkout') checkOutPrPage(route.path, pr)
+  else runPrAction(route.path, pr, PR_PAGE_KEYS[key])
   return true
 }
 
@@ -6226,6 +6475,11 @@ function onKey(event) {
     return
   }
 
+  if (route.kind === 'pr') {
+    if (prPageKey(key, route)) event.preventDefault()
+    return
+  }
+
   const session = state.sessions.find((s) => sessionHref(s) === sessionHref(route))
   if (session ? sessionKey(key, session) : missingSessionKey(key, route)) event.preventDefault()
 }
@@ -6360,7 +6614,7 @@ function stepGithubZoom(step) {
 // Steps the text size of the shown tab by `step`: the GitHub view, the worktree terminals, the session viewer, or else the board.
 function stepTextSize(step) {
   const { kind } = parseRoute(location.hash)
-  if (kind === 'home' || kind === 'github') stepGithubZoom(step)
+  if (kind === 'home' || kind === 'github' || (kind === 'pr' && window.__TAURI__ !== undefined)) stepGithubZoom(step)
   else if (kind === 'worktree') stepTerminalSize(step)
   else if (kind === 'session') stepViewerZoom(step)
   else stepFontSize(step)

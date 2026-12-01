@@ -37,6 +37,8 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **PRs page**: The page of one main checkout. It lists its open PRs and its worktrees without a PR.
 
+**PR page**: The page of one open PR that no worktree holds. It shows the PR's card and its GitHub item, and checks the PR out.
+
 **Worktree page**: The page of one worktree. It shows the worktree card, the bar and the selected bar item.
 
 **Worktree card**: The top of the worktree page. It shows the worktree, or its PR as the PRs page shows it, and the worktree's actions.
