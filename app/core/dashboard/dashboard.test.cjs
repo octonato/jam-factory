@@ -386,6 +386,57 @@ test('review rounds close on successful comments without submit.md and retain su
   assert.equal(app.run('openRound(session, ["round-1/submit.md"], [])'), 2)
 })
 
+// Returns each node of `expression` as `{kind}{round}:{state}`, space separated.
+function nodeLine(app, expression) {
+  return plain(app.run(expression)).map((node) => `${node.kind}${node.round}:${node.state}`).join(' ')
+}
+
+test('a vibe session without rounds keeps its short line', () => {
+  const app = dashboard()
+  app.context.session = { flow: 'vibe', stage: 'done', round: 0 }
+  assert.equal(nodeLine(app, 'buildNodes(session, ["tasks.md"], [])'), 'request0:done implement0:done done0:done')
+})
+
+test('a vibe session with a review round shows the round and its fixes', () => {
+  const app = dashboard()
+  app.context.session = { flow: 'vibe', stage: 'triage', round: 1 }
+  assert.equal(
+    nodeLine(app, 'buildNodes(session, ["tasks.md", "round-1/report.md"], [])'),
+    'request0:done implement1:done review1:done triage1:current done0:pending',
+  )
+
+  app.context.session = { flow: 'vibe', stage: 'implement', round: 1, lastRound: true }
+  assert.equal(
+    nodeLine(app, 'buildNodes(session, ["tasks.md", "round-1/report.md", "round-1/triage.md"], [], { 1: "last round" })'),
+    'request0:done implement1:done review1:done triage1:done implement0:current done0:pending',
+  )
+  assert.equal(app.run('defaultFile(session, ["tasks.md"], 1)'), 'tasks.md')
+  assert.equal(app.run('sessionProblem(session)'), null)
+})
+
+test('a review session that fixes a round shows Triage and Implement instead of Comment', () => {
+  const app = dashboard()
+  app.context.session = { flow: 'review', stage: 'triage', round: 1 }
+  assert.equal(
+    nodeLine(app, 'buildNodes(session, ["round-1/report.md"], [])'),
+    'request0:done review1:done report1:done triage1:current implement1:pending done0:pending',
+  )
+  assert.equal(app.run('defaultFile(session, ["round-1/report.md"], 1)'), 'round-1/report.md')
+
+  app.context.session = { flow: 'review', stage: 'implement', round: 1 }
+  assert.equal(
+    nodeLine(app, 'buildNodes(session, ["round-1/report.md", "round-1/triage.md", "tasks.md"], [])'),
+    'request0:done review1:done report1:done triage1:done implement1:current done0:pending',
+  )
+  assert.equal(app.run('sessionProblem(session)'), null)
+
+  app.context.session = { flow: 'review', stage: 'verify', round: 1 }
+  assert.equal(
+    nodeLine(app, 'buildNodes(session, ["round-1/report.md", "round-1/triage.md"], [])'),
+    'request0:done review1:done report1:done triage1:done implement1:done review2:current report2:pending comment2:pending done0:pending',
+  )
+})
+
 test('finalize skips the following Implement while the next-round outcome retains it', () => {
   const app = dashboard()
   app.context.session = { ...session, stage: 'verify', round: 1 }

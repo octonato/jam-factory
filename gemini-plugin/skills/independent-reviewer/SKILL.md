@@ -1,19 +1,15 @@
 ---
 name: independent-reviewer
-description: Independent, read-only code review of a PR, a commit range or the current branch. A fresh subagent reviews the change without being told how it was built, and writes the report to .nogit/verify-{timestamp}/independent-review.md. Add --report-in-chat to get the report in chat instead.
+description: Independent, read-only code review of a PR, a commit range or the current branch. A fresh subagent reviews the change without being told how it was built, and returns the report in chat.
 ---
 
 Run an **independent, read-only code review** of a change.
 
 What I gave you: the arguments supplied with the invocation
 
-Run timestamp: the output of `date +%Y%m%d-%H%M%S`
-
 The review runs in the `independent-reviewer` agent, on a fresh context. The agent must not see this session's context. It gets the problem the change was meant to solve, and nothing about how it was solved. It forms its own judgment.
 
 ## Step 1: Resolve the target
-
-If `the arguments supplied with the invocation` contains `--report-in-chat`, remove it and use the `chat` output mode. Otherwise use the `file` output mode. In `file` mode, the run directory is `.nogit/verify-{run timestamp}/`.
 
 The remote is `upstream` when `git remote` lists it, otherwise `origin`.
 
@@ -49,13 +45,10 @@ Launch the `independent-reviewer` agent. Pass it only these things:
 - **The target**: "PR #<n> (<headRefName> into <baseRefName>)", "commits <a>..<b>", or "branch <name> against <remote>/<base>".
 - **The commands** to read it: the `git log` and `git diff` (or `gh pr diff`) commands for this target. For a PR not checked out locally, say that it must read files with `git show FETCH_HEAD:<path>`.
 - **The problem statement** from Step 2.
-- **The output mode** from Step 1.
-- **The run directory**, in `file` mode only.
+- **The output mode**: `chat`.
 
 Pass nothing else from this session.
 
 ## Step 4: Report
 
-In `file` mode, print the verdict line and the path `.nogit/verify-{run timestamp}/independent-review.md` when the agent finishes. Do not repeat the findings. I read the report myself.
-
-In `chat` mode, print the agent's review as it returned it.
+Print the agent's review as it returned it.

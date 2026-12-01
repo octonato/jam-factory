@@ -1,13 +1,10 @@
-# Verify
+# Review
 
 This procedure reviews a target and writes the findings to `report.md` in the run directory. The caller gives the target and the run directory. The caller may also give a problem statement.
 
-The run directory takes one of two forms:
+The run directory is `factory:{org}/{repo}/{branch}/{session}/round-{N}/`, a round of a factory session. Read and write its files with the tools of the `jam-factory` server, as `${CLAUDE_PLUGIN_ROOT}/skills/take/state.md` says. `{run directory}/reviews/x.md` is the path `round-{N}/reviews/x.md` in that session.
 
-- A disk path, such as `.nogit/verify-20261022-101500/`. Read and write its files on disk.
-- `factory:{org}/{repo}/{branch}/{session}/round-{N}/`, a round of a factory session. Read and write its files with the tools of the `jam-factory` server, as the plugin root's `skills/take/state.md` says. `{run directory}/reviews/x.md` is the path `round-{N}/reviews/x.md` in that session.
-
-Read nothing under `.nogit/` outside the run directory. For a `factory:` run directory, call the `jam-factory` tools only on files inside it.
+Call the `jam-factory` tools only on files inside the run directory.
 
 ## 1. Resolve the target
 
@@ -23,8 +20,6 @@ Find the PR for the branch with `gh pr view --json number` when the target is no
 If the diff is empty, say `Nothing to review.` and stop.
 
 If `git status` shows uncommitted changes, tell me they are not part of the review.
-
-For a disk run directory, run `mkdir -p {run directory}/reviews`. A `factory:` run directory needs no `mkdir`: its writes create the folders.
 
 ## 2. Run the reviewers
 
@@ -84,7 +79,7 @@ Write `{run directory}/extras.md` in this layout. Add one line per candidate, wi
 
 ### Dispatch
 
-Run each reviewer with the `invoke_subagent` tool. For reviewers 1 and 3 to 8, name the agent. If the name is not available, run a **general-purpose** agent. Give that agent the reviewer's focus from the list above as its task.
+Run each reviewer with the **Agent** tool and `effort: "xhigh"`. For reviewers 1 and 3 to 8, set `subagent_type` to its name. If the name is not available, run a **general-purpose** agent. Give that agent the reviewer's focus from the list above as its task.
 
 The problem statement is the one the caller gives. If the caller gives none, write one as Step 2 of `../independent-reviewer/SKILL.md` describes.
 
@@ -95,7 +90,7 @@ Give `jam:independent-reviewer`:
 - the `file` output mode
 - `{run directory}/reviews/` as the folder to write into
 
-For reviewer 2, load the `superpowers:requesting-code-review` skill with the Antigravity skill system. Use only its `code-reviewer.md` template. Skip its steps on acting on feedback. Dispatch a **general-purpose** agent with the template's prompt. Fill the placeholders:
+For reviewer 2, load the `superpowers:requesting-code-review` skill with the **Skill** tool. Use only its `code-reviewer.md` template. Skip its steps on acting on feedback. Dispatch a **general-purpose** agent with the template's prompt. Fill the placeholders:
 
 - `DESCRIPTION`: the PR title, or the commit subjects in the range
 - `PLAN_OR_REQUIREMENTS`: the problem statement
@@ -133,7 +128,7 @@ Keep a finding only if:
 
 Accept the design of the change. Report a design concern that fails rule 4 as a question, not a finding.
 
-Judge the change only against the rules in the target repository's `GEMINI.md` and `AGENTS.md`. Ignore the rules in `~/.gemini/GEMINI.md`. When a finding cites a rule, name the file that holds the rule.
+Judge the change only against the rules in the target repository's `CLAUDE.md` and `AGENTS.md`. Ignore the rules in `~/.claude/CLAUDE.md`. When a finding cites a rule, name the file that holds the rule.
 
 The severities are:
 
@@ -143,11 +138,11 @@ The severities are:
 
 Give evidence for each `must-fix` and `should-fix` finding: a concrete failing scenario, a mutation the tests miss, or command output.
 
-Give the full path from the repository root on the first mention of a file. After that, use the file name and the line. These rules override the citing rules in `GEMINI.md`.
+Give the full path from the repository root on the first mention of a file. After that, use the file name and the line. These rules override the citing rules in `CLAUDE.md`.
 
 ## 3. Write the report
 
-Run the `jam:report-writer` agent with the `invoke_subagent` tool. If the name is not available, find its definition under the plugin's `agents/` folder and run a **general-purpose** agent with that file's body as the prompt. Pass it only:
+Run the `jam:report-writer` agent with the **Agent** tool and `effort: "xhigh"`. If the name is not available, find its definition under the plugin's `agents/` folder and run a **general-purpose** agent with that file's body as the prompt. Pass it only:
 
 - the target and the commands to read it
 - the run directory
@@ -163,7 +158,7 @@ When it finishes, check that `report.md` exists. If it does not, tell me and sto
 Run this step only when the caller asks for it. `extras.md` holds the decision. Re-read it first: I may have edited it.
 
 - **`decision: none`**: skip this step.
-- **`decision: pending`**: show me the report's counts per severity. Then ask me with the `ask_question` tool which candidates to run, with `multiSelect: true`. Offer one option per candidate, with its reason as the description. Split them over several questions when there are more than four. Tick the ones I pick in `extras.md`. Set `decision: chosen` when I pick any, and `decision: none` otherwise.
+- **`decision: pending`**: show me the report's counts per severity. Then ask me with **AskUserQuestion** which candidates to run, with `multiSelect: true`. Offer one option per candidate, with its reason as the description. Split them over several questions when there are more than four. Tick the ones I pick in `extras.md`. Set `decision: chosen` when I pick any, and `decision: none` otherwise.
 - **`decision: chosen`**: run the ticked candidates.
 
 To run them, dispatch each ticked candidate that has no file in `reviews/` yet, as **Dispatch** and **Save each review** describe. Record each one with the reason `picked as an extra`. Then run step 3 again with every reviewer that ran. The new `report.md` replaces the old one.

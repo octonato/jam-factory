@@ -1,6 +1,6 @@
 ---
 name: feedback
-description: Import new feedback from the branch's open GitHub PR into its done build session, as a new factory round. Actionable feedback becomes a report, then goes through triage and the fix loop. Add -a/--autonomously to never ask, or -i/--interactive to decide every remaining finding, including nits. Resume an interrupted import with $jam:take -r. Never pushes, merges or posts comments.
+description: Import new feedback from the branch's open GitHub PR into its done build session, as a new factory round. Actionable feedback becomes a report, then goes through triage and the fix loop. Add -a/--autonomously to never ask, or -i/--interactive to decide every remaining finding, including nits. Resume an interrupted import with $jam:resume. Never pushes, merges or posts comments.
 allowed-tools: Bash(echo *), Bash(git rev-parse *), Bash(git branch --show-current), Bash(date *), mcp__jam-factory
 ---
 
@@ -58,7 +58,7 @@ Take these steps in order:
 1. If the current branch is empty, HEAD is detached. Tell me to switch to the session's branch and stop.
 2. Call `list_sessions` with `org`, `repo`, `branch` and `category: session`. If it lists none, tell me the branch has no live session, and that `$jam:take` starts one. Stop. Otherwise use its `session` value as the session id.
 3. Read `session.json` with `read_file`, and list the session's files with `list_files`. If `archived` is `true`, tell me the session is archived and stop.
-4. If the session holds a pending feedback checkpoint, tell me to run `$jam:take -r` and stop. A pending checkpoint is a `feedbackImport` that is not null, or `list_files` listing `feedback-pending.md` or `round-{round + 1}/reviews/github-feedback.md`.
+4. If the session holds a pending feedback checkpoint, tell me to run `$jam:resume` and stop. A pending checkpoint is a `feedbackImport` that is not null, or `list_files` listing `feedback-pending.md` or `round-{round + 1}/reviews/github-feedback.md`.
 5. Otherwise read the plugin root's `skills/take/feedback.md` and follow **New import**. It continues through **Capture and attach**, **Normalize** and **Triage imported feedback**. Do not change mode or any session file before its preflight and fetch succeed. Pass it the mode flag I passed, if any, as the requested mode flag. Only **Capture and attach** sets `mode` from it.
 
 ## After triage
@@ -76,7 +76,7 @@ Show this list when a step says to show the usage:
 - `$jam:feedback`: import new feedback from the branch's open PR into its done build session.
 - `$jam:feedback -i`: the same, and decide every remaining finding, including nits.
 - `$jam:feedback -a`: the same, and never ask.
-- `$jam:take -r`: resume an interrupted import.
+- `$jam:resume`: resume an interrupted import.
 
 ## Rules
 

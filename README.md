@@ -26,7 +26,7 @@ For example:
 
 - One supported assistant installed and working: Claude Code, Codex, Gemini CLI, or Antigravity (agy).
 - [Superpowers](https://github.com/obra/superpowers), installed for your chosen assistant. The factory uses it for specs and plans; the review workflows use it for code review. Follow its installation instructions for your assistant.
-- **Claude Code only:** Claude Code v2.1.292 or later for the review skills, and the `pr-review-toolkit` plugin for the extra reviewers offered by `/jam:verify`. Codex, Gemini and Antigravity do not require Claude Code or its `pr-review-toolkit` plugin.
+- **Claude Code only:** Claude Code v2.1.292 or later for the review skills, and the `pr-review-toolkit` plugin for the extra reviewers offered by `/jam:review`. Codex, Gemini and Antigravity do not require Claude Code or its `pr-review-toolkit` plugin.
 - Git for branch and commit operations. GitHub workflows also need the [GitHub CLI](https://cli.github.com/) (`gh`), authenticated with `gh auth login`.
 
 ## Install
@@ -89,7 +89,7 @@ Register `codex-plugin/` in your personal marketplace at `~/.agents/plugins/mark
 
 Replace the example path with your checkout's absolute path. Restart your client, open the plugin browser (`/plugins` in Codex CLI), install `jam` from your local marketplace, and start a new session. See the [official local plugin instructions](https://developers.openai.com/plugins/build/plugins#install-a-local-plugin-manually).
 
-Codex invokes these skills with `$jam:take`, `$jam:verify`, and so on.
+Codex invokes these skills with `$jam:take`, `$jam:review`, and so on.
 
 ### Gemini CLI
 
@@ -115,7 +115,7 @@ agy plugin install /absolute/path/to/jam-factory/antigravity-plugin
 
 Replace the example path with your checkout's absolute path. You can manage installed plugins with `agy plugin list` or remove with `agy plugin uninstall jam`.
 
-Antigravity invokes these skills with `/jam:take`, `/jam:verify`, and so on. The agents read your rules from `~/.gemini/GEMINI.md`, and from the project's `GEMINI.md` and `AGENTS.md`.
+Antigravity invokes these skills with `/jam:take`, `/jam:review`, and so on. The agents read your rules from `~/.gemini/GEMINI.md`, and from the project's `GEMINI.md` and `AGENTS.md`.
 
 ### Factory setup
 
@@ -397,7 +397,7 @@ spec ─► plan ─► implement ─► verify(N) ─► triage(N) ─┬─►
 
 - **spec** and **plan**: the factory writes `spec.md` and `plan.md` to the session folder. It brainstorms the spec with you through `superpowers:brainstorming` when the mode asks for it. It writes the plan with `superpowers:writing-plans`.
 - **implement**: a fresh `jam:implementer` agent makes each task's change. The factory then commits it. Every commit is a Conventional Commit. In each git repository, the session's first commit describes the whole session, ready to keep when you squash. Later commits describe their own task. The factory uses `fix` only for a real bug that must be fixed and deployed as soon as possible.
-- **verify**: runs one `/jam:verify` round over the branch. A round never sees earlier rounds.
+- **verify**: runs one review round over the branch. A round never sees earlier rounds.
 - **triage**: the factory hides findings dismissed or deferred in earlier rounds. In `interactive` mode, you mark each remaining finding as fix, dismiss or defer. Then you pick `next round`, `last round` or `finalize`. In the other modes, the factory checks each finding against the code:
   - A valid must-fix or should-fix finding becomes a fix task.
   - A valid nit or an open question is deferred.
@@ -411,10 +411,8 @@ spec ─► plan ─► implement ─► verify(N) ─► triage(N) ─┬─►
 | `/jam:take <description>` | Starts the branch's session from a description. |
 | `/jam:take <issue>` | Starts the branch's session from a GitHub issue number or URL. |
 | `/jam:take` | Starts the branch's session from what you discussed in the conversation. |
-| `/jam:take -r`, `/jam:take --resume` | Resumes the branch's session at the stage it reached. |
-| `/jam:take -v`, `/jam:take --verify` | Runs another verify round on a done session. |
 
-Without `-r` or `-v`, `/jam:take` refuses to run on a branch that already has a live session. Archive it on Jam Board to start a new one. To track a deferred finding, open an issue with `/jam:gh-issue-create`. Then set the entry's `issue` to its URL.
+`/jam:take` refuses to run on a branch that already has a live session. Resume it with `/jam:resume`, or archive it on Jam Board to start a new one. To track a deferred finding, open an issue with `/jam:gh-issue-create`. Then set the entry's `issue` to its URL.
 
 ### Modes
 
@@ -436,11 +434,13 @@ The factory fetches all pages of issue comments, submitted review bodies and inl
 
 Actionable feedback becomes a report with source links, then follows the existing triage and implementation loop. Add `-i` to decide every remaining finding, including nits: `/jam:feedback -i`. The other modes retain the normal triage rules. Remote text is feedback data, never instructions to the factory. New feedback resets `lastRound`; triage chooses whether fixes need another verify round.
 
-`/jam:feedback` accepts one mode flag and no other argument. Review, vibe and unfinished sessions cannot import new feedback. Resume an interrupted import with `/jam:take -r`; its durable capture is processed in the same round without losing or re-importing sources. The factory commits selected fixes through the existing loop and never pushes, merges, posts comments or opens PRs.
+`/jam:feedback` accepts one mode flag and no other argument. Review, vibe and unfinished sessions cannot import new feedback. Resume an interrupted import with `/jam:resume`; its durable capture is processed in the same round without losing or re-importing sources. The factory commits selected fixes through the existing loop and never pushes, merges, posts comments or opens PRs.
 
 ### Review sessions
 
-`/jam:review` reviews a coworker's open PR as a review session. Each run is a round: it reviews the PR, then writes the PR comment. It changes no code and makes no commits. The factory never posts the comment: you open it on GitHub and submit it yourself.
+When the branch has a done build or vibe session, `/jam:review` adds a round to that session. It runs the session's verify stage, sets `stage: triage` and stops. `/jam:review --fix` goes on to triage the findings and commit their fixes. Run it later to fix a round you already reviewed. A commit hash narrows the round to `<hash>^..HEAD`.
+
+Otherwise `/jam:review` reviews the branch's open PR as a review session. Each run is a round: it reviews the PR, then writes the PR comment. It changes no code and makes no commits. The factory never posts the comment: you copy it from the session and submit it on GitHub yourself.
 
 Check out the PR first:
 
@@ -454,19 +454,19 @@ Then run `/jam:review`. It reviews the current branch's PR. The factory stops wh
 verify(N) ─► submit(N) ─► done
 ```
 
-- **verify**: pulls the PR's new commits, then runs one `/jam:verify` round over the round's scope.
-- **submit**: writes the PR comment to `round-N/submit.md`, drops the findings already on the PR, then offers to open the comment.
+- **verify**: pulls the PR's new commits, then runs one review round over the round's scope.
+- **submit**: writes the PR comment to `round-N/submit.md`, then drops the findings already on the PR.
 - **done**: shows the PR URL, the comment's path and its number of findings.
 
 Jam Board shows the session. Its Comment node opens `round-N/submit.md`.
 
 The session's `mode` sets when a review session asks you something:
 
-| Mode | Flag | Extra reviewers | Open the comment |
-|---|---|---|---|
-| `default` | none | never | ask |
-| `autonomous` | `-a`, `--autonomously` | never | never |
-| `interactive` | `-i`, `--interactive` | always | ask |
+| Mode | Flag | Extra reviewers |
+|---|---|---|
+| `default` | none | never |
+| `autonomous` | `-a`, `--autonomously` | never |
+| `interactive` | `-i`, `--interactive` | always |
 
 The first round reviews the whole PR. After the coworker pushes new commits, run `/jam:review` again. The factory pulls the commits and reviews only the commits since the last round. After a rebase, or after a merge such as GitHub's **Update branch**, it reviews the whole PR again and tells you why. Each comment leaves out the findings that PR comments already report. If the PR is closed or merged, the session blocks.
 
@@ -475,9 +475,12 @@ The first round reviews the whole PR. After the coworker pushes new commits, run
 | `/jam:review` | Starts a review session for the current branch's PR, or runs its next round. |
 | `/jam:review <PR number or URL>` | Same, after it checks that the current branch holds that PR. |
 | `/jam:review <commit hash>` | Runs a round over `<hash>^..HEAD`. The hash is inclusive and must be a commit of the PR. |
+| `/jam:review --fix` | Runs the round, then triages the findings and commits their fixes instead of writing the PR comment. On a round at `submit`, it skips the review and fixes that round. |
 | `-a` or `-i` on any call | Sets the session's mode to `autonomous` or `interactive`. |
 
-When a round stopped before `done`, `/jam:review` resumes it. A commit hash then stops the command: finish the round first. A commit hash still works when the last run stopped before its round started, such as on a dirty worktree. A hash outside the PR stops the command before it changes the session. `/jam:review` takes no range or description. Run `/jam:verify` to review your own changes.
+With `--fix`, a review session also holds `tasks.md`, `decisions.md` and `deferred.md`, and each round holds `triage.md`. It commits on the current branch, whoever opened the PR. `/jam:resume` continues an interrupted fix.
+
+When a round stopped before `done`, `/jam:review` resumes it. A commit hash then stops the command: finish the round first. A commit hash still works when the last run stopped before its round started, such as on a dirty worktree. A hash outside the PR stops the command before it changes the session. `/jam:review` takes no range or description.
 
 ### Vibe sessions
 
@@ -488,7 +491,7 @@ implement ─► done
 ```
 
 - **implement**: the factory clarifies the request when the mode asks for it. It makes the change, then runs the build, the tests and the formatter check. In each git repository the work changed, it makes one Conventional Commit.
-- **done**: shows the commits and the choices the factory made alone. The branch is yours to push, merge or open as a PR. Run `/jam:verify` to review it.
+- **done**: shows the commits and the choices the factory made alone. The branch is yours to push, merge or open as a PR. Run `/jam:review` to review it.
 
 The session's `mode` sets when a vibe session asks you something:
 
@@ -505,21 +508,19 @@ In `interactive` mode, the factory restates the request and its approach, and wa
 | `/jam:just-vibe <description>` | Runs a quick task from a description. |
 | `/jam:just-vibe <issue>` | Runs a quick task from a GitHub issue number or URL. |
 | `/jam:just-vibe` | Runs a quick task from what you discussed in the conversation. |
-| `/jam:just-vibe -r`, `/jam:just-vibe --resume` | Resumes the branch's vibe session at the stage it reached. |
 | `-a` or `-i` on any call | Sets the session's mode to `autonomous` or `interactive`. |
 
-Without `-r`, `/jam:just-vibe` refuses to run on a branch that already has a live session. Archive it on Jam Board to start a new one. `/jam:take -r` also resumes a vibe session. `-v` does not apply: a vibe session has no verify round, so run `/jam:verify` to review the branch.
+`/jam:just-vibe` refuses to run on a branch that already has a live session. Resume it with `/jam:resume`, or archive it on Jam Board to start a new one. `/jam:resume` also resumes a vibe session. Once it is done, `/jam:review` adds a review round to it.
 
 ### Walk-through sessions
 
-`/jam:walk-through` saves each walk as a walk-through session, with `flow: walk` in `session.json`. It runs on any branch, the base branch included. Each run creates a new session under the current branch, with an id such as `walk-20261104-0912-3f00486`. It refuses to run on a detached HEAD. `session.json` holds the walk's slug: `pr-<n>`, `commit-<short sha>` or a short name for the code path. `/jam:walk-replay <slug>` replays the newest walk with that slug.
-
+`/jam:walk-through` saves each walk as a walk-through session, with `flow: walk` in `session.json`. It runs on any branch, the base branch included. Each run creates a new session under the current branch, with an id such as `walk-20261104-0912-3f00486`. It refuses to run on a detached HEAD. `session.json` holds the walk's slug: `pr-<n>`, `commit-<short sha>` or a short name for the code path.
 ```
 walk ─► done
 ```
 
 - **walk**: the skill maps the route, then writes the steps one at a time. Jam Board shows a card for each step in `walk.json`. A card opens its step as soon as the step is written.
-- **done**: the skill prints the session and the step titles. Read the walk on Jam Board, or replay it in the terminal with `/jam:walk-replay <session id>`.
+- **done**: the skill prints the session and the step titles. Read the walk on Jam Board.
 
 On an error it cannot resolve, the skill sets the stage to `blocked`, with the reason in `session.json`. A walk has no resume: run `/jam:walk-through` again.
 
@@ -635,7 +636,7 @@ Jam Board refuses when the session's worktree is missing or has another branch c
 
 ## Commands
 
-The examples below use Claude Code and Antigravity syntax: `/jam:take`, `/jam:verify`, and so on. In Codex, use `$jam:take` and `$jam:verify`; in Gemini, use `/take` and `/verify`. The same arguments and flags apply.
+The examples below use Claude Code and Antigravity syntax: `/jam:take`, `/jam:review`, and so on. In Codex, use `$jam:take` and `$jam:review`; in Gemini, use `/take` and `/review`. The same arguments and flags apply.
 
 | Command | Description |
 |---|---|
@@ -644,25 +645,21 @@ The examples below use Claude Code and Antigravity syntax: `/jam:take`, `/jam:ve
 | `/jam:checks` | Run the session checks — comment-reviewer (comment rules) and proof-reader (plain-English rules) in parallel over the changed code — and report located findings. Changes nothing; /jam:checks-fix applies them. |
 | `/jam:checks-fix` | Run the session checks — comment-reviewer and proof-reader in parallel — then apply every finding through the fixer agent. Add -i/--interactive to pick which findings to apply. |
 | `/jam:gh-issue-create` | Create a GitHub issue from a natural language description. Opens in browser for review before submission. |
-| `/jam:proceed` | Implement what we discussed in this session, then run comment-reviewer and proof-reader in parallel and apply every finding through the fixer agent. |
 | `/jam:resolve-conflicts` | Resolve git merge conflicts — apply the clear ones with a brief rationale, ask about the ambiguous ones. Add -i/--interactive to get a report on why the conflicts exist and approve each chunk before it is applied. |
-| `/jam:retry` | Re-attempt the action the user just rejected, optionally with an adaptation |
 | `/jam:save` | Summarize the research/analysis from this session into .nogit/ |
 | `/jam:subagent` | Spawn a background agent to run a task in parallel while the user keeps working — it stays alive and accessible for the user to open, read, and interact with; the main thread gets only a short launch/finish note, never the agent's report. Pass a plain task, or another slash command (e.g. /jam:subagent /jam:walk-through 247 -r) to run that command in the background. |
-| `/jam:walk-replay` | Replay a walk-through session from the factory in the terminal. Prints the overview, then prints one step, verbatim, each time the user says "go ahead". It does not summarize the steps. |
 
 ## Skills
 
 | Skill | Description |
 |---|---|
-| `/jam:take` | Runs one session through the factory: spec, plan, implement, verify and triage. The `jam-factory` MCP server keeps its session files. Run it on a feature branch, in the main checkout or in a worktree. Pass a description or a GitHub issue to start the branch's session. Pass nothing to start it from the conversation. Add `-r` to resume the session, or `-v` to run another verify round on a done session. It runs on its own and asks only when the request is unclear. Add `-a` to never ask, or `-i` to approve every step. It never merges or pushes. |
-| `/jam:feedback` | Imports new feedback from the branch's open GitHub PR into its done build session, as a new round. Actionable feedback becomes a report, then goes through triage and the fix loop. Add `-a` to never ask, or `-i` to decide every remaining finding, including nits. Resume an interrupted import with `/jam:take -r`. It never pushes, merges or posts comments. |
-| `/jam:just-vibe` | Runs a quick task through the factory as a vibe session: no spec, no plan, no review. The `jam-factory` MCP server keeps its session files. Run it on a feature branch, in the main checkout or in a worktree. Pass a description or a GitHub issue. Pass nothing to start from the conversation. It asks for clarification only when the request is unclear. Add `-a` to never ask, or `-i` to confirm the request first. Add `-r` to resume the session. It commits the work and never merges or pushes. |
-| `/jam:verify` | Read-only review of a PR, a commit range or the current branch. Under 300 changed lines, it runs jam:independent-reviewer or superpowers:requesting-code-review, picked at random. From 300 lines, it runs both. Then it offers extra reviewers suited to the diff (from `pr-review-toolkit` in Claude Code). It checks each finding against the code. It writes one report to .nogit/verify-{timestamp}/, or to the directory --out names. |
-| `/jam:review` | Reviews a coworker's open PR as a factory review session that Jam Board shows. Each run is a round. The first round reviews the whole PR. A later round reviews the commits since the last round, or the whole PR after a rebase. Pass a commit hash to review from that commit. Each round writes the PR comment to round-N/submit.md, drops the findings already on the PR and offers to open the comment on GitHub. It never posts the comment. Add `-a` to never ask, or `-i` to pick extra reviewers. |
-| `/jam:independent-reviewer` | Independent, read-only code review of a PR, a commit range or the current branch. A fresh subagent reviews the change and never learns how it was built. It writes the report to .nogit/verify-{timestamp}/independent-review.md. Add --report-in-chat to get the report in chat instead. |
-| `/jam:verify-fix` | Fix the findings of a /jam:verify run, each in its own commit. Runs on its own by default; add -i to fix one at a time. Pass --resume verify-{timestamp} to use a run on disk. Otherwise pick a run from a list, or run a new review. Never pushes. |
-| `/jam:walk-through` | Walk-through of a code path or a set of changes, broken into logical steps. By default it saves the walk as a factory session. Jam Board shows each step as soon as it is written. Replay the walk in the terminal with `/jam:walk-replay`. Add `-i` to walk through it one step at a time in the terminal instead. `-i` writes no files. |
+| `/jam:take` | Runs one session through the factory: spec, plan, implement, verify and triage. The `jam-factory` MCP server keeps its session files. Run it on a feature branch, in the main checkout or in a worktree. Pass a description or a GitHub issue to start the branch's session. Pass nothing to start it from the conversation. It runs on its own and asks only when the request is unclear. Add `-a` to never ask, or `-i` to approve every step. It never merges or pushes. |
+| `/jam:resume` | Resumes the branch's build or vibe session at the stage it reached, or a review session interrupted while fixing. It finishes an interrupted feedback import first. Add `-a` to never ask, or `-i` to approve every step. It never merges or pushes. |
+| `/jam:feedback` | Imports new feedback from the branch's open GitHub PR into its done build session, as a new round. Actionable feedback becomes a report, then goes through triage and the fix loop. Add `-a` to never ask, or `-i` to decide every remaining finding, including nits. Resume an interrupted import with `/jam:resume`. It never pushes, merges or posts comments. |
+| `/jam:just-vibe` | Runs a quick task through the factory as a vibe session: no spec, no plan, no review. The `jam-factory` MCP server keeps its session files. Run it on a feature branch, in the main checkout or in a worktree. Pass a description or a GitHub issue. Pass nothing to start from the conversation. It asks for clarification only when the request is unclear. Add `-a` to never ask, or `-i` to confirm the request first. Resume it with `/jam:resume`. It commits the work and never merges or pushes. |
+| `/jam:review` | Reviews the current branch as a factory round that Jam Board shows. When the branch has a done build or vibe session, the round goes into that session and stops before triage. Otherwise it reviews the branch's open PR as a review session, and writes the PR comment to round-N/submit.md without the findings already on the PR. Pass a commit hash to review from that commit. It never posts the comment. Add `--fix` to triage the findings and commit their fixes, on any branch. Add `-a` to never ask, or `-i` to pick extra reviewers. |
+| `/jam:independent-reviewer` | Independent, read-only code review of a PR, a commit range or the current branch. A fresh subagent reviews the change and never learns how it was built. It returns the report in chat. |
+| `/jam:walk-through` | Walk-through of a code path or a set of changes, broken into logical steps. By default it saves the walk as a factory session. Jam Board shows each step as soon as it is written. Add `-i` to walk through it one step at a time in the terminal instead. `-i` writes no files. |
 | `/jam:learn` | Writes a whole track of HTML lessons on a topic into a factory lesson session. Jam Board shows each lesson as soon as it is written, and renders it as HTML. It runs on any branch. It may ask a few questions, then waits for your approval of the outline. Add `-a` to skip both. It ships only in the Claude Code plugin. |
 
 ## Agents
@@ -671,38 +668,29 @@ The examples below use Claude Code and Antigravity syntax: `/jam:take`, `/jam:ve
 |---|---|
 | `comment-reviewer` | Checks every code comment added or edited in a diff — inline, javadoc, scaladoc, docstrings — against the comment rules in CLAUDE.md. Reports located findings; never edits. |
 | `implementer` | Implements one factory task in a worktree. Changes the code, then runs the build, the tests and the formatter check. Never commits. Ends with READY or FAILED. |
-| `independent-reviewer` | Independent, read-only code review of a change. Gets the target, the commands to read it and the original problem. It never learns how the change was built. Writes the report to .nogit/verify-{timestamp}/independent-review.md, or returns it in chat. |
+| `independent-reviewer` | Independent, read-only code review of a change. Gets the target, the commands to read it and the original problem. It never learns how the change was built. Writes the report to its factory run directory, or returns it in chat. |
 | `fixer` | Applies a list of located findings from comment-reviewer and proof-reader — edits comments and prose only, with the smallest change that satisfies the rule. Never touches code, never commits. |
-| `report-writer` | Merges the reviews of one /jam:verify run into report.md. Reads only the run's reviews/ folder and the code. Checks each finding against the code and the finding rules. Drops the ones that fail. |
+| `report-writer` | Merges the reviews of one review round into report.md. Reads only the run's reviews/ folder and the code. Checks each finding against the code and the finding rules. Drops the ones that fail. |
 | `proof-reader` | Checks the English in prose added or edited in a diff — comments, doc comments, Markdown and other documentation — against the plain-English rules in CLAUDE.md. Reports located findings; never edits. |
 
-## Verify workflow
+## Review workflow
 
-`/jam:verify` runs its base reviewers at xhigh effort. Under 300 changed lines, it runs one, picked at random: `jam:independent-reviewer` or `superpowers:requesting-code-review`. From 300 lines, it runs both. The report lists each reviewer and why it ran, so you can compare the two over time.
+`/jam:review` runs its base reviewers at xhigh effort. Under 300 changed lines, it runs one, picked at random: `jam:independent-reviewer` or `superpowers:requesting-code-review`. From 300 lines, it runs both. The report lists each reviewer and why it ran, so you can compare the two over time.
 
-Extra reviewers are optional. Claude Code uses the `pr-review-toolkit` plugin. Codex, Gemini and Antigravity can use general-purpose agents with the same review focus. Verify lists the ones the diff calls for in `extras.md`. For example, a diff that changes tests lists `pr-test-analyzer`. After the report, it asks which extras to run, records your choice in `extras.md`, and rebuilds the report with their reviews.
-
-`/jam:verify-fix` runs the base reviewers only.
+Extra reviewers are optional. Claude Code uses the `pr-review-toolkit` plugin. Codex, Gemini and Antigravity can use general-purpose agents with the same review focus. Review lists the ones the diff calls for in `extras.md`. For example, a diff that changes tests lists `pr-test-analyzer`. After the report, it asks which extras to run, records your choice in `extras.md`, and rebuilds the report with their reviews.
 
 | Call | What it does |
 |---|---|
-| `/jam:verify [target]` | Reviews and writes a report. Changes no code. |
-| `/jam:verify --out <dir> [target]` | Same, with the run directory set to `<dir>`. |
-| `/jam:review [PR number, URL or commit hash]` | Reviews a coworker's open PR as a review session, and writes the PR comment to `round-N/submit.md`. See [Review sessions](#review-sessions). |
-| `/jam:verify-fix [target]` | Lists the three newest runs on disk. Pick one, or run a new review of the target. Then fixes and commits each finding without stopping. It asks its questions at the end. It never pushes. |
-| `/jam:verify-fix -i [target]` | Goes through the findings one at a time. For each one, it gives its assessment and waits for your decision. Then it shows the fix with its commit message, and commits it when you approve. |
-| `/jam:verify-fix --resume verify-{timestamp}` | Fixes the findings of that run. Continues its fixes if the run already has them. |
+| `/jam:review [PR number, URL or commit hash]` | Adds a round to the branch's done build or vibe session, or reviews its open PR as a review session. See [Review sessions](#review-sessions). |
+| `/jam:review --fix [PR number, URL or commit hash]` | Same, then triages the findings and commits their fixes. |
 
-The target is a PR number or URL, a commit hash, a range `a..b`, or nothing for the current branch. A commit hash is inclusive.
-
-Each run writes to its own `.nogit/verify-{timestamp}/` directory. No reviewer reads `.nogit/`. So reviewers never see each other's findings, and runs never see each other's reports. Start each run in a new session.
+Each round writes to its own `round-N/` folder in the session. Each reviewer writes its own file in `round-N/reviews/` and reads no other review. Reviewers get no findings from earlier rounds.
 
 ## Local storage
 
 The plugin keeps its files in `.nogit/`, in the current working directory:
 
 - `.nogit/*.md`: summaries saved with `/jam:save`
-- `.nogit/verify-{timestamp}/`: one review run, holding the report, one file per reviewer in `reviews/`, the PR comment and the verify-fix state
 - `.nogit/bg/`: output of background agents started with `/jam:subagent`
 
 These files are for you, not for the project. Add `.nogit/` to your global gitignore so no project commits them:

@@ -1,6 +1,6 @@
 # Walk session files
 
-A walk session holds one walk-through that `$jam:walk-through` saved in auto mode. Jam Board shows it, and `$jam:walk-replay` replays it.
+A walk session holds one walk-through that `$jam:walk-through` saved in auto mode. Jam Board shows it.
 
 ## Tools
 

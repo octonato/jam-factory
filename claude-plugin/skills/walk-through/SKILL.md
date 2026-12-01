@@ -74,7 +74,7 @@ After the final step, give me a short **recap** — the path (or the set of chan
 
 ## Auto mode (default): save the walk to the factory
 
-This mode runs when I don't pass `-i`. Do not walk me through the steps. Map the same route, save the walk as a factory session and print where it is. I read it on Jam Board, or replay it with `/jam:walk-replay`, and come back with questions later.
+This mode runs when I don't pass `-i`. Do not walk me through the steps. Map the same route, save the walk as a factory session and print where it is. I read it on Jam Board and come back with questions later.
 
 If the `jam-factory` tools are missing, tell me to run `just install` in the `app/` folder of the jam-factory repository. Then stop.
 
@@ -138,6 +138,6 @@ Print:
 - the step count
 - each step's title, one per line
 
-Add one line: I can read it on Jam Board, or replay it with `/jam:walk-replay {session id}`. Say nothing else. Keep the mapped route in context. When I ask about a step, answer in the terminal, on that step. Don't change the session's files unless I ask you to.
+Add one line: I can read it on Jam Board. Say nothing else. Keep the mapped route in context. When I ask about a step, answer in the terminal, on that step. Don't change the session's files unless I ask you to.
 
 On an error you cannot resolve after `session.json` exists, set `stage: blocked` and `blocked: { "stage": "walk", "reason": "<the reason>" }`. Append the `walk` line to `runs.jsonl` with `outcome: "blocked"`. Tell me the reason and stop.

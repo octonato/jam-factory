@@ -1,13 +1,10 @@
-# Verify
+# Review
 
 This procedure reviews a target and writes the findings to `report.md` in the run directory. The caller gives the target and the run directory. The caller may also give a problem statement.
 
-The run directory takes one of two forms:
+The run directory is `factory:{org}/{repo}/{branch}/{session}/round-{N}/`, a round of a factory session. Read and write its files with the tools of the `jam-factory` server, as the plugin root's `skills/take/state.md` says. `{run directory}/reviews/x.md` is the path `round-{N}/reviews/x.md` in that session. Both forms are called the run directory.
 
-- A disk path, such as `.nogit/verify-20261022-101500/`. Read and write its files on disk.
-- `factory:{org}/{repo}/{branch}/{session}/round-{N}/`, a round of a factory session. Read and write its files with the tools of the `jam-factory` server, as the plugin root's `skills/take/state.md` says. `{run directory}/reviews/x.md` is the path `round-{N}/reviews/x.md` in that session. Both forms are called the run directory.
-
-Read nothing under `.nogit/` outside the run directory. For a `factory:` run directory, call the `jam-factory` tools only on files inside it.
+Call the `jam-factory` tools only on files inside the run directory.
 
 ## 1. Resolve the target
 
@@ -23,8 +20,6 @@ Find the PR for the branch with `gh pr view --json number` when the target is no
 If the diff is empty, say `Nothing to review.` and stop.
 
 If `git status` shows uncommitted changes, tell me they are not part of the review.
-
-For a disk run directory, run `mkdir -p {run directory}/reviews`. A `factory:` run directory needs no `mkdir`: its writes create the folders.
 
 ## 2. Run the reviewers
 

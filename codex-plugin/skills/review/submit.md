@@ -1,8 +1,8 @@
 # Submit review
 
-This procedure turns `report.md` into a comment for the PR author. The `review` skill runs it with a `factory:` run directory and the session's PR number. Read and write the run directory's files with the tools of the `jam-factory` server, as the plugin root's `skills/verify/review.md` says.
+This procedure turns `report.md` into a comment for the PR author. The `review` skill runs it with a `factory:` run directory and the session's PR number. Read and write the run directory's files with the tools of the `jam-factory` server, as the plugin root's `skills/review/review.md` says.
 
-`{pr}` is the PR number the `review` skill passes. Use it in steps 3 to 5. Do not take the PR number from the report's `pr`.
+`{pr}` is the PR number the `review` skill passes. Use it in step 3. Do not take the PR number from the report's `pr`.
 
 If `{run directory}/submit.md` exists, use it as it is. Skip steps 1 and 2, and go to step 3.
 
@@ -71,26 +71,4 @@ If you removed at least one finding, make `(duplicates removed)` the first line 
 
 If no finding is left, tell me the PR comments already cover every finding and stop.
 
-## 4. Offer to open
-
 Give me the path of the file and the number of findings left.
-Ask whether to open it as a PR comment on GitHub.
-If I decline, stop here.
-
-## 5. Open the comment
-
-Read `{run directory}/submit.md` with `read_file`. Write its content to `$TMPDIR/submit-{pr}.md`. That file is the comment file.
-
-Run this command with `sandbox_permissions: "require_escalated"`:
-
-```
-<plugin-root>/skills/review/open-comment.sh {pr} <comment file>
-```
-
-The script copies the comment to the clipboard and opens the comment form.
-Then tell me the comment is on the clipboard, ready to paste, and how many findings it holds.
-
-If the command fails, give me the same command to run myself, prefixed with `! `.
-
-> [!CAUTION]
-> NEVER post the comment. Do not run `gh pr comment` without `--web`. Do not call the GitHub API to create a comment or a PR review. I review and submit it myself.

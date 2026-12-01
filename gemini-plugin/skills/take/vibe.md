@@ -65,7 +65,7 @@ Show me:
 - the assumptions, from `## Assumptions` in `request.md`, when it holds that section
 - the session, as `factory:{org}/{repo}/{branch}/{session id}/`
 
-Tell me that `/jam:verify` reviews the branch. Remind me that the branch is ready for me to push, merge or open a PR.
+Tell me that `/jam:review` reviews the branch, and `/jam:review --fix` also fixes the findings. Remind me that the branch is ready for me to push, merge or open a PR.
 
 ## Blocked
 

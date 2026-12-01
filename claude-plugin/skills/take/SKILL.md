@@ -1,8 +1,8 @@
 ---
 name: take
 disable-model-invocation: true
-description: Run one session through the Jam Factory — spec, plan, implement, verify and triage — tracked in files that the jam-factory MCP server keeps. Run it on a feature branch, in the main checkout or in a worktree. Pass a description or a GitHub issue to start the branch's session. Pass nothing to start it from the conversation. Add -r/--resume to resume the session, or -v/--verify to run another verify round on a done session. It runs on its own and asks only when the request is unclear. Add -a/--autonomously to never ask, or -i/--interactive to approve every step. Never merges or pushes.
-argument-hint: "[-a|--autonomously | -i|--interactive] [-r|--resume | -v|--verify] [description | issue number or URL]"
+description: Run one session through the Jam Factory — spec, plan, implement, verify and triage — tracked in files that the jam-factory MCP server keeps. Run it on a feature branch, in the main checkout or in a worktree. Pass a description or a GitHub issue to start the branch's session. Pass nothing to start it from the conversation. Resume an unfinished session with /jam:resume. It runs on its own and asks only when the request is unclear. Add -a/--autonomously to never ask, or -i/--interactive to approve every step. Never merges or pushes.
+argument-hint: "[-a|--autonomously | -i|--interactive] [description | issue number or URL]"
 allowed-tools: Bash(echo *), Bash(git rev-parse *), Bash(git branch --show-current), Bash(date *), mcp__plugin_jam_jam-factory
 effort: xhigh
 ---
@@ -55,22 +55,15 @@ Take the flags out of what I gave you:
 
 - `-a` or `--autonomously`: the mode is `autonomous`.
 - `-i` or `--interactive`: the mode is `interactive`.
-- `-r` or `--resume`: resume the session.
-- `-v` or `--verify`: run another verify round on a done session.
 
 If I passed both mode flags, tell me they conflict and stop. The rest is the argument. If I passed `-f` or `--feedback` as a flag, tell me that `/jam:feedback` imports PR feedback now, and stop. A flag is a whole word, not part of a description: "fix the -f flag" is a description. Reject these before changing any file or mode.
 
 Find the session. Call `list_sessions` with `org`, `repo`, `branch` and `category: session`. When it lists a session, use its `session` value as the session id. The session holds `session.json`. List its files with `list_files`. When it lists none, the session holds no `session.json`.
 
 - **The session holds `session.json` with `archived: true`**: tell me the session is archived and stop.
-- **The session holds `session.json` and a pending feedback checkpoint** (`feedbackImport` is not null, or `list_files` lists `feedback-pending.md` or `round-{round + 1}/reviews/github-feedback.md`): if I passed `-r`, read `${CLAUDE_PLUGIN_ROOT}/skills/take/feedback.md` and follow **Resume import**. Otherwise tell me to run `/jam:take -r` and stop. This check runs before `-v` and the existing-session refusal.
-- **The session holds `session.json`, and I passed `-v`**: if its `flow` is `vibe`, tell me a vibe session has no verify round, and that `/jam:verify` reviews the branch. Stop. If its `stage` is `done`, set `lastRound: false` and `stage: verify`, then go to **Resume**. Otherwise tell me the session is not done and stop.
-- **The session holds `session.json`, and I passed `-r`**: go to **Resume**.
-- **The session holds `session.json`**: tell me the branch already has the live session `{session id}`. Tell me to pass `-r` to resume it, or to archive it on Jam Board to start a new one. Stop.
-- **I passed `-r` or `-v`**: tell me the branch has no live session. Stop.
+- **The session holds `session.json` and a pending feedback checkpoint** (`feedbackImport` is not null, or `list_files` lists `feedback-pending.md` or `round-{round + 1}/reviews/github-feedback.md`): tell me to run `/jam:resume` and stop. This check runs before the existing-session refusal.
+- **The session holds `session.json`**: tell me the branch already has the live session `{session id}`. Tell me to run `/jam:resume` to resume it, or to archive it on Jam Board to start a new one. Stop.
 - **Anything else**: go to **New session**.
-
-When you go to **Resume** and the argument is not empty, tell me the session already exists and ignore the argument.
 
 ## Usage
 
@@ -78,8 +71,6 @@ Show this list when a step says to show the usage:
 
 - `/jam:take <description | issue>`: start the branch's session from a description or a GitHub issue.
 - `/jam:take`: start the branch's session from what we discussed in this conversation.
-- `/jam:take -r`: resume the branch's session.
-- `/jam:take -v`: run another verify round on the branch's done session.
 - `-a` or `-i` on any call: set the session's mode to `autonomous` or `interactive`.
 
 ## New session
@@ -98,24 +89,6 @@ Show this list when a step says to show the usage:
 7. Create `request.md` with `write_file`, holding the request, as `state.md` shows.
 8. Append a `request` line to `runs.jsonl` with `append_file` and `agent: "main"`. Set its `started` and `ended` to the current time. Set `durationMs: null`.
 9. Go to **Spec**.
-
-## Resume
-
-Read `session.json` with `read_file`. Before changing mode or dispatching a stage, check the pending feedback checkpoints listed above. If one exists, read `${CLAUDE_PLUGIN_ROOT}/skills/take/feedback.md` and follow **Resume import**. Otherwise, if I passed a mode flag, set `mode` to it.
-
-If its `flow` is `vibe`, read `${CLAUDE_PLUGIN_ROOT}/skills/take/vibe.md`. Go to its section for the `stage`: `implement`, `done` or `blocked`.
-
-Otherwise, go to the section for its `stage`:
-
-- `spec`: **Spec**
-- `plan`: **Plan**
-- `implement`: **Implement**
-- `verify`: **Verify**
-- `triage`: **Triage**
-- `done`: **Done**
-- `blocked`: show me the `blocked` reason. Ask me whether I fixed the cause. On yes, set `stage` to `blocked.stage` and `blocked` to `null`. Then go to that stage.
-
-Tell me the session id, the mode, the stage and the round in one line before you go on.
 
 ## Spec
 
@@ -209,8 +182,8 @@ If `list_files` lists `round-{round}/report.md` and not `round-{round}/triage.md
 1. Run `git status --porcelain`. If it prints anything, list the files, set `stage: blocked` and `blocked: { "stage": "verify", "reason": "dirty worktree" }`, then stop.
 2. Add one to `round`. The run directory is `factory:{org}/{repo}/{branch}/{session id}/round-{round}/`.
 3. The target is the range `{merge base}..HEAD`, where the merge base is `git merge-base {base} HEAD`. If the base branch is not local, use `{remote}/{base}`.
-4. Read `spec.md` with `read_file`. Write a problem statement from it, as Step 2 of `${CLAUDE_PLUGIN_ROOT}/skills/independent-reviewer/SKILL.md` describes. Keep only the problem and the intended behaviour. Cut the design.
-5. Read `${CLAUDE_PLUGIN_ROOT}/skills/verify/review.md` and follow its steps 1 to 3. Use the target, the run directory and the problem statement. Take the `started` time for `runs.jsonl` before each dispatch. When a reviewer returns, append a `review` line with `append_file`, the reviewer's name as `agent` and `file` set to its review file, such as `round-{round}/reviews/independent-review.md`. When `jam:report-writer` returns, append a `report` line.
+4. Read `spec.md` with `read_file`. In a vibe session, read `request.md` instead. Write a problem statement from it, as Step 2 of `${CLAUDE_PLUGIN_ROOT}/skills/independent-reviewer/SKILL.md` describes. Keep only the problem and the intended behaviour. Cut the design.
+5. Read `${CLAUDE_PLUGIN_ROOT}/skills/review/review.md` and follow its steps 1 to 3. Use the target, the run directory and the problem statement. Take the `started` time for `runs.jsonl` before each dispatch. When a reviewer returns, append a `review` line with `append_file`, the reviewer's name as `agent` and `file` set to its review file, such as `round-{round}/reviews/independent-review.md`. When `jam:report-writer` returns, append a `report` line.
 6. If `list_files` does not list `round-{round}/report.md`, set `stage: blocked` and `blocked: { "stage": "verify", "reason": "no report" }`. Lower `round` by one. Stop.
 7. Follow step 4 of `review.md`, **Extra reviewers**, with the same target and run directory. `round-{round}/extras.md` holds the decision. Before you follow it, re-read `mode`. If it is not `interactive` and the decision is `pending`, set `decision: none`. Append the `review` and `report` lines of the agents it runs, as in step 5.
 8. Set `stage: triage` and go to **Triage**.
@@ -234,7 +207,7 @@ Show me:
 - the deferred findings without an issue, from `deferred.md`
 - the session, as `factory:{org}/{repo}/{branch}/{session id}/`
 
-If any deferred finding has no issue, tell me that `/jam:gh-issue-create` opens one. Tell me to run `/jam:take -v` for another verify round. Remind me that the branch is ready for me to push, merge or open a PR.
+If any deferred finding has no issue, tell me that `/jam:gh-issue-create` opens one. Tell me to run `/jam:review` to review the branch again, or `/jam:review --fix` to review it and fix the findings. Remind me that the branch is ready for me to push, merge or open a PR.
 
 ## Rules
 

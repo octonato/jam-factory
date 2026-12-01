@@ -1,13 +1,10 @@
-# Verify
+# Review
 
 This procedure reviews a target and writes the findings to `report.md` in the run directory. The caller gives the target and the run directory. The caller may also give a problem statement.
 
-The run directory takes one of two forms:
+The run directory is `factory:{org}/{repo}/{branch}/{session}/round-{N}/`, a round of a factory session. Read and write its files with the tools of the `jam-factory` server, as the plugin root's `skills/take/state.md` says. `{run directory}/reviews/x.md` is the path `round-{N}/reviews/x.md` in that session.
 
-- A disk path, such as `.nogit/verify-20261022-101500/`. Read and write its files on disk.
-- `factory:{org}/{repo}/{branch}/{session}/round-{N}/`, a round of a factory session. Read and write its files with the tools of the `jam-factory` server, as the extension root's `skills/take/state.md` says. `{run directory}/reviews/x.md` is the path `round-{N}/reviews/x.md` in that session. Both forms are called the run directory.
-
-Read nothing under `.nogit/` outside the run directory. For a `factory:` run directory, call the `jam-factory` tools only on files inside it.
+Call the `jam-factory` tools only on files inside the run directory.
 
 ## 1. Resolve the target
 
@@ -24,8 +21,6 @@ If the diff is empty, say `Nothing to review.` and stop.
 
 If `git status` shows uncommitted changes, tell me they are not part of the review.
 
-For a disk run directory, run `mkdir -p {run directory}/reviews`. A `factory:` run directory needs no `mkdir`: its writes create the folders.
-
 ## 2. Run the reviewers
 
 Each reviewer runs as an agent on a fresh context. Pass it only what this step lists. Pass nothing else from this conversation.
@@ -34,7 +29,7 @@ Dispatch the reviewers **in parallel**, in the same message, over the same diff.
 
 The base reviewers:
 
-1. `independent-reviewer`: an independent review against the original problem
+1. `jam:independent-reviewer`: an independent review against the original problem
 2. `superpowers:requesting-code-review`: a code review against the requirements
 
 The extra reviewers, from `pr-review-toolkit`. They run only when I pick them in step 4:
@@ -50,7 +45,7 @@ The extra reviewers, from `pr-review-toolkit`. They run only when I pick them in
 
 Count the changed lines: the insertions plus the deletions that `git diff --shortstat` prints for the target.
 
-- **Under 300 lines**: run one base reviewer, picked at random. Run `echo $((RANDOM % 2))`. On `0`, run `independent-reviewer`. On `1`, run `superpowers:requesting-code-review`.
+- **Under 300 lines**: run one base reviewer, picked at random. Run `echo $((RANDOM % 2))`. On `0`, run `jam:independent-reviewer`. On `1`, run `superpowers:requesting-code-review`.
 - **300 lines or more**: run both.
 
 Record each reviewer with one line on why it runs. For example: `random pick, 42 changed lines`, or `342 changed lines`. The report lists them under **Reviewers**.
@@ -84,18 +79,18 @@ Write `{run directory}/extras.md` in this layout. Add one line per candidate, wi
 
 ### Dispatch
 
-Run each reviewer with the **agent** tool. For reviewers 1 and 3 to 8, use its registered agent name. If the name is not available, run the built-in generalist agent. Give that agent the reviewer's focus from the list above as its task.
+Run each reviewer with the `invoke_subagent` tool. For reviewers 1 and 3 to 8, name the agent. If the name is not available, run a **general-purpose** agent. Give that agent the reviewer's focus from the list above as its task.
 
 The problem statement is the one the caller gives. If the caller gives none, write one as Step 2 of `../independent-reviewer/SKILL.md` describes.
 
-Give `independent-reviewer`:
+Give `jam:independent-reviewer`:
 
 - the target and the commands to read it
 - the problem statement
 - the `file` output mode
-- `{run directory}/reviews/` as the directory to write into
+- `{run directory}/reviews/` as the folder to write into
 
-For reviewer 2, load the `superpowers:requesting-code-review` skill with the skill system. Use only its `code-reviewer.md` template. Skip its steps on acting on feedback. Dispatch the built-in generalist agent with the template's prompt. Fill the placeholders:
+For reviewer 2, load the `superpowers:requesting-code-review` skill with the Antigravity skill system. Use only its `code-reviewer.md` template. Skip its steps on acting on feedback. Dispatch a **general-purpose** agent with the template's prompt. Fill the placeholders:
 
 - `DESCRIPTION`: the PR title, or the commit subjects in the range
 - `PLAN_OR_REQUIREMENTS`: the problem statement
@@ -118,7 +113,7 @@ Tell reviewers 3 to 8:
 
 ### Save each review
 
-`independent-reviewer` writes `reviews/independent-review.md` itself. Save every other review the moment its reviewer returns. Don't wait for the others. Write its output verbatim to `{run directory}/reviews/{reviewer}.md`. Use the name after the plugin prefix as `{reviewer}`. For example: `requesting-code-review.md`, `pr-test-analyzer.md`.
+`jam:independent-reviewer` writes `reviews/independent-review.md` itself. Save every other review the moment its reviewer returns. Don't wait for the others. Write its output verbatim to `{run directory}/reviews/{reviewer}.md`. Use the name after the plugin prefix as `{reviewer}`. For example: `requesting-code-review.md`, `pr-test-analyzer.md`.
 
 Wait for all reviewers to finish. Then check that `reviews/` holds one file per reviewer that ran.
 
@@ -147,7 +142,7 @@ Give the full path from the repository root on the first mention of a file. Afte
 
 ## 3. Write the report
 
-Run the `report-writer` agent with the **agent** tool. If the name is not available, find its definition under the plugin's `agents/` folder and run the built-in generalist agent with that file's body as the prompt. Pass it only:
+Run the `jam:report-writer` agent with the `invoke_subagent` tool. If the name is not available, find its definition under the plugin's `agents/` folder and run a **general-purpose** agent with that file's body as the prompt. Pass it only:
 
 - the target and the commands to read it
 - the run directory
@@ -163,7 +158,7 @@ When it finishes, check that `report.md` exists. If it does not, tell me and sto
 Run this step only when the caller asks for it. `extras.md` holds the decision. Re-read it first: I may have edited it.
 
 - **`decision: none`**: skip this step.
-- **`decision: pending`**: show me the report's counts per severity. Then ask me with the user which candidates to run, with `multiSelect: true`. Offer one option per candidate, with its reason as the description. Split them over several questions when there are more than four. Tick the ones I pick in `extras.md`. Set `decision: chosen` when I pick any, and `decision: none` otherwise.
+- **`decision: pending`**: show me the report's counts per severity. Then ask me with the `ask_question` tool which candidates to run, with `multiSelect: true`. Offer one option per candidate, with its reason as the description. Split them over several questions when there are more than four. Tick the ones I pick in `extras.md`. Set `decision: chosen` when I pick any, and `decision: none` otherwise.
 - **`decision: chosen`**: run the ticked candidates.
 
 To run them, dispatch each ticked candidate that has no file in `reviews/` yet, as **Dispatch** and **Save each review** describe. Record each one with the reason `picked as an extra`. Then run step 3 again with every reviewer that ran. The new `report.md` replaces the old one.

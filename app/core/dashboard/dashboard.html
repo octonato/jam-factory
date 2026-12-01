@@ -1220,17 +1220,21 @@ const FLOWS = {
     },
   },
   review: {
-    phases: ['review', 'submit', 'done'],
+    phases: ['review', 'submit', 'triage', 'impl', 'done'],
     stagePhase: {
       verify: 'review',
       submit: 'submit',
+      triage: 'triage',
+      implement: 'impl',
       done: 'done',
     },
   },
   vibe: {
-    phases: ['impl', 'done'],
+    phases: ['impl', 'review', 'triage', 'done'],
     stagePhase: {
       implement: 'impl',
+      verify: 'review',
+      triage: 'triage',
       done: 'done',
     },
   },
@@ -3628,7 +3632,7 @@ function displayName(path) {
 // Returns the file the pane shows when the route names none.
 function defaultFile(session, files, round) {
   if (sessionFlow(session) === 'review') return reviewDefaultFile(session, files, round)
-  if (sessionFlow(session) === 'vibe') return vibeDefaultFile(session)
+  if (sessionFlow(session) === 'vibe' && sessionRound(session) === 0) return vibeDefaultFile(session)
   if (session.stage === 'blocked') return 'session.json'
   if (sessionFlow(session) === 'walk') return 'overview.md'
   if (sessionFlow(session) === 'lesson') return 'index.html'
@@ -3647,6 +3651,8 @@ function reviewDefaultFile(session, files, round) {
   const report = `round-${round}/report.md`
   const submit = `round-${round}/submit.md`
   if (session.stage === 'verify') return files.includes(report) ? report : 'request.md'
+  if (session.stage === 'triage') return report
+  if (session.stage === 'implement') return 'tasks.md'
   if (session.stage === 'submit' || session.stage === 'done') return files.includes(submit) ? submit : report
   return null
 }
@@ -3665,10 +3671,17 @@ function sessionRound(session) {
 
 // Returns true when `round` has its `triage.md`, or for a review session its `submit.md` or a done `comment` run.
 function roundClosed(session, round, files, runs) {
-  if (sessionFlow(session) !== 'review') return files.includes(`round-${round}/triage.md`)
+  const triaged = files.includes(`round-${round}/triage.md`)
+  if (sessionFlow(session) !== 'review') return triaged
 
   const commented = runs.some((run) => run.stop === 'comment' && run.round === round && run.outcome === 'done')
-  return commented || files.includes(`round-${round}/submit.md`)
+  return triaged || commented || files.includes(`round-${round}/submit.md`)
+}
+
+// Returns true when a review session fixes `round` instead of writing its comment.
+function reviewFixes(session, round, files) {
+  if (files.includes(`round-${round}/triage.md`)) return true
+  return round === sessionRound(session) && ['triage', 'implement'].includes(phaseStage(session))
 }
 
 // Returns `round` while it is not closed, else the next round.
@@ -3690,7 +3703,7 @@ function shownRounds(session, files, runs) {
   const rounds = []
   for (let n = 1; n <= round; n += 1) rounds.push(n)
 
-  const working = ['implement', 'verify'].includes(phaseStage(session))
+  const working = sessionFlow(session) === 'review' ? phaseStage(session) === 'verify' : ['implement', 'verify'].includes(phaseStage(session))
   if (open > round && working && !hasFinalImplement(session, files)) rounds.push(open)
   if (rounds.length === 0) rounds.push(1)
   return rounds
@@ -3790,11 +3803,17 @@ function doneNode(files) {
 
 // Returns the nodes of a build session and the index of its current node.
 function buildFlowNodes(session, files, runs, outcomes) {
-  const nodes = [
+  const head = [
     withRuns(newNode('request', 0, 'request.md', files), runs),
     withRuns(newNode('spec', 0, 'spec.md', files), runs),
     withRuns(newNode('plan', 0, 'plan.md', files), runs),
   ]
+  return roundFlowNodes(session, files, runs, outcomes, head)
+}
+
+// Returns `head`, then the Implement, Review and Triage nodes of each round and the Done node, with the index of the current node.
+function roundFlowNodes(session, files, runs, outcomes, head) {
+  const nodes = [...head]
   const open = openRound(session, files, runs)
   const progress = taskProgress(session)
 
@@ -3833,22 +3852,32 @@ function reviewFlowNodes(session, files, runs) {
     nodes.push(
       reviewNode(round, files, runs, ['review']),
       withRuns(newNode('report', round, `round-${round}/report.md`, files), runs),
-      withRuns(newNode('comment', round, `round-${round}/submit.md`, files), runs),
     )
+    if (reviewFixes(session, round, files)) {
+      const implement = withRuns(newNode('implement', round, 'tasks.md', files), runs)
+      if (round === sessionRound(session)) implement.progress = taskProgress(session)
+      nodes.push(triageNode(session, round, files, runs), implement)
+    } else {
+      nodes.push(withRuns(newNode('comment', round, `round-${round}/submit.md`, files), runs))
+    }
   }
   nodes.push(doneNode(files))
 
   const stage = phaseStage(session)
   const open = openRound(session, files, runs)
+  const round = sessionRound(session)
   let current = -1
   if (stage === 'verify') current = findNode(nodes, files.includes(`round-${open}/report.md`) ? 'report' : 'review', open)
-  if (stage === 'submit') current = findNode(nodes, 'comment', sessionRound(session))
+  if (stage === 'submit') current = findNode(nodes, 'comment', round)
+  if (stage === 'triage' || stage === 'implement') current = findNode(nodes, stage, round)
   if (stage === 'done') current = findNode(nodes, 'done', 0)
   return { nodes, current }
 }
 
 // Returns the nodes of a vibe session and the index of its current node.
-function vibeFlowNodes(session, files, runs) {
+function vibeFlowNodes(session, files, runs, outcomes) {
+  if (sessionRound(session) > 0) return roundFlowNodes(session, files, runs, outcomes, [withRuns(newNode('request', 0, 'request.md', files), runs)])
+
   const implement = withRuns(newNode('implement', 0, 'tasks.md', files), runs)
   implement.progress = taskProgress(session)
   const nodes = [withRuns(newNode('request', 0, 'request.md', files), runs), implement, doneNode(files)]
