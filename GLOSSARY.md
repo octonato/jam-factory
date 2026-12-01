@@ -66,7 +66,10 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 - **Branches** (⇧⌘B), **Worktrees** (⇧⌘W) and **Terminals** (⇧⌘T) open the jump pop-up on that tab.
 - **GitHub** (⇧⌘G) opens the GitHub pop-up.
 - **Previous Bar Item** (⌥⌘[) and **Next Bar Item** (⌥⌘]) select the bar item left or right of the current one, and wrap around at the ends.
-- **Open in New Window** (⌘N) opens the shown worktree page in its own window.
+- **Terminal Item** (⌘T) selects the Terminal item. On the Terminal item, or when it has no tab, it opens a shell in a new tab.
+- **GitHub Item** (⌘G) selects the GitHub item.
+- **First Session Item** (⌘S) selects the first session item. It does nothing when the bar has no session item.
+- **Open in New Window** (⌘N) opens the shown bar item of a worktree page in its own window.
 - **Jam Board Window** (⌘0) opens the main Jam Board window from a worktree's own window.
 
 **Jump pop-up**: The pop-up of ⇧⌘B, ⇧⌘W and ⇧⌘T. Its Branches, Worktrees and Terminals tabs list the pages to jump to.

@@ -1418,6 +1418,10 @@ const GO_TABS = { 'go-branches': 'branches', 'go-worktrees': 'worktrees', 'go-te
 const GO_BAR_STEPS = { 'go-previous-bar': -1, 'go-next-bar': 1 }
 // The window action of each item of the app's Go menu.
 const GO_WINDOW_ACTIONS = { 'go-detach': 'detach', 'go-board': 'board' }
+// The bar item each item of the app's Go menu goes to.
+const GO_BAR_ITEMS = { 'go-terminal-item': 'terminal', 'go-github-item': 'github', 'go-session-item': 'session' }
+// The bar item each Cmd key goes to.
+const BAR_ITEM_KEYS = { t: 'terminal', g: 'github', s: 'session' }
 // The sections of the shortcuts dialog, each with its rows of keys and what they do.
 const SHORTCUTS = [
   {
@@ -1481,8 +1485,11 @@ const SHORTCUTS = [
       { keys: ['o'], text: 'Open on GitHub' },
       { keys: ['g'], text: 'Open lazygit in a tab' },
       { keys: ['t'], text: 'Open a shell in a tab' },
-      { keys: ['⌘N'], text: 'Open the worktree in a new window' },
+      { keys: ['⌘N'], text: 'Open the shown bar item in a new window' },
       { keys: ['⌥⌘[', '⌥⌘]'], text: 'Go to the previous or next bar item' },
+      { keys: ['⌘T'], text: 'Go to the Terminal item' },
+      { keys: ['⌘G'], text: 'Go to the GitHub item' },
+      { keys: ['⌘S'], text: 'Go to the first session item' },
     ],
   },
   {
@@ -2272,12 +2279,12 @@ function openMainWindow() {
     .catch((err) => tell(`Could not open Jam Board: ${err}`))
 }
 
-// Returns true when the main app window shows the worktree page of `hash`.
+// Returns true when the main app window shows a tab of a worktree page at `hash`: its GitHub, Terminal or session tab.
 function canDetach(hash) {
-  return standaloneRoot === null && parseRoute(hash).kind === 'worktree' && window.__TAURI__ !== undefined
+  return standaloneRoot === null && routePage(parseRoute(hash)) !== null && window.__TAURI__ !== undefined
 }
 
-// Opens the shown worktree in its own window, then returns this window to the home page if it still shows that page.
+// Opens the shown tab of a worktree page in its own window, then returns this window to the home page if it still shows that tab.
 async function detachWorktree() {
   const hash = location.hash
   if (!canDetach(hash)) return
@@ -4829,7 +4836,7 @@ function addWorktreeTab(path, { name, program, serverId }) {
   sendXterm(term, () => tab.socket)
 
   term.attachCustomKeyEventHandler((event) => {
-    if (!isShiftEnter(event)) return zoomKey(event) === null && tabKey(event) === null && barKey(event) === null && textSizeKey(event) === null && !clearKey(event)
+    if (!isShiftEnter(event)) return zoomKey(event) === null && tabKey(event) === null && barItemKey(event) === null && barKey(event) === null && textSizeKey(event) === null && !clearKey(event)
     if (event.type === 'keydown' && tab.socket?.readyState === WebSocket.OPEN) tab.socket.send(new TextEncoder().encode(SHIFT_ENTER))
     return false
   })
@@ -5109,7 +5116,7 @@ function clearWorktreeTerminal() {
   return true
 }
 
-// Runs the tab `action` of `tabKey` on the shown Terminal item. Returns false when no Terminal item shows, a tab name is being edited, or the action has no tab to act on.
+// Runs the tab `action` on the shown Terminal item: `new`, `rename`, `previous` or `next`. Returns false when no Terminal item shows, a tab name is being edited, or the action has no tab to act on.
 function worktreeTabAction(action) {
   if (worktreeView.el !== $('page').firstElementChild || worktreeView.item !== null || renaming !== null) return false
 
@@ -5142,6 +5149,39 @@ function stepBarItem(step) {
   const items = barItems(worktreeView.path, selected)
   const index = items.findIndex((item) => isCurrentItem(item, selected, github))
   if (items.length > 1) location.hash = items[(index + step + items.length) % items.length].hash
+  return true
+}
+
+// Goes to the `kind` bar item of the shown worktree page: `terminal`, `github` or the first `session` item.
+// Returns false when no worktree page shows or its bar lacks the item.
+function goToBarItem(kind) {
+  if (worktreeView.el === null || worktreeView.el !== $('page').firstElementChild) return false
+
+  const path = worktreeView.path
+  if (kind === 'terminal') return goToTerminalItem(path)
+
+  if (kind === 'github') {
+    if (!hasGithubItem(path)) return false
+    location.hash = githubHash(path)
+    return true
+  }
+
+  const selected = state.sessions.find((session) => session.dir === worktreeView.item) ?? null
+  const first = barItems(path, selected).find((item) => item.session !== null)
+  if (first === undefined) return false
+
+  if (first.session.dir !== worktreeView.item) location.hash = first.hash
+  return true
+}
+
+// Goes to the Terminal item of the worktree at `path`, and opens a shell in a new tab when the item already shows or has no tab.
+// Returns false when `path` is null or a tab name is being edited.
+function goToTerminalItem(path) {
+  if (path === null) return false
+  if (worktreeView.item === null) return worktreeTabAction('new')
+
+  location.hash = worktreeHash(path)
+  if ((worktreeTerms.get(path)?.tabs.length ?? 0) === 0) openWorktreeTerminal(path, 'shell')
   return true
 }
 
@@ -5935,7 +5975,7 @@ function clearKey(event) {
   return event.metaKey && !event.shiftKey && !event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'k'
 }
 
-// Returns the terminal tab action of `event`: `previous` for Shift+Cmd+[, `next` for Shift+Cmd+], `rename` for Cmd+I, `new` for Cmd+T, and null for any other key.
+// Returns the terminal tab action of `event`: `previous` for Shift+Cmd+[, `next` for Shift+Cmd+], `rename` for Cmd+I, and null for any other key.
 function tabKey(event) {
   if (!event.metaKey || event.ctrlKey || event.altKey) return null
 
@@ -5947,8 +5987,15 @@ function tabKey(event) {
   }
 
   if (key === 'i') return 'rename'
-  if (key === 't') return 'new'
   return null
+}
+
+// Returns the bar item of `event`: `terminal` for Cmd+T, `github` for Cmd+G, `session` for Cmd+S, and null for any other key.
+function barItemKey(event) {
+  if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return null
+
+  const key = event.key.toLowerCase()
+  return Object.hasOwn(BAR_ITEM_KEYS, key) ? BAR_ITEM_KEYS[key] : null
 }
 
 // Returns the bar step of `event`: `previous` for Alt+Cmd+[, `next` for Alt+Cmd+], and null for any other key.
@@ -6129,6 +6176,12 @@ function onKey(event) {
     return
   }
 
+  const barItem = barItemKey(event)
+  if (barItem !== null && window.__TAURI__ === undefined && !$('modal').open && goToBarItem(barItem)) {
+    event.preventDefault()
+    return
+  }
+
   if (event.target.closest('#term-view')) return
 
   const key = shortcutKey(event)
@@ -6202,6 +6255,7 @@ function onMenuShortcut(id, githubUrl) {
   if (id === 'go-github') return openGithubPopup(githubUrl)
   if (Object.hasOwn(GO_WINDOW_ACTIONS, id)) return runWindowAction(GO_WINDOW_ACTIONS[id])
   if (Object.hasOwn(GO_BAR_STEPS, id)) return !editorFocused() && stepBarItem(GO_BAR_STEPS[id])
+  if (Object.hasOwn(GO_BAR_ITEMS, id)) return !editorFocused() && goToBarItem(GO_BAR_ITEMS[id])
   return false
 }
 

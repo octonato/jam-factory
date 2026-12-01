@@ -27,7 +27,7 @@ struct GoItem {
 }
 
 /// The items of the Go menu, in menu order.
-const GO_ITEMS: [GoItem; 8] = [
+const GO_ITEMS: [GoItem; 11] = [
     GoItem {
         id: "go-branches",
         label: "Branches",
@@ -57,6 +57,21 @@ const GO_ITEMS: [GoItem; 8] = [
         id: "go-next-bar",
         label: "Next Bar Item",
         accelerator: "Alt+CmdOrCtrl+BracketRight",
+    },
+    GoItem {
+        id: "go-terminal-item",
+        label: "Terminal Item",
+        accelerator: "CmdOrCtrl+T",
+    },
+    GoItem {
+        id: "go-github-item",
+        label: "GitHub Item",
+        accelerator: "CmdOrCtrl+G",
+    },
+    GoItem {
+        id: "go-session-item",
+        label: "First Session Item",
+        accelerator: "CmdOrCtrl+S",
     },
     GoItem {
         id: "go-detach",
@@ -197,6 +212,9 @@ mod tests {
                     "Alt+CmdOrCtrl+BracketLeft"
                 ),
                 ("go-next-bar", "Next Bar Item", "Alt+CmdOrCtrl+BracketRight"),
+                ("go-terminal-item", "Terminal Item", "CmdOrCtrl+T"),
+                ("go-github-item", "GitHub Item", "CmdOrCtrl+G"),
+                ("go-session-item", "First Session Item", "CmdOrCtrl+S"),
                 ("go-detach", "Open in New Window", "CmdOrCtrl+N"),
                 ("go-board", "Jam Board Window", "CmdOrCtrl+0"),
             ]
