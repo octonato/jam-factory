@@ -161,7 +161,7 @@ Append an `implement` line to `runs.jsonl` with `append_file`, `agent: "jam:impl
 
 Commit as section **4. Commit** of the plugin root's `skills/autonomously/SKILL.md` says. The task is the phase. The session is the task that section names:
 
-- In each repository, the session's first commit describes the whole session. Take its subject and body from `spec.md`.
+- In a build session, the session's first commit in each repository describes the whole session. Take its subject and body from `spec.md`. In a vibe session, each commit describes its own fix.
 - For a fix task, the body names the finding it fixes. Its type is `fix` only when the finding is a real bug, as that section says.
 
 If the commit fails, set `stage: blocked` and `blocked: { "stage": "implement", "reason": "<git's error>" }`. Leave the changes in place. Stop.

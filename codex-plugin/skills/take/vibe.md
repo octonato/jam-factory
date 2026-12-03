@@ -34,6 +34,22 @@ Re-read `session.json` before each stage and before each step that may ask me so
 9. Append a `request` line to `runs.jsonl` with `append_file` and `agent: "main"`. Set its `started` and `ended` to the current time. Set `durationMs: null`.
 10. Go to **Implement**.
 
+## Start from the branch
+
+`$jam:feedback` and `$jam:review` route here when the branch holds no live session. This procedure starts a done vibe session for the work already on the branch. The caller gives the mode flag, the branch's open PR and a commit hash, each when it has one. It writes no code and makes no commit.
+
+1. Find the base. With a PR, it is the PR's base branch. Otherwise follow steps 1 to 3 of **New vibe session**.
+2. The merge base is `git merge-base {base} HEAD`. Use `{remote}/{base}` when the base is not local. If `git rev-list --count {merge base}..HEAD` prints `0`, tell me the branch has no commit over `{base}` and stop.
+3. With a commit hash, check that it is a commit of the branch. It is when `git merge-base --is-ancestor {hash} HEAD` succeeds and `git merge-base --is-ancestor {hash} {base}` fails. Otherwise tell me `{hash}` is not a commit of the branch and stop.
+4. Read the request:
+   - **With a PR**: the request is the PR's title, URL and body. The `source` is the PR's URL.
+   - **Without a PR**: the request is the subject and body of each commit in `{merge base}..HEAD`, oldest first, from `git log --reverse --format='%s%n%n%b'`. The `source` is `branch`.
+5. Call `start_session` with `category: session` and HEAD as `head`, as `state.md` says. Pass `fields` with this worktree, the repo, the current branch and the base. Set `mode` from the flag, or `default` without one. Set `flow: vibe`, `stage: done`, `round: 0`, `lastRound: false`, every count `0` and `blocked: null`. If the call fails with `exists`, tell me its message and stop. Use the returned `session` as the session id.
+6. Create `request.md` with `write_file`, holding the request, as `state.md` shows.
+7. Create `tasks.md` with `write_file`, holding only its heading. Triage adds the fix tasks.
+8. Append a `request` line to `runs.jsonl` with `append_file` and `agent: "main"`. Set its `started` and `ended` to the current time. Set `durationMs: null`.
+9. Tell me the session id and the mode in one line. Return the session id to the caller.
+
 ## Implement
 
 1. Read `tasks.md` with `read_file`. If `T1` is `done`, set `stage: done` with `update_session` and go to **Done**. If it is `failed`, set it back to `open` with `edit_file`.

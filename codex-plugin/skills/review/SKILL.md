@@ -1,6 +1,6 @@
 ---
 name: review
-description: Review the current branch as a factory round that Jam Board shows. When the branch has a done build or vibe session, the round goes into that session and stops before triage. Otherwise it reviews the branch's open PR as a review session. The first round of a review session reviews the whole PR. A later round reviews the commits since the last round, or the whole PR after a rebase. Pass a commit hash to review from that commit. A review session writes the PR comment to round-N/submit.md and drops the findings already on the PR. It never posts the comment. Add --fix to triage the findings and commit their fixes, on any branch. Add -a/--autonomously to never ask, or -i/--interactive to pick extra reviewers.
+description: Review the current branch as a factory round that Jam Board shows. When the branch has a done build or vibe session, the round goes into that session and stops before triage. When it has no live session, it starts a vibe session for the round. With a PR number or URL, it reviews that PR as a review session. The first round of a review session reviews the whole PR. A later round reviews the commits since the last round, or the whole PR after a rebase. Pass a commit hash to review from that commit. A review session writes the PR comment to round-N/submit.md and drops the findings already on the PR. It never posts the comment. Add --fix to triage the findings and commit their fixes, on any branch. Add -a/--autonomously to never ask, or -i/--interactive to pick extra reviewers.
 allowed-tools: Bash(echo *), Bash(git rev-parse *), Bash(git branch --show-current), Bash(date *), Bash(*/skills/review/fetch-comments.sh *), mcp__jam-factory
 ---
 
@@ -22,7 +22,7 @@ Read the plugin root's `skills/take/state.md` before you start. It holds the too
 - **Branch**: the last segment of the current branch. For `octonato/rate-limit`, it is `rate-limit`.
 - **Repo**: the name of the worktree's parent folder.
 - **Org**: the name of the folder above the repo folder. For the worktree `~/Sources/octonato/jam-factory/rate-limit`, the org is `octonato` and the repo is `jam-factory`.
-- **Session id**: the id of the branch's live build or vibe session, or of its live review, such as `review-pr42-20261115-1152-e5a2575`. **Session round** or **Routing** finds it, or `start_session` returns it.
+- **Session id**: the id of the branch's live build or vibe session, or of its live review, such as `review-pr42-20261115-1152-e5a2575`. **Session round** or **Routing** finds it, or `start_session` or **No session** returns it.
 - **Session**: the session named by `org`, `repo`, `branch` and `session id`. The tools of the `jam-factory` MCP server read and write its files, as `state.md` says. Every file path in this skill, such as `round-{round}/report.md`, is relative to the session.
 
 If the `jam-factory` tools are missing, tell me to run `just install` in the `app/` folder of the jam-factory repository. Then stop.
@@ -58,7 +58,7 @@ If I passed both mode flags, tell me they conflict and stop. The rest is the arg
 
 ## Session round
 
-Look for the branch's build or vibe session first. If the current branch is empty, go to **Checks**. Otherwise call `list_sessions` with `org`, `repo`, `branch` and `category: session`. When it lists a session, use its `session` value as the session id, and read its `session.json` with `read_file`. When it lists none, or the session holds `archived: true`, go to **Checks**.
+Look for the branch's build or vibe session first. If the current branch is empty, go to **Checks**. Otherwise call `list_sessions` with `org`, `repo`, `branch` and `category: session`. When it lists a session, use its `session` value as the session id, and read its `session.json` with `read_file`. When it lists none, or the session holds `archived: true`, go to **No session**.
 
 1. If I passed a PR number or URL, tell me the branch has the live session `{session id}`, and that `$jam:review` reviews it with no PR argument. Stop.
 2. If I passed `--fix`, `stage` is `triage` and `feedbackImport` is null, the last round waits for its fixes. If I passed a mode flag, set `mode` to it. Go to step 7.
@@ -75,6 +75,16 @@ Look for the branch's build or vibe session first. If the current branch is empt
    - the number of `must-fix`, `should-fix` and `nit` findings
 
    Tell me that `$jam:review --fix` triages and fixes the findings. Do not repeat the findings. Stop here: the rest of this skill is for review sessions.
+
+## No session
+
+The branch holds no live build or vibe session.
+
+1. If I passed a PR number or URL, go to **Checks**.
+2. Call `list_sessions` with `org`, `repo`, `branch` and `category: review`. If it lists a live review, go to **Checks**. It resumes that review.
+3. Find the branch's PR with `gh pr view --json number,title,body,url,baseRefName,state`. The branch has a PR when the command succeeds and `state` is `OPEN`.
+4. Read the plugin root's `skills/take/vibe.md` and follow **Start from the branch**. Pass it the mode flag, the PR and the commit hash, each when it exists.
+5. Go to **Session round** step 5, with the session it started.
 
 ## Checks
 

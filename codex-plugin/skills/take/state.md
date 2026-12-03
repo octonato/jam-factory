@@ -73,7 +73,7 @@ A file of a session is written `factory:{org}/{repo}/{branch}/{session}/{path}`.
   round-<N>/
     reviews/
       independent-review.md
-      github-feedback.md       # imported PR feedback, build sessions only
+      github-feedback.md       # imported PR feedback, build and vibe sessions only
       <reviewer>.md
     report.md
     extras.md
@@ -85,7 +85,7 @@ A file of a session is written `factory:{org}/{repo}/{branch}/{session}/{path}`.
 
 Without `--fix`, a review session writes only `session.json`, `request.md`, `runs.jsonl` and the round folders. Its round folders add `submit.md`, the PR comment. With `--fix`, a round holds `triage.md` instead, and the session adds `tasks.md`, `decisions.md` and `deferred.md`. `skills/review/submit.md` defines its format.
 
-A vibe session writes only `session.json`, `request.md`, `tasks.md` and `runs.jsonl`.
+A vibe session writes only `session.json`, `request.md`, `tasks.md` and `runs.jsonl`, until `$jam:review` or `$jam:feedback` adds a round.
 
 A walk session writes only the files `skills/walk-through/state.md` lists.
 
@@ -130,7 +130,7 @@ Create it once with `start_session`, as **Start a session** says. After that, ch
 - `flow`: `build`, `review`, `vibe` or `walk`. A missing field means `build`. `skills/walk-through/state.md` defines a walk session.
 - `pr`: the PR number. Only review sessions set it.
 - `reviewedHead`: the full sha of HEAD when the last round's report was written. Only review sessions set it.
-- `stage`: `spec`, `plan`, `implement`, `verify`, `triage`, `done` or `blocked`. A review session uses `verify`, `submit`, `done` and `blocked`, plus `triage` and `implement` with `--fix`. A vibe session uses `implement`, `done` and `blocked`, plus `verify` and `triage` after `$jam:review` adds a round. A walk session uses `walk`, `done` and `blocked`.
+- `stage`: `spec`, `plan`, `implement`, `verify`, `triage`, `done` or `blocked`. A review session uses `verify`, `submit`, `done` and `blocked`, plus `triage` and `implement` with `--fix`. A vibe session uses `implement`, `done` and `blocked`, plus `verify` and `triage` after `$jam:review` or `$jam:feedback` adds a round. A walk session uses `walk`, `done` and `blocked`.
 - `round`: the last verify or feedback round, `0` before the first.
 - `lastRound`: `true` when triage picked `last round`. A new verify or feedback round resets it to `false`; an import resume preserves the recorded outcome.
 - `clarified`: `true` once a vibe session's Clarify step ran in `default` or `interactive` mode. Only vibe sessions set it. A missing field means `false`.
@@ -146,9 +146,9 @@ Create it once with `start_session`, as **Start a session** says. After that, ch
 ```markdown
 # Request: {id}
 
-- source: {description | issue URL | PR URL | conversation}
+- source: {description | issue URL | PR URL | conversation | branch}
 
-{My description verbatim, the issue's title and body, the PR's title and body, or the summary of the conversation.}
+{My description verbatim, the issue's title and body, the PR's title and body, the summary of the conversation, or the branch's commit messages.}
 ```
 
 A vibe session may append two sections:
@@ -171,7 +171,7 @@ A vibe session may append two sections:
 
 Task IDs never change. New tasks get the next free number.
 
-A vibe session holds one task, `T1`, with the source `request`. Its text points to `request.md`.
+A vibe session holds one task, `T1`, with the source `request`. Its text points to `request.md`. A vibe session started from the branch, as **Start from the branch** in `vibe.md` says, holds no task until triage adds one.
 
 `{path}` is the git repository's path relative to the worktree, and `.` for the worktree itself. For example: `commit: .@a1b2c3d, sdk@9f8e7d6`.
 
@@ -258,7 +258,7 @@ The open round is the round a line belongs to. Set `round` to it:
 
 ## Feedback import checkpoint
 
-Only build sessions use `feedbackImport`.
+Only build and vibe sessions use `feedbackImport`.
 
 - Its value is null (a missing field also means null) or `{ "round": N, "phase": "normalize" | "triage" }`.
 - While it is set, `round` is N and `stage` is `triage`. Resume routes through `feedback.md` before ordinary stage dispatch.

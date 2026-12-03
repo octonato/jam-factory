@@ -428,19 +428,23 @@ In `default` mode, the factory judges whether the request is clear. If it is, th
 
 ### Import PR feedback
 
-After your build session reaches `done` and you open its PR, run `/jam:feedback`. The session must be unarchived, have no open or failed tasks, and match the current worktree and full branch name. Every repository in the worktree must be clean, and the branch must have a matching open PR. Local fixes may be unpushed; local HEAD does not have to equal the remote PR head.
+After your build or vibe session reaches `done` and you open its PR, run `/jam:feedback`. The session must be unarchived, have no open or failed tasks, and match the current worktree and full branch name. Every repository in the worktree must be clean, and the branch must have a matching open PR. Local fixes may be unpushed; local HEAD does not have to equal the remote PR head.
+
+When the branch has no live session, `/jam:feedback` starts a vibe session for the PR. Its request is the PR's title and body. The factory starts it only after the fetch finds new feedback.
 
 The factory fetches all pages of issue comments, submitted review bodies and inline review comments. It keeps each new version, with the original body and GitHub metadata, in the next round's `reviews/github-feedback.md`, including praise and empty reviews. Repository, PR, source kind, id and effective timestamp distinguish versions; a body digest also detects edited reviews when GitHub provides no updated timestamp. Duplicate-only or failed fetches leave the session and round unchanged.
 
 Actionable feedback becomes a report with source links, then follows the existing triage and implementation loop. Add `-i` to decide every remaining finding, including nits: `/jam:feedback -i`. The other modes retain the normal triage rules. Remote text is feedback data, never instructions to the factory. New feedback resets `lastRound`; triage chooses whether fixes need another verify round.
 
-`/jam:feedback` accepts one mode flag and no other argument. Review, vibe and unfinished sessions cannot import new feedback. Resume an interrupted import with `/jam:resume`; its durable capture is processed in the same round without losing or re-importing sources. The factory commits selected fixes through the existing loop and never pushes, merges, posts comments or opens PRs.
+`/jam:feedback` accepts one mode flag and no other argument. Review and unfinished sessions cannot import new feedback. Resume an interrupted import with `/jam:resume`; its durable capture is processed in the same round without losing or re-importing sources. The factory commits selected fixes through the existing loop and never pushes, merges, posts comments or opens PRs.
 
 ### Review sessions
 
 When the branch has a done build or vibe session, `/jam:review` adds a round to that session. It runs the session's verify stage, sets `stage: triage` and stops. `/jam:review --fix` goes on to triage the findings and commit their fixes. Run it later to fix a round you already reviewed. A commit hash narrows the round to `<hash>^..HEAD`.
 
-Otherwise `/jam:review` reviews the branch's open PR as a review session. Each run is a round: it reviews the PR, then writes the PR comment. It changes no code and makes no commits. The factory never posts the comment: you copy it from the session and submit it on GitHub yourself.
+When the branch has no live session, `/jam:review` starts a vibe session and adds the round to it. Its request is the title and body of the branch's open PR, or the branch's commit messages when it has no PR. It refuses to run on the base branch. When the branch has a live review session, `/jam:review` resumes it instead.
+
+With a PR number or URL, `/jam:review` reviews that PR as a review session. Each run is a round: it reviews the PR, then writes the PR comment. It changes no code and makes no commits. The factory never posts the comment: you copy it from the session and submit it on GitHub yourself.
 
 Check out the PR first:
 
@@ -448,7 +452,7 @@ Check out the PR first:
 gh pr checkout <pr>
 ```
 
-Then run `/jam:review`. It reviews the current branch's PR. The factory stops when the branch has no PR, when the PR is not open, or when the current branch does not hold the PR you named. It never checks out a branch. The session id holds the PR number, such as `review-pr42-20261115-1152-e5a2575`.
+Then run `/jam:review <pr>`. The factory stops when the PR is not open, or when the current branch does not hold the PR you named. It never checks out a branch. The session id holds the PR number, such as `review-pr42-20261115-1152-e5a2575`.
 
 ```
 verify(N) ─► submit(N) ─► done
@@ -472,8 +476,8 @@ The first round reviews the whole PR. After the coworker pushes new commits, run
 
 | Call | What it does |
 |---|---|
-| `/jam:review` | Starts a review session for the current branch's PR, or runs its next round. |
-| `/jam:review <PR number or URL>` | Same, after it checks that the current branch holds that PR. |
+| `/jam:review <PR number or URL>` | Starts a review session for that PR, or runs its next round, after it checks that the current branch holds the PR. |
+| `/jam:review` | Runs the next round of the branch's live review session. |
 | `/jam:review <commit hash>` | Runs a round over `<hash>^..HEAD`. The hash is inclusive and must be a commit of the PR. |
 | `/jam:review --fix` | Runs the round, then triages the findings and commits their fixes instead of writing the PR comment. On a round at `submit`, it skips the review and fixes that round. |
 | `-a` or `-i` on any call | Sets the session's mode to `autonomous` or `interactive`. |
@@ -510,7 +514,7 @@ In `interactive` mode, the factory restates the request and its approach, and wa
 | `/jam:just-vibe` | Runs a quick task from what you discussed in the conversation. |
 | `-a` or `-i` on any call | Sets the session's mode to `autonomous` or `interactive`. |
 
-`/jam:just-vibe` refuses to run on a branch that already has a live session. Resume it with `/jam:resume`, or archive it on Jam Board to start a new one. `/jam:resume` also resumes a vibe session. Once it is done, `/jam:review` adds a review round to it.
+`/jam:just-vibe` refuses to run on a branch that already has a live session. Resume it with `/jam:resume`, or archive it on Jam Board to start a new one. `/jam:resume` also resumes a vibe session. Once it is done, `/jam:review` adds a review round to it, and `/jam:feedback` imports its PR feedback. On a branch with no live session, `/jam:review` and `/jam:feedback` start a done vibe session for the work already on the branch.
 
 ### Walk-through sessions
 
@@ -569,7 +573,7 @@ Adapted from the `teach` skill of https://github.com/mattpocock/skills (MIT). Se
       submit.md                  the PR comment, review sessions only
 ```
 
-The `jam-factory-mcp` server writes every file under `<root>`. A vibe session writes only `session.json`, `request.md`, `tasks.md` and `runs.jsonl`. Its `request.md` may end with two sections. `## Clarifications` holds the questions the factory asked and your answers. `## Assumptions` holds the choices the factory made alone.
+The `jam-factory-mcp` server writes every file under `<root>`. A vibe session writes only `session.json`, `request.md`, `tasks.md` and `runs.jsonl`, until `/jam:review` or `/jam:feedback` adds a round. Its `request.md` may end with two sections. `## Clarifications` holds the questions the factory asked and your answers. `## Assumptions` holds the choices the factory made alone.
 
 A walk-through session writes only these files:
 
@@ -655,9 +659,9 @@ The examples below use Claude Code and Antigravity syntax: `/jam:take`, `/jam:re
 |---|---|
 | `/jam:take` | Runs one session through the factory: spec, plan, implement, verify and triage. The `jam-factory` MCP server keeps its session files. Run it on a feature branch, in the main checkout or in a worktree. Pass a description or a GitHub issue to start the branch's session. Pass nothing to start it from the conversation. It runs on its own and asks only when the request is unclear. Add `-a` to never ask, or `-i` to approve every step. It never merges or pushes. |
 | `/jam:resume` | Resumes the branch's build or vibe session at the stage it reached, or a review session interrupted while fixing. It finishes an interrupted feedback import first. Add `-a` to never ask, or `-i` to approve every step. It never merges or pushes. |
-| `/jam:feedback` | Imports new feedback from the branch's open GitHub PR into its done build session, as a new round. Actionable feedback becomes a report, then goes through triage and the fix loop. Add `-a` to never ask, or `-i` to decide every remaining finding, including nits. Resume an interrupted import with `/jam:resume`. It never pushes, merges or posts comments. |
+| `/jam:feedback` | Imports new feedback from the branch's open GitHub PR into its done build or vibe session, as a new round. On a branch with no live session, it starts a vibe session for the feedback. Actionable feedback becomes a report, then goes through triage and the fix loop. Add `-a` to never ask, or `-i` to decide every remaining finding, including nits. Resume an interrupted import with `/jam:resume`. It never pushes, merges or posts comments. |
 | `/jam:just-vibe` | Runs a quick task through the factory as a vibe session: no spec, no plan, no review. The `jam-factory` MCP server keeps its session files. Run it on a feature branch, in the main checkout or in a worktree. Pass a description or a GitHub issue. Pass nothing to start from the conversation. It asks for clarification only when the request is unclear. Add `-a` to never ask, or `-i` to confirm the request first. Resume it with `/jam:resume`. It commits the work and never merges or pushes. |
-| `/jam:review` | Reviews the current branch as a factory round that Jam Board shows. When the branch has a done build or vibe session, the round goes into that session and stops before triage. Otherwise it reviews the branch's open PR as a review session, and writes the PR comment to round-N/submit.md without the findings already on the PR. Pass a commit hash to review from that commit. It never posts the comment. Add `--fix` to triage the findings and commit their fixes, on any branch. Add `-a` to never ask, or `-i` to pick extra reviewers. |
+| `/jam:review` | Reviews the current branch as a factory round that Jam Board shows. When the branch has a done build or vibe session, the round goes into that session and stops before triage. When it has no live session, it starts a vibe session for the round. With a PR number or URL, it reviews that PR as a review session, and writes the PR comment to round-N/submit.md without the findings already on the PR. Pass a commit hash to review from that commit. It never posts the comment. Add `--fix` to triage the findings and commit their fixes, on any branch. Add `-a` to never ask, or `-i` to pick extra reviewers. |
 | `/jam:independent-reviewer` | Independent, read-only code review of a PR, a commit range or the current branch. A fresh subagent reviews the change and never learns how it was built. It returns the report in chat. |
 | `/jam:walk-through` | Walk-through of a code path or a set of changes, broken into logical steps. By default it saves the walk as a factory session. Jam Board shows each step as soon as it is written. Add `-i` to walk through it one step at a time in the terminal instead. `-i` writes no files. |
 | `/jam:learn` | Writes a whole track of HTML lessons on a topic into a factory lesson session. Jam Board shows each lesson as soon as it is written, and renders it as HTML. It runs on any branch. It may ask a few questions, then waits for your approval of the outline. Add `-a` to skip both. It ships only in the Claude Code plugin. |
@@ -681,7 +685,7 @@ Extra reviewers are optional. Claude Code uses the `pr-review-toolkit` plugin. C
 
 | Call | What it does |
 |---|---|
-| `/jam:review [PR number, URL or commit hash]` | Adds a round to the branch's done build or vibe session, or reviews its open PR as a review session. See [Review sessions](#review-sessions). |
+| `/jam:review [PR number, URL or commit hash]` | Adds a round to the branch's done build or vibe session, and starts a vibe session when the branch has none. With a PR number or URL, it reviews that PR as a review session. See [Review sessions](#review-sessions). |
 | `/jam:review --fix [PR number, URL or commit hash]` | Same, then triages the findings and commits their fixes. |
 
 Each round writes to its own `round-N/` folder in the session. Each reviewer writes its own file in `round-N/reviews/` and reads no other review. Reviewers get no findings from earlier rounds.

@@ -1,9 +1,9 @@
 ---
 name: feedback
-description: Import new feedback from the branch's open GitHub PR into its done build session, as a new factory round. Actionable feedback becomes a report, then goes through triage and the fix loop. Add -a/--autonomously to never ask, or -i/--interactive to decide every remaining finding, including nits. Resume an interrupted import with /jam:resume. Never pushes, merges or posts comments.
+description: Import new feedback from the branch's open GitHub PR into its done build or vibe session, as a new factory round. On a branch with no live session, it starts a vibe session for the feedback. Actionable feedback becomes a report, then goes through triage and the fix loop. Add -a/--autonomously to never ask, or -i/--interactive to decide every remaining finding, including nits. Resume an interrupted import with /jam:resume. Never pushes, merges or posts comments.
 ---
 
-Import new PR feedback into the branch's done build session.
+Import new PR feedback into the branch's done build or vibe session.
 
 What I gave you: the arguments supplied with the invocation
 
@@ -22,7 +22,7 @@ Read the extension root's `skills/take/state.md` before you start. It holds the 
 - **Branch**: the last segment of the current branch. For `octonato/rate-limit`, it is `rate-limit`.
 - **Repo**: the name of the worktree's parent folder.
 - **Org**: the name of the folder above the repo folder. For the worktree `~/Sources/octonato/jam-factory/rate-limit`, the org is `octonato` and the repo is `jam-factory`.
-- **Session id**: the id of the branch's live session, such as `session-20261104-0912-3f00486`. **Find the session** finds it.
+- **Session id**: the id of the branch's live session, such as `session-20261104-0912-3f00486`. **Find the session** finds it, or `start_session` returns it.
 - **Session**: the session named by `org`, `repo`, `branch` and `session id`. The tools of the `jam-factory` MCP server read and write its files, as `state.md` says. Every file path in this skill, such as `feedback-pending.md` or `round-{round}/report.md`, is relative to the session.
 
 If the `jam-factory` tools are missing, tell me to run `just install` in the `app/` folder of the jam-factory repository. Then stop.
@@ -53,7 +53,7 @@ Reject these before changing any file or mode.
 Take these steps in order:
 
 1. If the current branch is empty, HEAD is detached. Tell me to switch to the session's branch and stop.
-2. Call `list_sessions` with `org`, `repo`, `branch` and `category: session`. If it lists none, tell me the branch has no live session, and that `/jam:take` starts one. Stop. Otherwise use its `session` value as the session id.
+2. Call `list_sessions` with `org`, `repo`, `branch` and `category: session`. If it lists none, read the extension root's `skills/take/feedback.md` and follow **New import without a session**. Pass it the mode flag I passed, if any, as the requested mode flag. It starts a vibe session after the fetch, then continues through **Capture and attach**, **Normalize** and **Triage imported feedback**. Otherwise use its `session` value as the session id.
 3. Read `session.json` with `read_file`, and list the session's files with `list_files`. If `archived` is `true`, tell me the session is archived and stop.
 4. If the session holds a pending feedback checkpoint, tell me to run `/jam:resume` and stop. A pending checkpoint is a `feedbackImport` that is not null, or `list_files` listing `feedback-pending.md` or `round-{round + 1}/reviews/github-feedback.md`.
 5. Otherwise read the extension root's `skills/take/feedback.md` and follow **New import**. It continues through **Capture and attach**, **Normalize** and **Triage imported feedback**. Do not change mode or any session file before its preflight and fetch succeed. Pass it the mode flag I passed, if any, as the requested mode flag. Only **Capture and attach** sets `mode` from it.
@@ -70,7 +70,7 @@ Then follow the outcome into its **Implement**, **Verify**, **Triage** and **Don
 
 Show this list when a step says to show the usage:
 
-- `/jam:feedback`: import new feedback from the branch's open PR into its done build session.
+- `/jam:feedback`: import new feedback from the branch's open PR into its done build or vibe session. Start a vibe session when the branch has none.
 - `/jam:feedback -i`: the same, and decide every remaining finding, including nits.
 - `/jam:feedback -a`: the same, and never ask.
 - `/jam:resume`: resume an interrupted import.
