@@ -6790,11 +6790,15 @@ test('archiving a session from the Sessions tab stays there', async () => {
 // The `api/worktrees/remove` URL of `pathA`.
 const removeAlphaUrl = `api/worktrees/remove?path=${encodeURIComponent(pathA)}`
 
+// The `api/worktrees/merged` URL of `pathA`.
+const mergedAlphaUrl = `api/worktrees/merged?path=${encodeURIComponent(pathA)}`
+
 // The confirm question for the removal of `pathA`.
-const removeAlphaQuestion = 'Remove the worktree akka/sdk/alpha? Its terminals close. Git deletes the branch alpha when it is merged.'
+const removeAlphaQuestion = 'Remove the worktree akka/sdk/alpha? Its terminals close. Jam Board deletes the branch alpha.'
 
 // Returns a dashboard on `hash` after one poll of an api that lists `selectRepos` and `sessions`, with fake terminals, the POST URLs and the pending `api/worktrees/remove` replies.
-async function removeWorktreeApp(hash, sessions = [], search = '') {
+// The `api/worktrees/merged` route answers with `merged`.
+async function removeWorktreeApp(hash, sessions = [], search = '', merged = response(JSON.stringify({ merged: true }))) {
   const posts = []
   const removals = []
   const repos = plain(selectRepos)
@@ -6807,6 +6811,7 @@ async function removeWorktreeApp(hash, sessions = [], search = '') {
         if (url.startsWith('api/worktrees/remove')) return new Promise((resolve) => removals.push(resolve))
         return response('', true, { status: 204 })
       }
+      if (url === mergedAlphaUrl) return merged
       if (url === 'api/repos') return response(JSON.stringify(repos))
       if (url === 'api/sessions') return sessionsReply(sessions.map(sessionEntry))
       return response('', false, { status: 404 })
@@ -6819,8 +6824,9 @@ async function removeWorktreeApp(hash, sessions = [], search = '') {
   return { app, posts, removals, repos, ...stubs }
 }
 
-// Confirms the open removal question and waits for the POST.
+// Confirms the removal question and waits for the POST.
 async function confirmRemoval(app) {
+  await settle()
   assert.equal(app.elements.get('modal').open, true)
   assert.equal(app.elements.get('modal-text').textContent, removeAlphaQuestion)
   assert.equal(app.elements.get('modal-input').hidden, true)
@@ -6878,12 +6884,47 @@ test('a cancelled removal posts nothing', async () => {
   const { app, posts } = await removeWorktreeApp(worktreeHashOf(pathA))
 
   press(app, 'd')
+  await settle()
   closeModal(app, 'cancel')
   await settle()
 
   assert.deepEqual(posts, [])
   assert.equal(app.run('removingWorktree'), false)
   assert.equal(app.context.location.hash, worktreeHashOf(pathA))
+})
+
+test('an unmerged worktree only gets a warning and posts nothing', async () => {
+  const unmerged = response(JSON.stringify({ merged: false }))
+  const { app, posts } = await removeWorktreeApp(worktreeHashOf(pathA), [], '', unmerged)
+
+  press(app, 'd')
+  await settle()
+
+  assert.equal(app.elements.get('modal').open, true)
+  assert.equal(app.elements.get('modal-text').textContent, 'The branch alpha is not merged into main yet. Jam Board cannot delete it.')
+  assert.equal(app.run('removingWorktree'), false)
+
+  closeModal(app, 'ok')
+  await settle()
+
+  assert.deepEqual(posts, [])
+  assert.equal(app.context.location.hash, worktreeHashOf(pathA))
+})
+
+test('a failed merge check tells the error and posts nothing', async () => {
+  const failed = response('boom', false, { status: 500 })
+  const { app, posts } = await removeWorktreeApp(worktreeHashOf(pathA), [], '', failed)
+
+  press(app, 'd')
+  await settle()
+
+  assert.equal(app.elements.get('modal-text').textContent, `Could not check the worktree akka/sdk/alpha: 500 ${mergedAlphaUrl}`)
+  assert.equal(app.run('removingWorktree'), false)
+
+  closeModal(app, 'ok')
+  await settle()
+
+  assert.deepEqual(posts, [])
 })
 
 test('a second d during a removal asks nothing', async () => {

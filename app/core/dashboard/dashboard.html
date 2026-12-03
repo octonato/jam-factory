@@ -5521,14 +5521,28 @@ function dropWorktreeTerminals(path) {
   worktreeTerms.delete(path)
 }
 
+// Fetches whether the main checkout holds the work of the linked worktree at `path`.
+async function fetchWorktreeMerged(path) {
+  const reply = JSON.parse(await fetchText(`api/worktrees/merged?path=${encodeURIComponent(path)}`))
+  return reply.merged === true
+}
+
 // Returns the confirm question for the removal of the linked worktree `worktree`.
 function removeWorktreeQuestion(worktree) {
   const question = `Remove the worktree ${shortPath(worktree.path)}? Its terminals close.`
   if (!worktree.branch) return question
-  return `${question} Git deletes the branch ${worktree.branch} when it is merged.`
+  return `${question} Jam Board deletes the branch ${worktree.branch}.`
+}
+
+// Returns the warning for the linked worktree `worktree` of `repo` when `repo` does not hold its work.
+function unmergedWorktreeWarning(repo, worktree) {
+  const base = repo.branch ?? 'the main checkout'
+  const subject = worktree.branch ? `The branch ${worktree.branch}` : `The worktree ${shortPath(worktree.path)}`
+  return `${subject} is not merged into ${base} yet. Jam Board cannot delete it.`
 }
 
 // Removes the linked worktree at `path` once the user confirms and reloads the repos.
+// Only warns when the main checkout does not hold its work.
 // Then goes to the home page, or closes a standalone window, unless the page changed meanwhile.
 // Does nothing while a removal runs. Tells the user the error.
 async function removeWorktree(path) {
@@ -5536,6 +5550,20 @@ async function removeWorktree(path) {
   if (found === null || removingWorktree) return
 
   removingWorktree = true
+
+  let merged
+  try {
+    merged = await fetchWorktreeMerged(path)
+  } catch (err) {
+    removingWorktree = false
+    return tell(`Could not check the worktree ${shortPath(path)}: ${err.message}`)
+  }
+
+  if (!merged) {
+    removingWorktree = false
+    return tell(unmergedWorktreeWarning(found.repo, found.worktree))
+  }
+
   if (!(await ask(removeWorktreeQuestion(found.worktree)))) {
     removingWorktree = false
     return

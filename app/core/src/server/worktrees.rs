@@ -13,8 +13,8 @@
 // limitations under the License.
 
 //! Lists the titles and line counts of, creates and removes the linked worktrees of the configured main checkouts.
-//! Routes: `GET /api/worktrees/stats?path=<main checkout>`, `POST /api/worktrees?path=<main checkout>&name=<name>[&issue=<N>]`
-//! and `POST /api/worktrees/remove?path=<worktree>`.
+//! Routes: `GET /api/worktrees/stats?path=<main checkout>`, `GET /api/worktrees/merged?path=<worktree>`,
+//! `POST /api/worktrees?path=<main checkout>&name=<name>[&issue=<N>]` and `POST /api/worktrees/remove?path=<worktree>`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,7 +28,7 @@ use super::http::{Request, Response};
 use super::issues::view_issue;
 use super::notes::{ISSUE_NOTE, write_note};
 use super::prs::{Runner, SystemRunner, configured_main, worktree_folder};
-use super::repos::{Repo, RepoList, list};
+use super::repos::{Repo, RepoList, Worktree, list};
 use super::terminals::Terminals;
 
 const TEXT: &str = "text/plain; charset=utf-8";
@@ -42,17 +42,24 @@ struct WorktreeStats {
     deletions: Option<u64>,
 }
 
-/// Answers `GET /api/worktrees/stats` with `repos`.
+/// Answers `GET /api/worktrees/stats` and `GET /api/worktrees/merged` with `repos`.
 pub fn get(repos: &dyn RepoList, target: &str) -> Response {
-    if segments(target)[..] != ["", "api", "worktrees", "stats"] {
-        return Response::error(404);
-    }
+    let runner = SystemRunner { bin: None };
 
+    match segments(target)[..] {
+        ["", "api", "worktrees", "stats"] => stats_reply(repos, target, &runner),
+        ["", "api", "worktrees", "merged"] => merged_reply(repos, target, &runner),
+        _ => Response::error(404),
+    }
+}
+
+/// Answers `GET /api/worktrees/stats?path=<main checkout>` with the stats of its linked worktrees.
+fn stats_reply(repos: &dyn RepoList, target: &str, runner: &dyn Runner) -> Response {
     let Some(main) = configured_main(repos, target) else {
         return Response::error(404);
     };
 
-    json_response(&json!({ "worktrees": all_stats(&main, &SystemRunner { bin: None }) }))
+    json_response(&json!({ "worktrees": all_stats(&main, runner) }))
 }
 
 /// The stats of each linked worktree of `main`.
@@ -311,7 +318,21 @@ fn refresh(main: &Path, runner: &dyn Runner) -> Result<(), String> {
         .map(|_| ())
 }
 
-/// Removes the linked worktree named by the `path` query field of `request`, deletes its branch when merged, and kills its terminals.
+/// Answers `GET /api/worktrees/merged?path=<worktree>` with `{ "merged": bool }`.
+fn merged_reply(repos: &dyn RepoList, target: &str, runner: &dyn Runner) -> Response {
+    let Some(path) = query_field(target, "path") else {
+        return Response::error(404);
+    };
+
+    let Some((main, worktree)) = linked_worktree(repos, Path::new(&path)) else {
+        return Response::error(404);
+    };
+
+    json_response(&json!({ "merged": is_merged(&main, &worktree, runner) }))
+}
+
+/// Removes the linked worktree named by the `path` query field of `request`, deletes its branch, and kills its terminals.
+/// It removes nothing when the worktree is not merged into its main checkout.
 fn remove(
     repos: &dyn RepoList,
     terminals: &Terminals,
@@ -322,37 +343,123 @@ fn remove(
         return Response::error(404);
     };
 
-    let Some((main, branch)) = linked_worktree(repos, Path::new(&path)) else {
+    let Some((main, worktree)) = linked_worktree(repos, Path::new(&path)) else {
         return Response::error(404);
     };
 
-    let remove = ["worktree", "remove", path.as_str()];
-
-    if let Err(error) = runner.git(&main, GitMode::Safe, &remove) {
-        return text_response(409, &error);
+    if !is_merged(&main, &worktree, runner) {
+        return text_response(409, &not_merged(&main, &worktree));
     }
 
-    if let Some(branch) = branch {
-        let _ = runner.git(&main, GitMode::Safe, &["branch", "-d", &branch]);
+    let dir = Path::new(&main.path);
+    let remove = ["worktree", "remove", path.as_str()];
+
+    if let Err(error) = runner.git(dir, GitMode::Safe, &remove) {
+        return text_response(409, &error);
     }
 
     terminals.kill_in(Path::new(&path));
 
+    if let Some(branch) = &worktree.branch
+        && let Err(error) = runner.git(dir, GitMode::Safe, &["branch", "-D", branch])
+    {
+        let message =
+            format!("Removed the worktree but could not delete the branch {branch}: {error}");
+
+        return text_response(500, &message);
+    }
+
     Response::new(204, TEXT, Vec::new())
 }
 
-/// The main checkout of `repos` that lists the linked worktree at `path`, with the branch of that worktree.
-fn linked_worktree(repos: &dyn RepoList, path: &Path) -> Option<(PathBuf, Option<String>)> {
+/// The main checkout of `repos` that lists the linked worktree at `path`, with that worktree.
+fn linked_worktree(repos: &dyn RepoList, path: &Path) -> Option<(Repo, Worktree)> {
     let paths = repos.paths().ok()?;
 
-    list(&paths).into_iter().find_map(|repo| {
-        let worktree = repo
+    list(&paths).into_iter().find_map(|mut repo| {
+        let index = repo
             .worktrees
-            .into_iter()
-            .find(|worktree| Path::new(&worktree.path) == path)?;
+            .iter()
+            .position(|worktree| Path::new(&worktree.path) == path)?;
+        let worktree = repo.worktrees.swap_remove(index);
 
-        Some((PathBuf::from(repo.path), worktree.branch))
+        Some((repo, worktree))
     })
+}
+
+/// Whether the HEAD or the upstream of the main checkout `main` holds the work of `worktree`, merged or squash-merged.
+fn is_merged(main: &Repo, worktree: &Worktree, runner: &dyn Runner) -> bool {
+    let Some(tip) = worktree.branch.as_ref().or(worktree.head.as_ref()) else {
+        return false;
+    };
+
+    let dir = Path::new(&main.path);
+
+    ["HEAD", "@{upstream}"]
+        .iter()
+        .any(|target| holds(dir, target, tip, runner))
+}
+
+/// Whether `target` holds `tip` in the repository at `dir`, as an ancestor or as a squashed patch.
+fn holds(dir: &Path, target: &str, tip: &str, runner: &dyn Runner) -> bool {
+    let ancestor = ["merge-base", "--is-ancestor", tip, target];
+
+    if runner.git(dir, GitMode::Safe, &ancestor).is_ok() {
+        return true;
+    }
+
+    squashed(dir, target, tip, runner).unwrap_or(false)
+}
+
+/// Whether `target` holds a commit with the same patch as all of `tip` since their fork point.
+/// A `tip` that changes no file is not squashed.
+fn squashed(dir: &Path, target: &str, tip: &str, runner: &dyn Runner) -> Result<bool, String> {
+    let git = |args: &[&str]| runner.git(dir, GitMode::Safe, args);
+
+    let fork = git(&["merge-base", target, tip])?;
+    let fork = fork.trim();
+
+    let fork_tree = format!("{fork}^{{tree}}");
+    let tip_tree = format!("{tip}^{{tree}}");
+    let trees = git(&["rev-parse", &fork_tree, &tip_tree])?;
+    let mut trees = trees.lines();
+
+    if trees.next() == trees.next() {
+        return Ok(false);
+    }
+
+    let squash = git(&[
+        "-c",
+        "user.name=Jam Board",
+        "-c",
+        "user.email=jam-board@localhost",
+        "commit-tree",
+        "--no-gpg-sign",
+        &tip_tree,
+        "-p",
+        fork,
+        "-m",
+        "squash",
+    ])?;
+
+    let cherry = git(&["cherry", target, squash.trim()])?;
+
+    Ok(cherry.starts_with('-'))
+}
+
+/// The reply text for the removal of `worktree` when its main checkout `main` does not hold its work.
+fn not_merged(main: &Repo, worktree: &Worktree) -> String {
+    let base = main.branch.as_deref().unwrap_or("the main checkout");
+
+    match &worktree.branch {
+        Some(branch) => format!(
+            "The branch {branch} is not merged into {base} yet. Jam Board cannot delete it."
+        ),
+        None => format!(
+            "The worktree {} is not merged into {base} yet. Jam Board cannot delete it.",
+            worktree.path
+        ),
+    }
 }
 
 /// A plain-text reply with `status` and the body `text`.
@@ -1036,6 +1143,28 @@ mod tests {
         assert!(!marker.exists());
     }
 
+    /// Squash-merges the branch `branch` into the checked-out branch of `dir` and commits it.
+    fn squash_merge(dir: &Path, branch: &str) {
+        git(dir, &["merge", "-q", "--squash", branch]);
+        commit(dir, &format!("squashed {branch}"));
+    }
+
+    /// The `/api/worktrees/merged` target for the worktree at `path`.
+    fn merged_target(path: &Path) -> String {
+        let path = utf8_percent_encode(&path.to_string_lossy(), NON_ALPHANUMERIC).to_string();
+
+        format!("/api/worktrees/merged?path={path}")
+    }
+
+    /// The `/api/worktrees/merged` reply body for the worktree at `path` of `repos`.
+    fn merged(repos: &UserRepos, path: &Path) -> Value {
+        let response = get(repos, &merged_target(path));
+
+        assert_eq!(response.status, 200, "{}", text(&response));
+
+        serde_json::from_slice(&response.body).unwrap()
+    }
+
     /// Whether the main checkout `main` holds the branch `branch`.
     fn has_branch(main: &Path, branch: &str) -> bool {
         Command::new("git")
@@ -1087,8 +1216,24 @@ mod tests {
         terminals.kill_all();
     }
 
+    /// Asserts that removing the worktree `folder` of `main` on the branch `fix` is refused and keeps both.
+    fn assert_refused_as_unmerged(main: &Path, folder: &Path) {
+        let repos = repos(main, None);
+
+        let response = post(&repos, &Terminals::default(), &remove_request(folder));
+
+        assert_eq!(response.status, 409, "{}", text(&response));
+        assert_eq!(
+            text(&response),
+            "The branch fix is not merged into main yet. Jam Board cannot delete it."
+        );
+        assert!(folder.exists());
+        assert!(has_branch(main, "fix"));
+        assert_eq!(merged(&repos, folder), json!({ "merged": false }));
+    }
+
     #[test]
-    fn keeps_an_unmerged_branch() {
+    fn keeps_an_unmerged_worktree_and_its_branch() {
         let dir = tempfile::tempdir().unwrap();
         let Some(main) = main_checkout(dir.path()) else {
             eprintln!("skipped: git is missing");
@@ -1096,20 +1241,81 @@ mod tests {
         };
         let folder = add_worktree(&main, "fix");
 
-        git(
-            &folder,
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                "work",
-            ],
-        );
+        commit_file(&folder, "a.txt", "work\n", "work");
+
+        assert_refused_as_unmerged(&main, &folder);
+    }
+
+    #[test]
+    fn keeps_a_branch_of_empty_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let folder = add_worktree(&main, "fix");
+
+        commit(&folder, "work");
+        commit(&main, "later main work");
+
+        assert_refused_as_unmerged(&main, &folder);
+    }
+
+    #[test]
+    fn keeps_a_squash_merged_branch_with_later_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let folder = add_worktree(&main, "fix");
+
+        commit_file(&folder, "a.txt", "work\n", "work");
+        squash_merge(&main, "fix");
+        commit_file(&folder, "b.txt", "more\n", "more");
+
+        assert_refused_as_unmerged(&main, &folder);
+    }
+
+    #[test]
+    fn removes_a_squash_merged_worktree_with_its_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let repos = repos(&main, None);
+        let folder = add_worktree(&main, "fix");
+
+        commit_file(&folder, "a.txt", "one\n", "first");
+        commit_file(&folder, "b.txt", "two\n", "second");
+        squash_merge(&main, "fix");
+        commit_file(&main, "c.txt", "later\n", "later main work");
+
+        assert_eq!(merged(&repos, &folder), json!({ "merged": true }));
+
+        let response = post(&repos, &Terminals::default(), &remove_request(&folder));
+
+        assert_eq!(response.status, 204, "{}", text(&response));
+        assert!(!folder.exists());
+        assert!(!has_branch(&main, "fix"));
+    }
+
+    #[test]
+    fn removes_a_worktree_merged_into_the_upstream_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let folder = add_worktree(&main, "fix");
+
+        commit_file(&folder, "a.txt", "work\n", "work");
+        git(&main, &["branch", "-q", "upstream-main"]);
+        git(&main, &["branch", "-q", "-u", "upstream-main"]);
+        git(&main, &["switch", "-q", "upstream-main"]);
+        squash_merge(&main, "fix");
+        git(&main, &["switch", "-q", "main"]);
 
         let response = post(
             &repos(&main, None),
@@ -1118,8 +1324,22 @@ mod tests {
         );
 
         assert_eq!(response.status, 204, "{}", text(&response));
-        assert!(!folder.exists());
-        assert!(has_branch(&main, "fix"));
+        assert!(!has_branch(&main, "fix"));
+    }
+
+    #[test]
+    fn the_merged_route_answers_only_for_a_linked_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let repos = repos(&main, None);
+        let folder = add_worktree(&main, "fix");
+
+        assert_eq!(merged(&repos, &folder), json!({ "merged": true }));
+        assert_eq!(get(&repos, &merged_target(&main)).status, 404);
+        assert_eq!(get(&repos, "/api/worktrees/merged").status, 404);
     }
 
     #[test]

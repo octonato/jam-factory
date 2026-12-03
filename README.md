@@ -252,7 +252,7 @@ To open a worktree from a terminal, run `jb` in it, or pass its path or a folder
 jb ~/Sources/octonato/jam-factory/rate-limit
 ```
 
-To remove a worktree, press `d` on its worktree page. Confirm in the dialog. Jam Board runs `git worktree remove`, which refuses a worktree with modified or untracked files. It then deletes the branch when it is merged, and closes the worktree's terminals. Jam Board then returns to the GitHub tab. A standalone window closes.
+To remove a worktree, press `d` on its worktree page. Jam Board first checks that the main checkout's branch, or its upstream, holds the worktree's branch. A merge or a squash merge counts. When it does not, the dialog only warns that the branch is not merged yet, and Jam Board removes nothing. Delete such a branch by hand. Otherwise, confirm in the dialog. Jam Board runs `git worktree remove`, which refuses a worktree with modified or untracked files. It then deletes the branch and closes the worktree's terminals. Jam Board then returns to the GitHub tab. A standalone window closes.
 
 Restart `jam-factory-server` after you change `root`, `port`, `mcpPort` or `allowedHosts`:
 

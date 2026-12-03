@@ -53,7 +53,7 @@ pub fn get(
         ["", "api", "prs", ..] => return prs::get(repos, target),
         ["", "api", "github"] => return github::get(repos, target),
         ["", "api", "issues", "view"] => return issues::get(repos, target),
-        ["", "api", "worktrees", "stats"] => return worktrees::get(repos, target),
+        ["", "api", "worktrees", "stats" | "merged"] => return worktrees::get(repos, target),
         ["", "api", "files", org, repo, branch, id] => files(store, [org, repo, branch, id]),
         ["", "api", "file", org, repo, branch, id, path @ ..] if !path.is_empty() => {
             file(store, [org, repo, branch, id], path)
