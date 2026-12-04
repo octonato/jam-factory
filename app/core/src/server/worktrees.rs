@@ -14,7 +14,7 @@
 
 //! Lists the titles and line counts of, creates and removes the linked worktrees of the configured main checkouts.
 //! Routes: `GET /api/worktrees/stats?path=<main checkout>`, `GET /api/worktrees/merged?path=<worktree>`,
-//! `POST /api/worktrees?path=<main checkout>&name=<name>[&issue=<N>]` and `POST /api/worktrees/remove?path=<worktree>`.
+//! `POST /api/worktrees?path=<main checkout>&name=<name>[&issue=<N>]` and `POST /api/worktrees/remove?path=<worktree>[&force=true]`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -332,7 +332,7 @@ fn merged_reply(repos: &dyn RepoList, target: &str, runner: &dyn Runner) -> Resp
 }
 
 /// Removes the linked worktree named by the `path` query field of `request`, deletes its branch, and kills its terminals.
-/// It removes nothing when the worktree is not merged into its main checkout.
+/// Without `force=true`, it removes nothing when the worktree is not merged into its main checkout.
 fn remove(
     repos: &dyn RepoList,
     terminals: &Terminals,
@@ -347,7 +347,9 @@ fn remove(
         return Response::error(404);
     };
 
-    if !is_merged(&main, &worktree, runner) {
+    let force = query_field(&request.target, "force").as_deref() == Some("true");
+
+    if !force && !is_merged(&main, &worktree, runner) {
         return text_response(409, &not_merged(&main, &worktree));
     }
 
@@ -969,6 +971,14 @@ mod tests {
         }
     }
 
+    /// A forced `POST` on `/api/worktrees/remove` for the worktree at `path`, from the board's host.
+    fn force_remove_request(path: &Path) -> Request {
+        let mut request = remove_request(path);
+        request.target.push_str("&force=true");
+
+        request
+    }
+
     /// Adds the linked worktree `name` on the new branch `name` next to `main`, and returns its folder.
     fn add_worktree(main: &Path, name: &str) -> PathBuf {
         let folder = main.parent().unwrap().join(name);
@@ -1275,6 +1285,51 @@ mod tests {
         commit_file(&folder, "b.txt", "more\n", "more");
 
         assert_refused_as_unmerged(&main, &folder);
+    }
+
+    #[test]
+    fn force_removes_an_unmerged_worktree_with_its_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let folder = add_worktree(&main, "fix");
+
+        commit_file(&folder, "a.txt", "work\n", "work");
+
+        let response = post(
+            &repos(&main, None),
+            &Terminals::default(),
+            &force_remove_request(&folder),
+        );
+
+        assert_eq!(response.status, 204, "{}", text(&response));
+        assert!(!folder.exists());
+        assert!(!has_branch(&main, "fix"));
+    }
+
+    #[test]
+    fn force_keeps_an_unmerged_worktree_with_untracked_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let folder = add_worktree(&main, "fix");
+
+        commit_file(&folder, "a.txt", "work\n", "work");
+        fs::write(folder.join("b.txt"), "draft\n").unwrap();
+
+        let response = post(
+            &repos(&main, None),
+            &Terminals::default(),
+            &force_remove_request(&folder),
+        );
+
+        assert_eq!(response.status, 409, "{}", text(&response));
+        assert!(folder.exists());
+        assert!(has_branch(&main, "fix"));
     }
 
     #[test]

@@ -6952,21 +6952,45 @@ test('a cancelled removal posts nothing', async () => {
   assert.equal(app.context.location.hash, worktreeHashOf(pathA))
 })
 
-test('an unmerged worktree only gets a warning and posts nothing', async () => {
+// The force question for the removal of `pathA` when its branch is not merged.
+const forceAlphaQuestion = 'The branch alpha is not merged into main yet. Force removes the worktree akka/sdk/alpha and deletes the branch anyway. Its terminals close.'
+
+test('Force on an unmerged worktree posts a forced removal and returns to the home page', async () => {
   const unmerged = response(JSON.stringify({ merged: false }))
-  const { app, posts } = await removeWorktreeApp(worktreeHashOf(pathA), [], '', unmerged)
+  const stubs = await removeWorktreeApp(worktreeHashOf(pathA), [], '', unmerged)
+  const { app, posts } = stubs
 
   press(app, 'd')
   await settle()
 
   assert.equal(app.elements.get('modal').open, true)
-  assert.equal(app.elements.get('modal-text').textContent, 'The branch alpha is not merged into main yet. Jam Board cannot delete it.')
-  assert.equal(app.run('removingWorktree'), false)
+  assert.equal(app.elements.get('modal-text').textContent, forceAlphaQuestion)
+  assert.equal(app.elements.get('modal-ok').textContent, 'Force')
+  assert.equal(app.elements.get('modal-cancel').hidden, false)
 
   closeModal(app, 'ok')
   await settle()
 
+  assert.deepEqual(posts, [`${removeAlphaUrl}&force=true`])
+  assert.equal(app.elements.get('modal-ok').textContent, 'OK')
+
+  await finishRemoval(stubs)
+  assert.equal(app.context.location.hash, '#/')
+  assert.equal(app.run('removingWorktree'), false)
+})
+
+test('a cancelled force on an unmerged worktree posts nothing', async () => {
+  const unmerged = response(JSON.stringify({ merged: false }))
+  const { app, posts } = await removeWorktreeApp(worktreeHashOf(pathA), [], '', unmerged)
+
+  press(app, 'd')
+  await settle()
+  closeModal(app, 'cancel')
+  await settle()
+
   assert.deepEqual(posts, [])
+  assert.equal(app.elements.get('modal-ok').textContent, 'OK')
+  assert.equal(app.run('removingWorktree'), false)
   assert.equal(app.context.location.hash, worktreeHashOf(pathA))
 })
 

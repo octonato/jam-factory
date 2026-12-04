@@ -4441,6 +4441,15 @@ async function tell(message) {
   await openModal(message, false)
 }
 
+// Shows `message` in the modal with Cancel and Force, and resolves with true on Force.
+async function askForce(message) {
+  $('modal-ok').textContent = 'Force'
+  const answer = await openModal(message, true)
+  $('modal-ok').textContent = 'OK'
+
+  return answer === 'ok'
+}
+
 // Shows the modal with `message` above a text field that holds `value` selected, and resolves with the trimmed text on OK, or null.
 async function askText(message, value = '') {
   $('modal-input').value = value
@@ -5527,9 +5536,10 @@ async function createWorktree(path) {
   if (location.hash === hash) location.hash = worktreeHash(folder)
 }
 
-// Posts the removal of the linked worktree at `path`.
-async function postRemoveWorktree(path) {
-  const res = await fetch(`api/worktrees/remove?path=${encodeURIComponent(path)}`, { method: 'POST' })
+// Posts the removal of the linked worktree at `path`, with the merge check skipped when `force`.
+async function postRemoveWorktree(path, force) {
+  const query = `path=${encodeURIComponent(path)}${force ? '&force=true' : ''}`
+  const res = await fetch(`api/worktrees/remove?${query}`, { method: 'POST' })
   if (!res.ok) throw new Error((await res.text()).trim() || `${res.status} ${res.statusText}`)
 }
 
@@ -5552,15 +5562,20 @@ function removeWorktreeQuestion(worktree) {
   return `${question} Jam Board deletes the branch ${worktree.branch}.`
 }
 
-// Returns the warning for the linked worktree `worktree` of `repo` when `repo` does not hold its work.
-function unmergedWorktreeWarning(repo, worktree) {
+// Returns the force question for the linked worktree `worktree` of `repo` when `repo` does not hold its work.
+function forceRemoveWorktreeQuestion(repo, worktree) {
   const base = repo.branch ?? 'the main checkout'
-  const subject = worktree.branch ? `The branch ${worktree.branch}` : `The worktree ${shortPath(worktree.path)}`
-  return `${subject} is not merged into ${base} yet. Jam Board cannot delete it.`
+  const folder = shortPath(worktree.path)
+
+  if (!worktree.branch) {
+    return `The worktree ${folder} is not merged into ${base} yet. Force removes it anyway. Its terminals close.`
+  }
+
+  return `The branch ${worktree.branch} is not merged into ${base} yet. Force removes the worktree ${folder} and deletes the branch anyway. Its terminals close.`
 }
 
 // Removes the linked worktree at `path` once the user confirms and reloads the repos.
-// Only warns when the main checkout does not hold its work.
+// Asks to force the removal when the main checkout does not hold its work.
 // Then goes to the home page, or closes a standalone window, unless the page changed meanwhile.
 // Does nothing while a removal runs. Tells the user the error.
 async function removeWorktree(path) {
@@ -5577,12 +5592,11 @@ async function removeWorktree(path) {
     return tell(`Could not check the worktree ${shortPath(path)}: ${err.message}`)
   }
 
-  if (!merged) {
-    removingWorktree = false
-    return tell(unmergedWorktreeWarning(found.repo, found.worktree))
-  }
+  const confirmed = merged
+    ? await ask(removeWorktreeQuestion(found.worktree))
+    : await askForce(forceRemoveWorktreeQuestion(found.repo, found.worktree))
 
-  if (!(await ask(removeWorktreeQuestion(found.worktree)))) {
+  if (!confirmed) {
     removingWorktree = false
     return
   }
@@ -5590,7 +5604,7 @@ async function removeWorktree(path) {
   const hash = location.hash
   let problem = null
   try {
-    await postRemoveWorktree(path)
+    await postRemoveWorktree(path, !merged)
   } catch (err) {
     problem = err.message
   }
