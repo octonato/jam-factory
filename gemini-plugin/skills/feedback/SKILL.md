@@ -1,6 +1,6 @@
 ---
 name: feedback
-description: Import new feedback from the branch's open GitHub PR into its done build or vibe session, as a new factory round. On a branch with no live session, it starts a vibe session for the feedback. Actionable feedback becomes a report, then goes through triage and the fix loop. Add -a/--autonomously to never ask, or -i/--interactive to decide every remaining finding, including nits. Resume an interrupted import with /jam:resume. Never pushes, merges or posts comments.
+description: Import new feedback from the branch's open GitHub PR into its done build or vibe session, as a new factory round. On a branch with no live session, it starts a vibe session for the feedback. Actionable feedback becomes a report, then goes through triage and the fix loop. Add -a/--autonomously to never ask, or -i/--interactive to decide every remaining finding, including nits. Add free-text instructions to steer the import or add findings of your own. Resume an interrupted import with /jam:resume. Never pushes, merges or posts comments.
 ---
 
 Import new PR feedback into the branch's done build or vibe session.
@@ -37,14 +37,16 @@ I may edit `mode` by hand at any time. Re-read `session.json` before each stage 
 
 ## Arguments
 
-Take the flags out of what I gave you:
+Take the flags from the start of what I gave you. A flag is a whole word that starts with `-` and comes before the first word that does not. The rest is my instructions, verbatim. They are optional.
 
 - `-a` or `--autonomously`: the mode is `autonomous`.
 - `-i` or `--interactive`: the mode is `interactive`.
 
 If I passed both mode flags, tell me they conflict and stop.
 
-If I passed any other flag or any other word, a number or `#n` included, tell me that `/jam:feedback` takes only a mode flag. Show the usage and stop. A number is not a PR selector: the import finds the branch's open PR.
+If I passed any other flag, tell me that `/jam:feedback` takes only a mode flag and instructions. Show the usage and stop.
+
+If my instructions are only a number, `#n` or a PR URL, tell me that `/jam:feedback` finds the branch's open PR itself. Show the usage and stop.
 
 Reject these before changing any file or mode.
 
@@ -53,10 +55,10 @@ Reject these before changing any file or mode.
 Take these steps in order:
 
 1. If the current branch is empty, HEAD is detached. Tell me to switch to the session's branch and stop.
-2. Call `list_sessions` with `org`, `repo`, `branch` and `category: session`. If it lists none, read the extension root's `skills/take/feedback.md` and follow **New import without a session**. Pass it the mode flag I passed, if any, as the requested mode flag. It starts a vibe session after the fetch, then continues through **Capture and attach**, **Normalize** and **Triage imported feedback**. Otherwise use its `session` value as the session id.
+2. Call `list_sessions` with `org`, `repo`, `branch` and `category: session`. If it lists none, read the extension root's `skills/take/feedback.md` and follow **New import without a session**. Pass it the mode flag I passed, if any, as the requested mode flag, and my instructions, if any. It starts a vibe session after the fetch, then continues through **Capture and attach**, **Normalize** and **Triage imported feedback**. Otherwise use its `session` value as the session id.
 3. Read `session.json` with `read_file`, and list the session's files with `list_files`. If `archived` is `true`, tell me the session is archived and stop.
 4. If the session holds a pending feedback checkpoint, tell me to run `/jam:resume` and stop. A pending checkpoint is a `feedbackImport` that is not null, or `list_files` listing `feedback-pending.md` or `round-{round + 1}/reviews/github-feedback.md`.
-5. Otherwise read the extension root's `skills/take/feedback.md` and follow **New import**. It continues through **Capture and attach**, **Normalize** and **Triage imported feedback**. Do not change mode or any session file before its preflight and fetch succeed. Pass it the mode flag I passed, if any, as the requested mode flag. Only **Capture and attach** sets `mode` from it.
+5. Otherwise read the extension root's `skills/take/feedback.md` and follow **New import**. It continues through **Capture and attach**, **Normalize** and **Triage imported feedback**. Do not change mode or any session file before its preflight and fetch succeed. Pass it the mode flag I passed, if any, as the requested mode flag, and my instructions, if any. Only **Capture and attach** sets `mode` from it.
 
 ## After triage
 
@@ -73,6 +75,7 @@ Show this list when a step says to show the usage:
 - `/jam:feedback`: import new feedback from the branch's open PR into its done build or vibe session. Start a vibe session when the branch has none.
 - `/jam:feedback -i`: the same, and decide every remaining finding, including nits.
 - `/jam:feedback -a`: the same, and never ask.
+- `/jam:feedback <instructions>`: the same, with my instructions. For example: `/jam:feedback -i skip the bot comments, and also rename Foo to Bar`.
 - `/jam:resume`: resume an interrupted import.
 
 ## Rules

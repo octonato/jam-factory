@@ -289,9 +289,12 @@ Header example:
   "head": "local-head-sha",
   "fetchedAt": "2026-10-18T12:00:00Z",
   "requestedMode": null,
+  "instructions": null,
   "sourceCount": 1
 }
 ```
+
+`instructions` holds the instructions I gave `/jam:feedback`, verbatim, or null. A missing field means null. They are not a source and do not count in `sourceCount`.
 
 Source example under `### GF1`:
 

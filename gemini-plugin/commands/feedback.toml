@@ -1,4 +1,4 @@
-description = "Import new feedback from the branch's open GitHub PR into its done build or vibe session, as a new factory round. On a branch with no live session, it starts a vibe session for the feedback. Actionable feedback becomes a report, then goes through triage and the fix loop. Add -a/--autonomously to never ask, or -i/--interactive to decide every remaining finding, including nits. Resume an interrupted import with /jam:resume. Never pushes, merges or posts comments."
+description = "Import new feedback from the branch's open GitHub PR into its done build or vibe session, as a new factory round. On a branch with no live session, it starts a vibe session for the feedback. Actionable feedback becomes a report, then goes through triage and the fix loop. Add -a/--autonomously to never ask, or -i/--interactive to decide every remaining finding, including nits. Add free-text instructions to steer the import or add findings of your own. Resume an interrupted import with /jam:resume. Never pushes, merges or posts comments."
 prompt = '''
 Activate and follow the `feedback` skill. Treat the following text as the arguments supplied with the invocation:
 
