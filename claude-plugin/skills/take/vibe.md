@@ -36,7 +36,7 @@ Re-read `session.json` before each stage and before each step that may ask me so
 
 ## Start from the branch
 
-`/jam:feedback` and `/jam:review` route here when the branch holds no live session. This procedure starts a done vibe session for the work already on the branch. The caller gives the mode flag, the branch's open PR and a commit hash, each when it has one. It writes no code and makes no commit.
+`/jam:feedback` and `/jam:review --fix` route here when the branch holds no live session. This procedure starts a done vibe session for the work already on the branch. The caller gives the mode flag, the branch's open PR and a commit hash, each when it has one. It writes no code and makes no commit.
 
 1. Find the base. With a PR, it is the PR's base branch. Otherwise follow steps 1 to 3 of **New vibe session**.
 2. The merge base is `git merge-base {base} HEAD`. Use `{remote}/{base}` when the base is not local. If `git rev-list --count {merge base}..HEAD` prints `0`, tell me the branch has no commit over `{base}` and stop.

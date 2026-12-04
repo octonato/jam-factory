@@ -13,8 +13,8 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 **Session type**: What a session does. Its `flow` in `session.json` sets it:
 
 - **Build**: `/jam:take` takes one change through spec, plan, implement, verify and triage.
-- **Vibe**: `/jam:just-vibe` runs a quick task with no spec, plan or review. `/jam:review` and `/jam:feedback` also start one for the work already on a branch that has no live session.
-- **Review**: `/jam:review <PR>` reviews a coworker's PR and writes a PR comment.
+- **Vibe**: `/jam:just-vibe` runs a quick task with no spec, plan or review. `/jam:review --fix` and `/jam:feedback` also start one for the work already on a branch that has no live session.
+- **Review**: `/jam:review` reviews a coworker's PR and writes a PR comment. It starts a review session on a branch with no live session, or for the PR you name.
 - **Walk**: `/jam:walk-through` explains a code path or a change, one step at a time.
 
 **Live session**: A session that is not archived. A branch holds at most one live build or vibe session and one live review session.
