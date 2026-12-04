@@ -414,6 +414,65 @@ test('a vibe session with a review round shows the round and its fixes', () => {
   assert.equal(app.run('sessionProblem(session)'), null)
 })
 
+test('a vibe session started from the branch starts its first round at Review', () => {
+  const app = dashboard()
+  app.context.session = { flow: 'vibe', origin: 'branch', stage: 'verify', round: 1 }
+  assert.equal(nodeLine(app, 'buildNodes(session, ["tasks.md"], [])'), 'request0:done review1:current triage1:pending done0:pending')
+  assert.equal(app.run('sessionProblem(session)'), null)
+
+  app.context.session = { flow: 'vibe', origin: 'branch', stage: 'triage', round: 1 }
+  assert.equal(app.run('sessionProblem(session)'), null)
+
+  app.context.session = { flow: 'vibe', origin: 'branch', stage: 'implement', round: 1 }
+  assert.equal(
+    nodeLine(app, 'buildNodes(session, ["tasks.md", "round-1/report.md", "round-1/triage.md"], [], { 1: "next round" })'),
+    'request0:done review1:done triage1:done implement2:current review2:pending triage2:pending done0:pending',
+  )
+
+  app.context.session = { flow: 'vibe', origin: 'branch', stage: 'verify', round: 2 }
+  assert.equal(
+    nodeLine(app, 'buildNodes(session, ["tasks.md", "round-1/report.md", "round-1/triage.md"], [], { 1: "next round" })'),
+    'request0:done review1:done triage1:done implement2:done review2:current triage2:pending done0:pending',
+  )
+})
+
+test('a vibe session started from the branch keeps no Implement 1 when blocked or on its last round', () => {
+  const app = dashboard()
+  app.context.session = { flow: 'vibe', origin: 'branch', stage: 'blocked', round: 1, blocked: { stage: 'verify', reason: 'no report' } }
+  assert.equal(nodeLine(app, 'buildNodes(session, ["tasks.md"], [])'), 'request0:done review1:blocked triage1:pending done0:pending')
+
+  app.context.session = { flow: 'vibe', origin: 'branch', stage: 'implement', round: 1, lastRound: true }
+  assert.equal(
+    nodeLine(app, 'buildNodes(session, ["tasks.md", "round-1/report.md", "round-1/triage.md"], [], { 1: "last round" })'),
+    'request0:done review1:done triage1:done implement0:current done0:pending',
+  )
+})
+
+test('a vibe session started from the branch shows its request before its first round', () => {
+  const app = dashboard()
+  app.context.session = { flow: 'vibe', origin: 'branch', stage: 'done', round: 0 }
+  assert.equal(nodeLine(app, 'buildNodes(session, ["tasks.md"], [])'), 'request0:done done0:done')
+  assert.equal(app.run('defaultFile(session, ["request.md", "tasks.md"], 0)'), 'request.md')
+})
+
+test('the dots of a vibe session started from the branch run review, triage, impl, done', () => {
+  const app = dashboard()
+  app.context.session = { flow: 'vibe', origin: 'branch', stage: 'verify', round: 1 }
+  const dots = [...app.run('indicator(session)').matchAll(/class="dot (\w+)[^"]*" title="(\w+)"/g)].map((m) => `${m[2]}:${m[1]}`)
+  assert.deepEqual(dots, ['review:current', 'triage:future', 'impl:future', 'done:future'])
+})
+
+test('origin changes only a vibe session', () => {
+  const app = dashboard()
+  app.context.session = { flow: 'build', origin: 'branch', stage: 'verify', round: 1 }
+  const build = nodeLine(app, 'buildNodes(session, ["tasks.md"], [])')
+  app.context.session = { flow: 'build', stage: 'verify', round: 1 }
+  assert.equal(build, nodeLine(app, 'buildNodes(session, ["tasks.md"], [])'))
+
+  app.context.session = { flow: 'vibe', origin: 'other', stage: 'verify', round: 1 }
+  assert.equal(nodeLine(app, 'buildNodes(session, ["tasks.md"], [])'), 'request0:done implement1:done review1:current triage1:pending done0:pending')
+})
+
 test('a review session that fixes a round shows Triage and Implement instead of Comment', () => {
   const app = dashboard()
   app.context.session = { flow: 'review', stage: 'triage', round: 1 }

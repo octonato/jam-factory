@@ -1253,6 +1253,11 @@ const FLOWS = {
     },
   },
 }
+// The flow of a vibe session started from the branch.
+const BRANCH_VIBE_FLOW = {
+  phases: ['review', 'triage', 'impl', 'done'],
+  stagePhase: FLOWS.vibe.stagePhase,
+}
 const SESSION_CLASSES = { build: 'implementation', vibe: 'implementation', review: 'review', walk: 'walk-through', lesson: 'lesson' }
 const STAGE_FILE = {
   spec: 'spec.md',
@@ -2057,6 +2062,11 @@ function sessionFlow(session) {
   return session.flow || 'build'
 }
 
+// Returns true for a vibe session started from the branch.
+function startedFromBranch(session) {
+  return sessionFlow(session) === 'vibe' && session.origin === 'branch'
+}
+
 // Returns the session id and the short worktree path of `session`.
 function sessionDetail(session) {
   return [session.id, shortPath(session.worktree)].filter((part) => part !== '').join(' · ')
@@ -2072,6 +2082,8 @@ function sessionClass(session) {
 
 // Returns the phases and stage map of the session's flow, or null for an unknown flow.
 function flowOf(session) {
+  if (startedFromBranch(session)) return BRANCH_VIBE_FLOW
+
   const flow = sessionFlow(session)
   return Object.hasOwn(FLOWS, flow) ? FLOWS[flow] : null
 }
@@ -3661,7 +3673,7 @@ function reviewDefaultFile(session, files, round) {
 function vibeDefaultFile(session) {
   if (session.stage === 'blocked') return 'session.json'
   if (session.stage === 'implement') return 'request.md'
-  if (session.stage === 'done') return 'tasks.md'
+  if (session.stage === 'done') return startedFromBranch(session) ? 'request.md' : 'tasks.md'
   return null
 }
 
@@ -3818,8 +3830,9 @@ function roundFlowNodes(session, files, runs, outcomes, head) {
   const progress = taskProgress(session)
 
   for (const round of shownRounds(session, files, runs)) {
-    // A round after a `finalize` triage starts at its Review.
-    if (outcomes[round - 1] !== 'finalize') {
+    // A round after a `finalize` triage, or round 1 of a session started from the branch, starts at its Review.
+    const fromReview = outcomes[round - 1] === 'finalize' || (round === 1 && startedFromBranch(session))
+    if (!fromReview) {
       const implement = withRuns(newNode('implement', round, 'tasks.md', files), runs)
       if (round === open) implement.progress = progress
       nodes.push(implement)
@@ -3877,6 +3890,11 @@ function reviewFlowNodes(session, files, runs) {
 // Returns the nodes of a vibe session and the index of its current node.
 function vibeFlowNodes(session, files, runs, outcomes) {
   if (sessionRound(session) > 0) return roundFlowNodes(session, files, runs, outcomes, [withRuns(newNode('request', 0, 'request.md', files), runs)])
+
+  if (startedFromBranch(session)) {
+    const nodes = [withRuns(newNode('request', 0, 'request.md', files), runs), doneNode(files)]
+    return { nodes, current: phaseStage(session) === 'done' ? 1 : -1 }
+  }
 
   const implement = withRuns(newNode('implement', 0, 'tasks.md', files), runs)
   implement.progress = taskProgress(session)

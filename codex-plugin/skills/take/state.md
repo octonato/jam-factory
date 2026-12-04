@@ -128,6 +128,7 @@ Create it once with `start_session`, as **Start a session** says. After that, ch
 - `worktree`: an absolute path.
 - `mode`: `default`, `autonomous` or `interactive`. The skill's **Modes** section says when each one asks me something. A missing field means `default`.
 - `flow`: `build`, `review`, `vibe` or `walk`. A missing field means `build`. `skills/walk-through/state.md` defines a walk session.
+- `origin`: `branch` when **Start from the branch** in `vibe.md` started the vibe session. Jam Board then draws its first round from Review. Only vibe sessions set it. A missing field means the session started from a request.
 - `pr`: the PR number. Only review sessions set it.
 - `reviewedHead`: the full sha of HEAD when the last round's report was written. Only review sessions set it.
 - `stage`: `spec`, `plan`, `implement`, `verify`, `triage`, `done` or `blocked`. A review session uses `verify`, `submit`, `done` and `blocked`, plus `triage` and `implement` with `--fix`. A vibe session uses `implement`, `done` and `blocked`, plus `verify` and `triage` after `$jam:review` or `$jam:feedback` adds a round. A walk session uses `walk`, `done` and `blocked`.

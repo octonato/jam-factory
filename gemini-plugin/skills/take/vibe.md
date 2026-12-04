@@ -44,7 +44,7 @@ Re-read `session.json` before each stage and before each step that may ask me so
 4. Read the request:
    - **With a PR**: the request is the PR's title, URL and body. The `source` is the PR's URL.
    - **Without a PR**: the request is the subject and body of each commit in `{merge base}..HEAD`, oldest first, from `git log --reverse --format='%s%n%n%b'`. The `source` is `branch`.
-5. Call `start_session` with `category: session` and HEAD as `head`, as `state.md` says. Pass `fields` with this worktree, the repo, the current branch and the base. Set `mode` from the flag, or `default` without one. Set `flow: vibe`, `stage: done`, `round: 0`, `lastRound: false`, every count `0` and `blocked: null`. If the call fails with `exists`, tell me its message and stop. Use the returned `session` as the session id.
+5. Call `start_session` with `category: session` and HEAD as `head`, as `state.md` says. Pass `fields` with this worktree, the repo, the current branch and the base. Set `mode` from the flag, or `default` without one. Set `flow: vibe`, `origin: branch`, `stage: done`, `round: 0`, `lastRound: false`, every count `0` and `blocked: null`. If the call fails with `exists`, tell me its message and stop. Use the returned `session` as the session id.
 6. Create `request.md` with `write_file`, holding the request, as `state.md` shows.
 7. Create `tasks.md` with `write_file`, holding only its heading. Triage adds the fix tasks.
 8. Append a `request` line to `runs.jsonl` with `append_file` and `agent: "main"`. Set its `started` and `ended` to the current time. Set `durationMs: null`.
