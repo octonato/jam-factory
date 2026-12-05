@@ -22,12 +22,13 @@ use jam_factory_store::{FileRead, SessionEntry, SessionRef, StoreError};
 use crate::store::Store;
 
 /// A store holding the files of the session `o/stack/main/a`.
-/// It logs each read and returns `failure` when set.
+/// It logs each read, and returns `failure` from reads and `create_failure` from creates when set.
 #[derive(Default)]
 pub(crate) struct FakeStore {
     files: Mutex<HashMap<String, String>>,
     reads: Mutex<Vec<String>>,
     pub(crate) failure: Option<StoreError>,
+    pub(crate) create_failure: Option<StoreError>,
 }
 
 impl FakeStore {
@@ -38,6 +39,10 @@ impl FakeStore {
 
     pub(crate) fn remove(&self, path: &str) {
         self.files.lock().unwrap().remove(path);
+    }
+
+    pub(crate) fn file(&self, path: &str) -> Option<String> {
+        self.files.lock().unwrap().get(path).cloned()
     }
 
     pub(crate) fn reads(&self) -> Vec<String> {
@@ -82,6 +87,22 @@ impl Store for FakeStore {
         _expected_version: &str,
     ) -> Result<String, StoreError> {
         unreachable!("writes no file")
+    }
+
+    fn create_file(&self, s: &SessionRef, path: &str, content: &str) -> Result<String, StoreError> {
+        if let Some(failure) = &self.create_failure {
+            return Err(failure.clone());
+        }
+
+        let mut files = self.files.lock().unwrap();
+
+        if files.contains_key(path) {
+            return Err(StoreError::Exists(format!("{s}/{path} already exists")));
+        }
+
+        files.insert(path.to_string(), content.to_string());
+
+        Ok("v1".to_string())
     }
 
     fn archive_session(&self, _s: &SessionRef) -> Result<(), StoreError> {

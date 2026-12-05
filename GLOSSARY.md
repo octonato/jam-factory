@@ -61,6 +61,8 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Viewer**: The pane right of the sidebar. It shows the file of the selected node.
 
+**Submit**: The Jam Board action that posts a review round's PR comment on GitHub as a comment review. It records the post in `round-N/submitted.md`.
+
 **GitHub view** (GitHub page): A GitHub page shown inside Jam Board, on a GitHub item or a PR page.
 
 **Go menu** (navigation menu): The app menu that holds the board-wide keys. They work on every page, even while a GitHub view has the focus:

@@ -79,11 +79,12 @@ A file of a session is written `factory:{org}/{repo}/{branch}/{session}/{path}`.
     extras.md
     triage.md
     submit.md
+    submitted.md
 ```
 
 `round-N/extras.md` lists the extra reviewer candidates and my decision on them. `skills/review/review.md` defines its format.
 
-Without `--fix`, a review session writes only `session.json`, `request.md`, `runs.jsonl` and the round folders. Its round folders add `submit.md`, the PR comment. With `--fix`, a round holds `triage.md` instead, and the session adds `tasks.md`, `decisions.md` and `deferred.md`. `skills/review/submit.md` defines its format.
+Without `--fix`, a review session writes only `session.json`, `request.md`, `runs.jsonl` and the round folders. Its round folders add `submit.md`, the PR comment, and `submitted.md` once Jam Board posts it. With `--fix`, a round holds `triage.md` instead, and the session adds `tasks.md`, `decisions.md` and `deferred.md`. `skills/review/submit.md` defines its format.
 
 A vibe session writes only `session.json`, `request.md`, `tasks.md` and `runs.jsonl`, until `/jam:review` or `/jam:feedback` adds a round.
 
@@ -218,6 +219,28 @@ A vibe session holds one task, `T1`, with the source `request`. Its text points 
 
 outcome: {next round | last round | finalize}
 ```
+
+## round-N/submitted.md
+
+```markdown
+# Submitted: round 2
+
+- pr: 42
+- review: 2468013579
+- url: https://github.com/org/repo/pull/42#pullrequestreview-2468013579
+- posted: 2026-12-05T18:02:11Z
+
+## Body
+
+🤖 says...
+
+**[must-fix]**
+...
+```
+
+- `review` is the review's `id`, `url` its `html_url` and `posted` its `submitted_at`.
+- The body is everything after the `## Body` line and one blank line, to the end of the file. It is the posted body, byte for byte.
+- The board writes the file once. Nothing changes it after.
 
 ## runs.jsonl
 

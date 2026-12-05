@@ -170,6 +170,8 @@ Show me:
 - `factory:{org}/{repo}/{branch}/{session id}/round-{round}/submit.md` and the number of findings in it, or that the round had no findings
 - the session, as `factory:{org}/{repo}/{branch}/{session id}/`
 
+Tell me to post the comment with Submit on Jam Board.
+
 Tell me to run `/jam:review` again after the coworker pushes new commits. Do not remind me to push, merge or open a PR.
 
 ## Fix

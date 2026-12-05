@@ -483,6 +483,15 @@ mod tests {
             unreachable!("writes no file")
         }
 
+        fn create_file(
+            &self,
+            _s: &SessionRef,
+            _path: &str,
+            _content: &str,
+        ) -> Result<String, StoreError> {
+            unreachable!("creates no file")
+        }
+
         fn archive_session(&self, _s: &SessionRef) -> Result<(), StoreError> {
             if let Some(failure) = &self.archive_failure {
                 return Err(failure.clone());

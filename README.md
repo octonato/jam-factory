@@ -449,7 +449,7 @@ When the branch has a done build or vibe session, `/jam:review` adds a round to 
 
 When the branch has no live session, `/jam:review` reviews its open PR as a review session. `/jam:review --fix` starts a vibe session instead and adds the round to it. Its request is the title and body of the branch's open PR, or the branch's commit messages when it has no PR. It refuses to run on the base branch. When the branch has a live review session, `/jam:review` resumes it, with or without `--fix`.
 
-A review session reviews a coworker's PR. Each run is a round: it reviews the PR, then writes the PR comment. It changes no code and makes no commits. The factory never posts the comment: you copy it from the session and submit it on GitHub yourself.
+A review session reviews a coworker's PR. Each run is a round: it reviews the PR, then writes the PR comment. It changes no code and makes no commits. The factory never posts the comment. Jam Board posts it when you click Submit, or press `s`, on the round's `submit.md`. It asks first, then records the post in `round-N/submitted.md`. A round is posted once.
 
 Check out the PR first:
 
@@ -467,7 +467,7 @@ verify(N) ─► submit(N) ─► done
 - **submit**: writes the PR comment to `round-N/submit.md`, then drops the findings already on the PR.
 - **done**: shows the PR URL, the comment's path and its number of findings.
 
-Jam Board shows the session. Its Comment node opens `round-N/submit.md`.
+Jam Board shows the session. Its Comment node opens `round-N/submit.md`. Once the round is posted, the node shows `posted {time}` and a `submitted` link that opens `round-N/submitted.md`.
 
 The session's `mode` sets when a review session asks you something:
 
@@ -576,6 +576,7 @@ Adapted from the `teach` skill of https://github.com/mattpocock/skills (MIT). Se
       extras.md                  extra reviewer candidates and your pick
       triage.md
       submit.md                  the PR comment, review sessions only
+      submitted.md               what Jam Board posted, review sessions only
 ```
 
 The `jam-factory-mcp` server writes every file under `<root>`. A vibe session writes only `session.json`, `request.md`, `tasks.md` and `runs.jsonl`, until `/jam:review` or `/jam:feedback` adds a round. Its `request.md` may end with two sections. `## Clarifications` holds the questions the factory asked and your answers. `## Assumptions` holds the choices the factory made alone.

@@ -31,6 +31,7 @@ pub mod repo_github;
 pub mod repos;
 #[cfg(target_os = "macos")]
 mod spawn;
+pub mod submit;
 pub mod terminal;
 pub mod terminals;
 pub mod worktrees;

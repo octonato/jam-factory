@@ -971,6 +971,21 @@
   .viewer-head .path { font-weight: 600; overflow-wrap: anywhere; }
   .viewer-head .by { color: var(--muted); font-size: 0.85rem; }
   .viewer-head .warn { color: var(--critical); font-size: 0.85rem; }
+  .viewer-head .posted { margin-left: auto; color: var(--muted); font-size: 0.85rem; }
+
+  .viewer-head .submit {
+    margin-left: auto;
+    padding: 2px 10px;
+    color: var(--ink-2);
+    font: inherit;
+    background: var(--button);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .viewer-head .submit:hover:enabled { border-color: var(--accent); }
+  .viewer-head .submit:disabled { color: var(--muted); cursor: default; }
 
   .markdown { font-family: var(--serif); line-height: 1.55; overflow-wrap: break-word; }
   .markdown > :first-child { margin-top: 0; }
@@ -1074,6 +1089,7 @@
   .pr-chip,
   .diff-bar button,
   #modal button,
+  .viewer-head .submit,
   .markdown th:not(.diff *) {
     font-family: var(--sans);
     font-size: 0.75rem;
@@ -1350,6 +1366,8 @@ const NEW_WORKTREE_KEY = 'b'
 const REMOVE_WORKTREE_KEY = 'd'
 // The key that starts a review of a linked worktree with an open PR.
 const REVIEW_KEY = 'r'
+// The key that posts the comment of the round the viewer shows on its PR.
+const SUBMIT_KEY = 's'
 // The title of the worktree icon of a PR that no worktree holds.
 const PR_CHECKOUT_TITLE = 'Check out and open worktree page (c)'
 // The `item` of the worktree page while the GitHub item shows.
@@ -1472,6 +1490,7 @@ const SHORTCUTS = [
       { keys: ['w'], text: 'Edit the shown file' },
       { keys: ['⌘S'], text: 'Save the edited file' },
       { keys: ['Esc'], text: 'Save the edited file and stop editing' },
+      { keys: ['s'], text: "Post the round's comment on the PR" },
       { keys: ['a'], text: 'Archive the session' },
       { keys: ['d'], text: 'Remove the worktree' },
       { keys: ['e'], text: 'Open in Zed' },
@@ -1538,7 +1557,9 @@ const cachedGithubLoads = new Set()
 let dashboardView = { el: null, tiles: '' }
 // The terminal alert last drawn next to the board title.
 let alertHtml = ''
-let sessionView = { dir: null, card: '', timeline: '', head: '', nodes: [], selected: -1 }
+// The shown session item. `submit` is the round whose comment the viewer head offers to post, or null.
+// `posted` is the `url` and `posted` fields of the posted round whose comment the viewer shows, or null.
+let sessionView = { dir: null, card: '', timeline: '', head: '', nodes: [], selected: -1, submit: null, posted: null }
 // The shown worktree page, where `item` is the dir of the selected session, `GITHUB_ITEM` for the GitHub item, or null for the Terminal item.
 let worktreeView = { path: null, el: null, item: null, card: '', bar: '', tabs: '' }
 // The GitHub item last entered: its worktree path, its URL or the error that replaced it, whether its fetch runs, and the number of its last fetch.
@@ -1552,6 +1573,8 @@ let prsView = { path: null, el: null, card: '', list: '' }
 let prPageView = { path: null, number: null, el: null, card: '', bar: '', view: '', error: null }
 let lastView = { key: null, path: null, text: null, version: null }
 let editing = null
+// True while the post of a round's comment runs.
+let submitting = false
 // The terminal tabs of each worktree path: `{ tabs, active, shells }`, where `shells` is the highest shell number used.
 const worktreeTerms = new Map()
 // The tab whose name the tab strip edits: `{ path, id }`, or null.
@@ -1706,6 +1729,27 @@ async function loadOutcomes(dir, files) {
   })
   await Promise.all(reads)
   return outcomes
+}
+
+// Returns the `url` and `posted` fields of a `submitted.md` text, each null when the lines before its `## Body` line lack it.
+function parseSubmitted(text) {
+  const head = String(text).split(/^## Body[ \t]*$/m)[0]
+  const field = (name) => head.match(new RegExp(`^- ${name}:[ \\t]*(.+?)[ \\t]*$`, 'm'))?.[1] ?? null
+  return { url: field('url'), posted: field('posted') }
+}
+
+// Returns the `url` and `posted` fields of each round in `files` whose `submitted.md` can be fetched, keyed by round.
+async function loadSubmitted(dir, files) {
+  const submitted = {}
+  const reads = files.map(async (path) => {
+    const round = path.match(/^round-(\d+)\/submitted\.md$/)?.[1]
+    if (round === undefined) return
+
+    const text = await fetchText(encodePath(dir + path)).catch(() => null)
+    if (text !== null) submitted[round] = parseSubmitted(text)
+  })
+  await Promise.all(reads)
+  return submitted
 }
 
 // Returns the summary of a `walk.json` text and its steps with an integer `n` and a string `title`, or null when it has no `steps` array.
@@ -2457,9 +2501,10 @@ function buildWorktreePage(path, item) {
   $('session-card').addEventListener('click', onCardAction)
   $('timeline').addEventListener('click', onTimelineClick)
   $('splitter').addEventListener('pointerdown', onSplitterDown)
+  $('viewer-head').addEventListener('click', onViewerHeadClick)
   $('view').addEventListener('click', onDiffToggle)
   $('view').addEventListener('click', onCitationClick)
-  sessionView = { dir: item, card: '', timeline: '', head: '', nodes: [], selected: -1 }
+  sessionView = { dir: item, card: '', timeline: '', head: '', nodes: [], selected: -1, submit: null, posted: null }
   lastView = { key: null, path: null, text: null, version: null }
 }
 
@@ -3592,6 +3637,16 @@ function reviewDefaultFile(session, files, round) {
   return null
 }
 
+// Returns the round of a done review session whose `submit.md` Jam Board can post on its PR, or null.
+function postableRound(session, files) {
+  const round = sessionRound(session)
+  if (sessionFlow(session) !== 'review' || session.stage !== 'done' || round === 0) return null
+  if (!Number.isInteger(session.pr) || session.pr <= 0) return null
+
+  const unposted = files.includes(`round-${round}/submit.md`) && !files.includes(`round-${round}/submitted.md`)
+  return unposted ? round : null
+}
+
 // Returns the file the pane shows for a vibe session when the route names none.
 function vibeDefaultFile(session) {
   if (session.stage === 'blocked') return 'session.json'
@@ -3794,7 +3849,9 @@ function reviewFlowNodes(session, files, runs) {
       if (round === sessionRound(session)) implement.progress = taskProgress(session)
       nodes.push(triageNode(session, round, files, runs), implement)
     } else {
-      nodes.push(withRuns(newNode('comment', round, `round-${round}/submit.md`, files), runs))
+      const comment = withRuns(newNode('comment', round, `round-${round}/submit.md`, files), runs)
+      comment.links = existingLinks(files, [{ label: 'submitted', path: `round-${round}/submitted.md` }])
+      nodes.push(comment)
     }
   }
   nodes.push(doneNode(files))
@@ -4136,6 +4193,17 @@ function formatDuration(ms) {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`
 }
 
+// Returns `date` in local time, such as 5 Dec 2026, 18:02.
+function localTime(date) {
+  return date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+// Returns `posted {time}` for the ISO time `posted` in local time, or null when it is not a valid time.
+function postedNote(posted) {
+  const time = Date.parse(posted ?? '')
+  return Number.isFinite(time) ? `posted ${localTime(new Date(time))}` : null
+}
+
 // Returns the earliest valid `started` time of `runs`, or null.
 function firstStarted(runs) {
   const times = runs.map((run) => Date.parse(run.started ?? '')).filter(Number.isFinite)
@@ -4159,7 +4227,7 @@ function sessionStripHtml(session, runs) {
   }
 
   const started = firstStarted(runs)
-  if (started !== null) facts.push(`started ${started.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`)
+  if (started !== null) facts.push(`started ${localTime(started)}`)
 
   const tokens = runTotals(runs.filter((run) => run.agent !== null && run.agent !== 'main')).tokens
   if (tokens !== null) facts.push(`${formatCount(tokens)} agent tokens`)
@@ -4303,6 +4371,68 @@ function viewerHeadHtml(node, open) {
   const reviewer = (node.reviewers ?? []).find((r) => r.path === open)
   const agents = reviewer ? (reviewer.run?.agent ? [reviewer.run.agent] : []) : runTotals(node.runs).agents
   return `${path}<span class="by">${escape([node.label, ...agents].join(' · '))}</span>`
+}
+
+// Returns the Submit button for the PR of `session`, disabled while a post runs, or '' when `sessionView.submit` is null.
+function submitButtonHtml(session) {
+  if (sessionView.submit === null) return ''
+
+  const disabled = submitting ? ' disabled' : ''
+  return `<button type="button" class="submit" data-action="submit" title="Post the comment on PR #${session.pr} (s)"${disabled}>Submit</button>`
+}
+
+// Returns the posted time of `sessionView.posted` and, for an `https://` URL, its link on GitHub, or '' when it is null.
+function postedHtml() {
+  if (sessionView.posted === null) return ''
+
+  const { url, posted } = sessionView.posted
+  const link = url?.startsWith('https://') ? ` · <a href="${escape(url)}" target="_blank" rel="noopener">on GitHub</a>` : ''
+  return `<span class="posted">${escape(postedNote(posted) ?? 'posted')}${link}</span>`
+}
+
+// Draws the viewer head of `session` on `open`: the head of the selected node, then the Submit button or the posted round.
+function drawViewerHead(session, open) {
+  const head = viewerHeadHtml(sessionView.nodes[sessionView.selected], open) + submitButtonHtml(session) + postedHtml()
+  if (sessionView.head === head) return
+
+  $('viewer-head').innerHTML = head
+  sessionView.head = head
+}
+
+// Posts the comment of the round the Submit button offers.
+function onViewerHeadClick(event) {
+  const button = event.target.closest('button[data-action="submit"]')
+  if (!button || sessionView.submit === null) return
+
+  const session = state.sessions.find((s) => s.dir === sessionView.dir)
+  if (!session) return
+
+  submitRound(session, sessionView.submit)
+}
+
+// Posts the comment of `round` of `session` on its PR once the user confirms, tells the user when it fails or posts without a record, then loads the files again.
+async function submitRound(session, round) {
+  if (submitting) return
+  if (!(await ask(`Post round ${round}'s comment on PR #${session.pr}?`))) return
+
+  submitting = true
+  if (sessionView.submit === round) drawViewerHead(session, `round-${round}/submit.md`)
+
+  try {
+    const res = await fetch(`api/submit/${sessionPath(session)}?round=${round}`, { method: 'POST' })
+
+    if (!res.ok) {
+      const text = (await res.text()).trim()
+      if (!text.startsWith('Posted')) throw new Error(text || `${res.status} ${res.statusText}`)
+
+      await tell(text)
+    }
+  } catch (err) {
+    await tell(`Could not post round ${round}'s comment: ${err.message}`)
+  }
+
+  submitting = false
+  poll()
 }
 
 // Shows `path` in the pane, or a blank pane when it is null or missing. Leaves the pane alone while the editor is open.
@@ -4755,7 +4885,7 @@ function createEditor(container, text) {
   }
 }
 
-// Opens the shown `.md` file of the current route in the editor, or focuses the editor when it is open.
+// Opens the shown `.md` file of the current route in the editor and hides the Submit button, or focuses the editor when it is open.
 function startEditing() {
   if (editing !== null) return editing.editor.focus()
 
@@ -4766,6 +4896,10 @@ function startEditing() {
   const editor = createEditor($('view'), text)
   editing = { key, path, version, original: editor.value(), editor, saving: Promise.resolve(true) }
   editor.focus()
+
+  const session = state.sessions.find((s) => s.dir === sessionView.dir)
+  sessionView.submit = null
+  drawViewerHead(session, path)
 }
 
 // Shows `message` after the viewer head, or the plain head when `message` is empty.
@@ -5754,6 +5888,22 @@ function onSplitterDown(event) {
   )
 }
 
+// Notes the posted time of each round in `submitted` on its Comment node, unless the node is blocked.
+function notePosted(nodes, submitted) {
+  for (const node of nodes) {
+    if (node.kind !== 'comment' || node.state === 'blocked') continue
+
+    const note = postedNote(submitted[node.round]?.posted)
+    if (note !== null) node.note = note
+  }
+}
+
+// Returns the `submitted` entry of the round whose `submit.md` is `open`, or null.
+function postedRound(submitted, open) {
+  const round = open?.match(/^round-(\d+)\/submit\.md$/)?.[1]
+  return round === undefined ? null : submitted[round] ?? null
+}
+
 // Shows `session` on its item of the worktree page: its strip, its timeline, and `file` or its default file in the viewer.
 async function renderSessionContent(session, file) {
   const seq = renderSeq
@@ -5761,6 +5911,7 @@ async function renderSessionContent(session, file) {
   const files = await listFiles(session)
   const runs = await loadRuns(session.dir, files)
   const outcomes = await loadOutcomes(session.dir, files)
+  const submitted = await loadSubmitted(session.dir, files)
   const walk = sessionFlow(session) === 'walk' ? await loadWalk(session.dir, files) : null
   const track = sessionFlow(session) === 'lesson' ? await loadTrack(session.dir, files) : null
   if (seq !== renderSeq) return
@@ -5772,6 +5923,8 @@ async function renderSessionContent(session, file) {
   }
 
   const nodes = buildNodes(session, files, runs, outcomes, walk ?? track)
+  notePosted(nodes, submitted)
+
   const open = editing !== null ? editing.path : file ?? defaultFile(session, files, sessionRound(session))
   if (!nodeShows(nodes[sessionView.selected], open)) sessionView.selected = nodeIndexForFile(nodes, open)
   sessionView.nodes = nodes
@@ -5786,11 +5939,10 @@ async function renderSessionContent(session, file) {
     if (first) revealNode(sessionView.selected)
   }
 
-  const head = viewerHeadHtml(nodes[sessionView.selected], open)
-  if (sessionView.head !== head) {
-    $('viewer-head').innerHTML = head
-    sessionView.head = head
-  }
+  const round = postableRound(session, files)
+  sessionView.submit = editing === null && round !== null && open === `round-${round}/submit.md` ? round : null
+  sessionView.posted = postedRound(submitted, open)
+  drawViewerHead(session, open)
 
   await showFile(session, files, open, seq)
 }
@@ -6075,6 +6227,13 @@ function sessionKey(key, session) {
     if (path === null || !hasOpenPr(path)) return false
 
     confirmDiscard(() => startReview(path))
+    return true
+  }
+
+  if (key === SUBMIT_KEY) {
+    if (sessionView.submit === null) return false
+
+    submitRound(session, sessionView.submit)
     return true
   }
 

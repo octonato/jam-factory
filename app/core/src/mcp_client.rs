@@ -197,6 +197,16 @@ impl Store for McpStore {
         field(&mut reply, "version")
     }
 
+    fn create_file(&self, s: &SessionRef, path: &str, content: &str) -> Result<String, StoreError> {
+        let mut arguments = session_args(s);
+        arguments.insert("path".to_string(), Value::from(path));
+        arguments.insert("content".to_string(), Value::from(content));
+
+        let mut reply = self.call("write_file", arguments)?;
+
+        field(&mut reply, "version")
+    }
+
     fn archive_session(&self, s: &SessionRef) -> Result<(), StoreError> {
         self.call("archive_session", session_args(s))?;
 

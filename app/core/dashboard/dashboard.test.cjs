@@ -1947,6 +1947,256 @@ test('a done review opens its comment by default', async () => {
   assert.match(app.elements.get('timeline').innerHTML, /<div class="card selected" data-path="round-1\/submit\.md">\s*<div class="card-head">\s*<span class="title">Comment<\/span>/)
 })
 
+const reviewSession = { ...editSession, flow: 'review', category: 'review', stage: 'done', round: 1, pr: 42 }
+const submitFiles = () => ({ 'round-1/report.md': '# Verify\n', 'round-1/submit.md': '**[should-fix]**\nA title\n' })
+const submitUrl = 'api/submit/o/r/main/s?round=1'
+const submitReply = () => response(JSON.stringify({ url: 'https://github.com/o/r/pull/42#pullrequestreview-7', posted: '2026-12-05T18:02:11Z' }))
+const viewerHead = (app) => app.elements.get('viewer-head').innerHTML
+
+// Returns a dashboard on `path` of `reviewSession` with `fields` over `files`, which lists the session on a poll and answers each POST with `reply`, and the POST URLs.
+async function submitApp({ fields = {}, path = 'round-1/submit.md', files = submitFiles(), reply = submitReply } = {}) {
+  const shown = { ...reviewSession, ...fields }
+  const api = fileApi(files)
+  const posts = []
+  const fetcher = (url, options) => {
+    if (url === 'api/sessions') return sessionsReply([sessionEntry(shown)])
+    if (options?.method !== 'POST') return api.fetcher(url, options)
+
+    posts.push(url)
+    return reply(url)
+  }
+
+  const app = dashboard({ fetcher })
+  app.context.session = shown
+  app.context.messages = []
+  app.run('tell = async (message) => { messages.push(message) }')
+  app.run('state.sessions = [session]')
+  app.context.location.hash = app.run(`fileHref(session, ${JSON.stringify(path)})`)
+  app.run('render()')
+  await settle()
+  return { app, posts }
+}
+
+// Clicks the Submit button of the viewer head.
+function clickSubmit(app) {
+  const target = { closest: (selector) => (selector === 'button[data-action="submit"]' ? {} : null) }
+  app.elements.get('viewer-head').dispatch('click', { target })
+}
+
+test('postableRound covers each condition', () => {
+  const app = dashboard()
+  const files = ['round-1/report.md', 'round-1/submit.md']
+  const postable = (fields, list = files) => {
+    app.context.session = { ...reviewSession, ...fields }
+    app.context.files = list
+    return app.run('postableRound(session, files)')
+  }
+
+  assert.equal(postable({}), 1)
+  assert.equal(postable({ flow: 'build' }), null)
+  assert.equal(postable({ stage: 'submit' }), null)
+  assert.equal(postable({}, [...files, 'round-1/submitted.md']), null)
+  assert.equal(postable({}, ['round-1/report.md']), null)
+  assert.equal(postable({ pr: undefined }), null)
+})
+
+test('the viewer head offers Submit for a postable submit.md', async () => {
+  const { app } = await submitApp()
+  assert.match(viewerHead(app), /data-action="submit" title="Post the comment on PR #42 \(s\)"/)
+  assert.equal(app.run('sessionView.submit'), 1)
+
+  const report = await submitApp({ path: 'round-1/report.md' })
+  assert.doesNotMatch(viewerHead(report.app), /data-action="submit"/)
+  assert.equal(report.app.run('sessionView.submit'), null)
+
+  const files = { ...submitFiles(), 'round-2/submit.md': '**[nit]**\nB\n' }
+  const older = await submitApp({ fields: { round: 2 }, files })
+  assert.match(viewerHead(older.app), /round-1\/submit\.md/)
+  assert.doesNotMatch(viewerHead(older.app), /data-action="submit"/)
+})
+
+test('Submit asks, then posts the round', async () => {
+  const files = submitFiles()
+  const reply = () => {
+    files['round-1/submitted.md'] = '# Submitted: round 1\n'
+    return submitReply()
+  }
+  const { app, posts } = await submitApp({ files, reply })
+
+  clickSubmit(app)
+  assert.equal(app.elements.get('modal').open, true)
+  assert.equal(app.elements.get('modal-text').textContent, "Post round 1's comment on PR #42?")
+  closeModal(app, 'cancel')
+  await settle()
+  assert.deepEqual(posts, [])
+
+  clickSubmit(app)
+  closeModal(app, 'ok')
+  await settle()
+  assert.deepEqual(posts, [submitUrl])
+  assert.deepEqual(app.context.messages, [])
+  assert.doesNotMatch(viewerHead(app), /data-action="submit"/)
+})
+
+test('a refused post shows the server reason', async () => {
+  const { app, posts } = await submitApp({ reply: () => response('Round 1 was already posted', false, { status: 409 }) })
+
+  clickSubmit(app)
+  closeModal(app, 'ok')
+  await settle()
+  assert.deepEqual(posts, [submitUrl])
+  assert.deepEqual(app.context.messages, ["Could not post round 1's comment: Round 1 was already posted"])
+})
+
+test('a post without a record shows the reply as is', async () => {
+  const posted = 'Posted https://github.com/o/r/pull/42#pullrequestreview-7, but could not write submitted.md: disk full'
+  const { app, posts } = await submitApp({ reply: () => response(posted, false, { status: 500 }) })
+
+  clickSubmit(app)
+  closeModal(app, 'ok')
+  await settle()
+  assert.deepEqual(posts, [submitUrl])
+  assert.deepEqual(app.context.messages, [posted])
+})
+
+test('s posts only while Submit shows', async () => {
+  const { app } = await submitApp()
+  assert.ok(press(app, 's'))
+  assert.equal(app.elements.get('modal').open, true)
+  assert.equal(app.elements.get('modal-text').textContent, "Post round 1's comment on PR #42?")
+
+  for (const options of [{ path: 'round-1/report.md' }, { fields: { flow: 'build' } }]) {
+    const other = await submitApp(options)
+    assert.equal(press(other.app, 's'), false)
+    assert.notEqual(other.app.elements.get('modal').open, true)
+    assert.deepEqual(other.posts, [])
+  }
+})
+
+test('a second press while posting sends no second POST', async () => {
+  let release = null
+  const held = new Promise((resolve) => { release = resolve })
+  const { app, posts } = await submitApp({ reply: () => held.then(submitReply) })
+
+  assert.ok(press(app, 's'))
+  closeModal(app, 'ok')
+  await settle()
+  assert.match(viewerHead(app), /<button type="button" class="submit" data-action="submit" title="[^"]*" disabled>Submit<\/button>/)
+
+  assert.ok(press(app, 's'))
+  clickSubmit(app)
+  await settle()
+  assert.notEqual(app.elements.get('modal').open, true)
+  assert.deepEqual(posts, [submitUrl])
+
+  release()
+  await settle()
+  assert.deepEqual(posts, [submitUrl])
+  assert.match(viewerHead(app), /data-action="submit"/)
+  assert.doesNotMatch(viewerHead(app), /disabled/)
+})
+
+test('the editor hides Submit', async () => {
+  const { app, posts } = await submitApp()
+  assert.match(viewerHead(app), /data-action="submit"/)
+
+  app.run('startEditing()')
+  assert.equal(app.run('editing.path'), 'round-1/submit.md')
+  assert.match(viewerHead(app), /<span class="path">round-1\/submit\.md<\/span>/)
+  assert.doesNotMatch(viewerHead(app), /data-action="submit"/)
+
+  assert.equal(press(app, 's'), false)
+  app.run('render()')
+  await settle()
+  assert.doesNotMatch(viewerHead(app), /data-action="submit"/)
+  assert.notEqual(app.elements.get('modal').open, true)
+  assert.deepEqual(posts, [])
+})
+
+test('the shortcuts list s on a session item', () => {
+  const app = dashboard()
+  const sections = app.run('shortcutsHtml()').split('<h3>')
+  const sessionItem = sections.find((section) => section.startsWith('Session item</h3>'))
+
+  assert.ok(sessionItem.includes('<kbd>s</kbd></dt><dd>Post the round&#39;s comment on the PR</dd>'))
+})
+
+const postedUrl = 'https://github.com/o/r/pull/42#pullrequestreview-7'
+
+// Returns the `submitted.md` of round 1 for a review at `url`.
+const submittedRecord = (url = postedUrl) =>
+  `# Submitted: round 1\n\n- pr: 42\n- review: 7\n- url: ${url}\n- posted: 2026-12-05T18:02:11Z\n\n## Body\n\n🤖 says...\n\n**[should-fix]**\nA title`
+
+// Returns the files of a posted round 1 whose review is at `url`.
+const postedFiles = (url = postedUrl) => ({ ...submitFiles(), 'round-1/submitted.md': submittedRecord(url) })
+
+// Returns the local time the board shows for the posted time of `submittedRecord`.
+const postedTime = (app) => app.run('localTime(new Date("2026-12-05T18:02:11Z"))')
+
+test('parseSubmitted reads the url and the posted time', () => {
+  const app = dashboard()
+  const parse = (text) => plain(app.run(`parseSubmitted(${JSON.stringify(text)})`))
+
+  assert.deepEqual(parse(submittedRecord()), { url: postedUrl, posted: '2026-12-05T18:02:11Z' })
+  assert.deepEqual(parse('# Submitted: round 1\n\n- pr: 42\n\n## Body\n\n- url: https://example.com\n- posted: 2026-12-05T18:02:11Z\n'), { url: null, posted: null })
+  assert.deepEqual(parse(''), { url: null, posted: null })
+})
+
+test('a posted round shows its time and link in the head', async () => {
+  const { app } = await submitApp({ files: postedFiles() })
+
+  assert.ok(viewerHead(app).includes(`posted ${postedTime(app)} · `))
+  assert.ok(viewerHead(app).includes(`<a href="${postedUrl}" target="_blank" rel="noopener">on GitHub</a>`))
+  assert.doesNotMatch(viewerHead(app), /data-action="submit"/)
+})
+
+test('a url that is not https shows no link', async () => {
+  const { app } = await submitApp({ files: postedFiles('javascript:alert(1)') })
+
+  assert.ok(viewerHead(app).includes(`posted ${postedTime(app)}`))
+  assert.doesNotMatch(viewerHead(app), /<a/)
+})
+
+test('the Comment node of a posted round shows the note and the submitted link', async () => {
+  const { app } = await submitApp({ files: postedFiles() })
+
+  app.context.files = Object.keys(postedFiles())
+  const comment = plain(app.run('buildNodes(session, files, []).find((node) => node.kind === "comment")'))
+  assert.deepEqual(comment.links, [{ label: 'submitted', path: 'round-1/submitted.md' }])
+
+  const timeline = app.elements.get('timeline').innerHTML
+  assert.ok(timeline.includes(`<div class="note">posted ${postedTime(app)}</div>`))
+  assert.match(timeline, /<button type="button" class="file" data-path="round-1\/submitted\.md">submitted<\/button>/)
+
+  const index = app.run('sessionView.nodes.findIndex((node) => node.kind === "comment")')
+  const found = { '[data-path]': { dataset: { path: 'round-1/submitted.md' } }, '.node[data-index]': { dataset: { index: String(index) } } }
+  app.elements.get('timeline').dispatch('click', { target: { closest: (selector) => found[selector] ?? null } })
+  app.run('render()')
+  await settle()
+
+  assert.equal(app.run('sessionView.selected'), index)
+  assert.match(viewerHead(app), /<span class="path">round-1\/submitted\.md<\/span><span class="by">Comment<\/span>/)
+  assert.match(app.elements.get('view').innerHTML, /Submitted: round 1/)
+})
+
+test('the blocked Comment node of a posted round keeps its reason', async () => {
+  const { app } = await submitApp({ fields: { stage: 'blocked', blocked: { stage: 'submit', reason: 'gh failed' } }, files: postedFiles() })
+
+  const comment = plain(app.run('sessionView.nodes.find((node) => node.kind === "comment")'))
+  assert.equal(comment.state, 'blocked')
+  assert.equal(comment.note, 'gh failed')
+})
+
+test('a round without submitted.md has no note or link', async () => {
+  const { app } = await submitApp()
+
+  const comment = plain(app.run('sessionView.nodes.find((node) => node.kind === "comment")'))
+  assert.equal(comment.note, null)
+  assert.deepEqual(comment.links, [])
+  assert.doesNotMatch(app.elements.get('timeline').innerHTML, /posted|submitted/)
+  assert.doesNotMatch(viewerHead(app), /posted/)
+})
+
 test('moving between walk nodes skips unwritten steps', async () => {
   const steps = [1, 2, 3].map((n) => ({ n, title: `S${n}` }))
   const api = fileApi({ 'walk.json': JSON.stringify({ steps }), 'overview.md': '# Overview\n', 'steps/01.md': '## 1\n', 'steps/03.md': '## 3\n' })

@@ -36,6 +36,10 @@ pub trait Store: Send + Sync {
         expected_version: &str,
     ) -> Result<String, StoreError>;
 
+    /// Creates the file `path` with `content` in the session `s`, and returns its version.
+    /// It fails with `exists` when the file exists.
+    fn create_file(&self, s: &SessionRef, path: &str, content: &str) -> Result<String, StoreError>;
+
     /// Sets `archived: true` in the `session.json` of `s`.
     fn archive_session(&self, s: &SessionRef) -> Result<(), StoreError>;
 }

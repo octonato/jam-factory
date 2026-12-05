@@ -151,6 +151,15 @@ impl Store for FakeStore {
         Ok(file.version())
     }
 
+    fn create_file(
+        &self,
+        _s: &SessionRef,
+        _path: &str,
+        _content: &str,
+    ) -> Result<String, StoreError> {
+        unreachable!("creates no file")
+    }
+
     fn archive_session(&self, s: &SessionRef) -> Result<(), StoreError> {
         self.check()?;
 
