@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
+use jam_factory_store::git::GitMode;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -153,6 +154,7 @@ pub fn get_with(
 }
 
 /// Fetches and caches the GitHub data of `main`, with the cached value of each part whose call fails.
+/// A checkout without a git remote gets null data and no error.
 fn fetch(
     main: &Repo,
     runner: &dyn Runner,
@@ -160,6 +162,20 @@ fn fetch(
     cache: &GithubCache,
     now: &dyn Fn() -> String,
 ) -> RepoGithub {
+    if !has_remote(Path::new(&main.path), runner) {
+        let reply = RepoGithub {
+            name: None,
+            version: None,
+            prs: None,
+            error: None,
+            fetched_at: now(),
+        };
+
+        cache.store(&main.path, &reply);
+
+        return reply;
+    }
+
     let last = cache.get(&main.path);
     let mut errors = Vec::new();
 
@@ -192,6 +208,13 @@ fn fetch(
     cache.store(&main.path, &reply);
 
     reply
+}
+
+/// Whether the checkout `dir` has a git remote. A failed `git remote` counts as having one.
+fn has_remote(dir: &Path, runner: &dyn Runner) -> bool {
+    runner
+        .git(dir, GitMode::Safe, &["remote"])
+        .map_or(true, |remotes| !remotes.trim().is_empty())
 }
 
 /// The name and the version of the repository of the checkout `dir`, from one `gh api graphql` query.
@@ -239,6 +262,9 @@ mod tests {
     /// The GraphQL reply of the repository `n` without a release and without tags.
     const NO_VERSION: &str =
         r#"{"data":{"repository":{"name":"n","latestRelease":null,"refs":{"nodes":[]}}}}"#;
+
+    /// The `git remote` output of a checkout with the remote `upstream`.
+    const REMOTE: &str = "upstream\n";
 
     /// The fixed time of a fetch.
     const NOW: &str = "2026-12-05T08:12:00Z";
@@ -304,6 +330,13 @@ mod tests {
             "url": format!("https://github.com/o/r/pull/{number}"),
             "updatedAt": format!("2026-11-{day:02}T10:00:00Z"),
         })
+    }
+
+    /// The `git remote` call in `dir`.
+    fn git_remote(dir: &Path) -> Call {
+        let args = [GitMode::Safe.options().as_slice(), &["remote"]].concat();
+
+        (dir.to_path_buf(), "git".to_string(), strings(&args))
     }
 
     /// The `gh api graphql` call in `dir`.
@@ -400,7 +433,11 @@ mod tests {
             listed(13, json!({ "login": "dependabot", "is_bot": true }), 2),
             listed(14, json!({ "login": "bob" }), 3),
         ]);
-        let runner = StubRunner::new(vec![Ok(RELEASE.to_string()), Ok(listing.to_string())]);
+        let runner = StubRunner::new(vec![
+            Ok(REMOTE.to_string()),
+            Ok(RELEASE.to_string()),
+            Ok(listing.to_string()),
+        ]);
         let prs = PrCache::default();
         let cache = GithubCache::default();
 
@@ -411,7 +448,10 @@ mod tests {
             body(&response),
             json!({ "name": "n", "version": "v2", "prs": 2, "error": null, "fetchedAt": NOW })
         );
-        assert_eq!(runner.calls(), [graphql(&main), pr_list(&main)]);
+        assert_eq!(
+            runner.calls(),
+            [git_remote(&main), graphql(&main), pr_list(&main)]
+        );
 
         let listed: Vec<u64> = prs
             .list(&main.to_string_lossy())
@@ -428,7 +468,11 @@ mod tests {
         let main = PathBuf::from("/s/o/r/main");
         let repos = FixedRepos(vec![main.clone()]);
         let listing = json!([listed(12, json!({ "login": "alice" }), 1)]);
-        let runner = StubRunner::new(vec![Ok(TAG.to_string()), Ok(listing.to_string())]);
+        let runner = StubRunner::new(vec![
+            Ok(REMOTE.to_string()),
+            Ok(TAG.to_string()),
+            Ok(listing.to_string()),
+        ]);
         let prs = PrCache::default();
         let cache = GithubCache::default();
         let get = |target: &str| body(&get_with(&repos, target, &runner, &prs, &cache, &now));
@@ -443,7 +487,7 @@ mod tests {
             fresh,
             json!({ "name": "n", "version": "v0.1.5", "prs": 1, "error": null, "fetchedAt": NOW })
         );
-        assert_eq!(runner.calls().len(), 2, "the cached route never runs gh");
+        assert_eq!(runner.calls().len(), 3, "the cached route never runs gh");
     }
 
     #[test]
@@ -454,10 +498,13 @@ mod tests {
         let two = json!([listed(1, alice.clone(), 1), listed(2, alice.clone(), 2)]);
         let one = json!([listed(1, alice, 1)]);
         let runner = StubRunner::new(vec![
+            Ok(REMOTE.to_string()),
             Ok(RELEASE.to_string()),
             Ok(two.to_string()),
+            Ok(REMOTE.to_string()),
             Err("graphql down".to_string()),
             Ok(one.to_string()),
+            Ok(REMOTE.to_string()),
             Ok(TAG.to_string()),
             Err("pr list down".to_string()),
         ]);
@@ -494,6 +541,7 @@ mod tests {
         let main = PathBuf::from("/s/o/r/main");
         let repos = FixedRepos(vec![main.clone()]);
         let runner = StubRunner::new(vec![
+            Ok(REMOTE.to_string()),
             Err("graphql down".to_string()),
             Err("pr list down".to_string()),
         ]);
@@ -520,6 +568,67 @@ mod tests {
             })
         );
         assert_eq!(prs.list(&main.to_string_lossy()), None);
+    }
+
+    #[test]
+    fn a_checkout_without_a_remote_gets_null_data_and_no_error() {
+        let main = PathBuf::from("/s/o/r/main");
+        let repos = FixedRepos(vec![main.clone()]);
+        let runner = StubRunner::new(vec![Ok(String::new())]);
+        let prs = PrCache::default();
+        let cache = GithubCache::default();
+
+        let reply = body(&get_with(
+            &repos,
+            &github_target(&main),
+            &runner,
+            &prs,
+            &cache,
+            &now,
+        ));
+
+        assert_eq!(
+            reply,
+            json!({ "name": null, "version": null, "prs": null, "error": null, "fetchedAt": NOW })
+        );
+        assert_eq!(runner.calls(), [git_remote(&main)]);
+        assert_eq!(
+            body(&get_with(
+                &repos,
+                &cached_target(&main),
+                &runner,
+                &prs,
+                &cache,
+                &now
+            )),
+            reply
+        );
+    }
+
+    #[test]
+    fn a_failed_git_remote_still_runs_gh() {
+        let main = PathBuf::from("/s/o/r/main");
+        let repos = FixedRepos(vec![main.clone()]);
+        let listing = json!([listed(12, json!({ "login": "alice" }), 1)]);
+        let runner = StubRunner::new(vec![
+            Err("git down".to_string()),
+            Ok(RELEASE.to_string()),
+            Ok(listing.to_string()),
+        ]);
+
+        let reply = body(&get_with(
+            &repos,
+            &github_target(&main),
+            &runner,
+            &PrCache::default(),
+            &GithubCache::default(),
+            &now,
+        ));
+
+        assert_eq!(
+            reply,
+            json!({ "name": "n", "version": "v2", "prs": 1, "error": null, "fetchedAt": NOW })
+        );
     }
 
     #[test]

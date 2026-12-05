@@ -138,13 +138,14 @@ pub struct SignInHostsError {
     pub reason: String,
 }
 
-/// One entry of `repos`: a local `org/repo` with its main checkout, its GitHub name and its spec folder.
+/// One entry of `repos`: a local `org/repo` with its main checkout, its GitHub name, its spec folder and its display name.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RepoEntry {
     pub key: String,
     pub location: PathBuf,
     pub github: String,
     pub spec_dir: Option<String>,
+    pub name: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -154,12 +155,12 @@ struct ReposConfig {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RepoConfig {
     location: Option<String>,
     github: Option<String>,
     #[serde(rename = "specDir")]
     spec_dir: Option<String>,
+    name: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -349,11 +350,18 @@ fn repo_entry(home: &Path, key: String, value: Value) -> Result<RepoEntry, Strin
         ));
     }
 
+    if let Some(name) = &config.name
+        && name.trim().is_empty()
+    {
+        return Err(format!("name of {key:?} is blank"));
+    }
+
     Ok(RepoEntry {
         key,
         location,
         github,
         spec_dir: config.spec_dir,
+        name: config.name,
     })
 }
 
@@ -757,6 +765,7 @@ mod tests {
                 location: home.path().join("Sources/a/b/main"),
                 github: "a/b".to_string(),
                 spec_dir: None,
+                name: None,
             }]
         );
     }
@@ -766,7 +775,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         write_config(
             home.path(),
-            r#"{ "repos": { "x/r": { "location": "~/c/x/r/main", "github": "o/n", "specDir": "specs" } } }"#,
+            r#"{ "repos": { "x/r": { "location": "~/c/x/r/main", "github": "o/n", "specDir": "specs", "name": "Runtime" } } }"#,
         );
 
         let entries = resolve_repo_entries(home.path()).unwrap();
@@ -778,8 +787,20 @@ mod tests {
                 location: home.path().join("c/x/r/main"),
                 github: "o/n".to_string(),
                 spec_dir: Some("specs".to_string()),
+                name: Some("Runtime".to_string()),
             }]
         );
+    }
+
+    #[test]
+    fn repo_entries_ignore_unknown_fields() {
+        let home = tempfile::tempdir().unwrap();
+        write_config(home.path(), r#"{ "repos": { "a/b": { "foo": 1 } } }"#);
+
+        let entries = resolve_repo_entries(home.path()).unwrap();
+
+        let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
+        assert_eq!(keys, vec!["a/b"]);
     }
 
     #[test]
@@ -852,7 +873,9 @@ mod tests {
             r#"{ "repos": { "a/b": { "specDir": "/abs" } } }"#,
             r#"{ "repos": { "a/b": { "specDir": "a/../b" } } }"#,
             r#"{ "repos": { "a/b": { "specDir": ".." } } }"#,
-            r#"{ "repos": { "a/b": { "foo": 1 } } }"#,
+            r#"{ "repos": { "a/b": { "name": "" } } }"#,
+            r#"{ "repos": { "a/b": { "name": "  " } } }"#,
+            r#"{ "repos": { "a/b": { "name": 3 } } }"#,
             r#"{ "repos": { "a/b": 3 } }"#,
             r#"{ "repos": "x" }"#,
             "not json",
@@ -866,20 +889,6 @@ mod tests {
                 "{text}: {err}"
             );
         }
-    }
-
-    #[test]
-    fn unknown_image_field_is_an_error() {
-        let home = tempfile::tempdir().unwrap();
-        let config = write_config(home.path(), r#"{ "repos": { "a/b": { "image": "x" } } }"#);
-
-        let err = resolve_repo_entries(home.path()).unwrap_err();
-
-        assert!(
-            err.to_string().contains(&config.display().to_string()),
-            "{err}"
-        );
-        assert!(err.reason.contains("image"), "{err}");
     }
 
     #[test]

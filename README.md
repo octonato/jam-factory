@@ -188,10 +188,11 @@ Each key is two non-empty parts split by one `/`. Each value is an object with t
 - `location`: the path of the main checkout, `~/Sources/{key}/main` by default. A leading `~` expands to your home folder. The path must be absolute after expansion.
 - `github`: the repo's GitHub `owner/name`, the key by default. It must be two non-empty parts split by one `/`.
 - `specDir`: the folder, relative to the worktree root, that receives the session files. It must not be empty or absolute, and it must not hold a `..` segment. Without it, the repo never commits session files. [Commit and archive](#commit-and-archive) describes it.
+- `name`: the title of the repo tile. Without it, the tile shows the GitHub name. It must not be blank.
 
 An empty object, such as `"akka/sdk": {}`, lists the repo at `~/Sources/akka/sdk/main` with the GitHub name `akka/sdk`. The key must match the folders of `location`: the name of the folder above the checkout's parent, then the parent's name. `~/Code/akka/runtime/main` gives `akka/runtime`, so it fits only the key `akka/runtime`. Jam Board lists the repos in the key order of the file.
 
-A bad key or value, an unknown field or a key that does not match its `location` is a config error: Jam Board lists no repos and shows the error. Two errors point to the old format:
+A bad key or value, or a key that does not match its `location`, is a config error: Jam Board lists no repos and shows the error. Jam Board ignores unknown fields. Two errors point to the old format:
 
 - A `repos` list of paths gives `repos is a list; use an object keyed by org/repo, see the README`. Move each path into the `location` of its key.
 - A top-level `github` map gives `github moved into each repos entry`. Move each GitHub name into the `github` of its key.
@@ -557,7 +558,7 @@ Adapted from the `teach` skill of https://github.com/mattpocock/skills (MIT). Se
 
 ```
 ~/.jam-factory/
-  config.json                    optional: { "root": "<root>", "port": <port>, "mcpPort": <port>, "allowedHosts": ["<host>", ...], "repos": { "<org/repo>": { "location": "<path>", "github": "<owner/name>", "specDir": "<folder>" }, ... }, "githubUser": "<login>", "githubSignInHosts": ["<host>", ...], "terminalWrapper": ["<command>", "<argument>", ...] }
+  config.json                    optional: { "root": "<root>", "port": <port>, "mcpPort": <port>, "allowedHosts": ["<host>", ...], "repos": { "<org/repo>": { "location": "<path>", "github": "<owner/name>", "specDir": "<folder>", "name": "<title>" }, ... }, "githubUser": "<login>", "githubSignInHosts": ["<host>", ...], "terminalWrapper": ["<command>", "<argument>", ...] }
 <root>/                          ~/.jam-factory/factory by default
   <org>/<repo>/sessions/<branch>/<session id>/
     session.json                 the session's mode, stage, round and counts

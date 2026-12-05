@@ -177,6 +177,22 @@
   .repo-tile .counts { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--ink-2); font-size: 0.85rem; }
   .repo-tile .count { display: flex; align-items: center; gap: 4px; }
   .repo-tile .empty, .repo-tile .config-error { font-size: 0.85rem; overflow-wrap: anywhere; }
+  .repo-tile .spinner, .repo-tile .spinner:hover { color: var(--ink-2); cursor: default; }
+  .repo-tile .spinner svg { animation: spin 1s linear infinite; }
+
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+
+  .org-title {
+    margin: 24px 0 8px;
+    color: var(--ink-2);
+    font-family: var(--serif);
+    font-size: 1.1rem;
+    font-weight: 400;
+  }
+
+  .org-title:first-child { margin-top: 0; }
 
   .repo-filter {
     display: block;
@@ -1319,6 +1335,8 @@ const TILE_ACTIONS = [
   { action: 'refresh', title: 'Refresh', icon: ACTION_ICONS.refresh },
   { action: 'new-worktree', title: 'Create a worktree', icon: ACTION_ICONS['new-worktree'] },
 ]
+// The turning icon that replaces the refresh button of a repo tile while the repo refreshes.
+const REFRESH_SPINNER = `<span class="icon spinner" title="Refreshing"><svg viewBox="0 0 16 16" aria-hidden="true">${ACTION_ICONS.refresh}</svg></span>`
 // The age at which the GitHub data of a repo is due for a refresh, in milliseconds.
 const REPO_REFRESH_MS = 5 * 60 * 1000
 // The least time from the end of a refresh to the start of the next scheduled refresh, in milliseconds.
@@ -2532,14 +2550,15 @@ function repoCountsHtml(repo, prs) {
       </div>`
 }
 
-// Returns the tile of `repo`: its GitHub name, else its repo name, its `org/repo` key, and the error of a repo that has one.
-// A repo without an error also shows its buttons, its version, its counts, its refresh state and the error of its GitHub data.
+// Returns the tile of `repo`: its config name, else its GitHub name, else its repo name, its `org/repo` key, and the error of a repo that has one.
+// A repo without an error also shows its buttons, its version, its counts and the error of its GitHub data.
+// A spinner replaces the refresh button while the repo refreshes.
 function repoTileHtml(repo) {
   const github = repoGithub.get(repo.path) ?? githubData(null)
   const path = escape(repo.path)
   const name = `
         <div class="name">
-          <div class="title">${escape(github.name ?? repo.repo)}</div>
+          <div class="title">${escape(stringOrNull(repo.name) ?? github.name ?? repo.repo)}</div>
           <div class="key">${escape(`${repo.org}/${repo.repo}`)}</div>
         </div>`
 
@@ -2552,26 +2571,35 @@ function repoTileHtml(repo) {
   }
 
   const version = github.version === null ? '' : `<div class="version">${escape(github.version)}</div>`
-  const refreshing = github.refreshing ? '<div class="empty">refreshing…</div>' : ''
   const error = github.error === null ? '' : `<div class="config-error">${escape(github.error)}</div>`
+  const buttons = github.refreshing
+    ? `${REFRESH_SPINNER}${actionButtons(TILE_ACTIONS.filter((entry) => entry.action !== 'refresh'))}`
+    : actionButtons(TILE_ACTIONS)
 
   return `
     <div class="repo-tile" data-path="${path}">
       <div class="tile-head">${name}
-        <div class="actions">${actionButtons(TILE_ACTIONS)}</div>
-      </div>${version}${repoCountsHtml(repo, github.prs)}${refreshing}${error}
+        <div class="actions">${buttons}</div>
+      </div>${version}${repoCountsHtml(repo, github.prs)}${error}
     </div>`
 }
 
-// Returns the content of the dashboard: the repo tiles in config order, or the config error, or the help for an empty `repos` list.
+// Returns the content of the dashboard: one titled group of tiles per org, orgs in alphabetical order and tiles in config order,
+// or the config error, or the help for an empty `repos` list.
 function dashboardHtml() {
   if (reposState.error !== null) return `<p class="config-error">${escape(reposState.error)}</p>`
   if (reposState.repos.length === 0) return `<p class="empty">${escape(NO_REPOS)}</p>`
-  return `<div class="repo-tiles">${reposState.repos.map(repoTileHtml).join('')}</div>`
+
+  const orgs = [...new Set(reposState.repos.map((repo) => repo.org))].sort((a, b) => a.localeCompare(b))
+
+  return orgs.map((org) => {
+    const tiles = reposState.repos.filter((repo) => repo.org === org).map(repoTileHtml).join('')
+    return `<h2 class="org-title">${escape(org)}</h2><div class="repo-tiles">${tiles}</div>`
+  }).join('')
 }
 
 // Renders the dashboard, or loading until the repos load. A dashboard already shown keeps its element.
-// Entering the dashboard loads the cached GitHub data of each repo without an error and without data.
+// Entering the dashboard scrolls the page to the top and loads the cached GitHub data of each repo without an error and without data.
 function renderDashboard() {
   if (reposState === null) {
     $('page').innerHTML = '<div class="column"><p class="empty">loading…</p></div>'
@@ -2580,6 +2608,7 @@ function renderDashboard() {
 
   if (dashboardView.el === null || dashboardView.el !== $('page').firstElementChild) {
     $('page').innerHTML = '<div class="column" id="dashboard"></div>'
+    $('page').scrollTop = 0
     $('dashboard').addEventListener('click', onDashboardClick)
     dashboardView = { el: $('page').firstElementChild, tiles: '' }
 

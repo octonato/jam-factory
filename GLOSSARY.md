@@ -27,9 +27,9 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Jam Board**: The desktop app that shows sessions, worktrees, PRs and GitHub pages. `jam-factory-server` serves its pages.
 
-**Home page** (main page): The page at the root of Jam Board. It shows one repo tile per main checkout, in config order.
+**Home page** (main page): The page at the root of Jam Board. It shows one repo tile per main checkout, grouped by org under a title. Orgs come in alphabetical order, tiles in config order.
 
-**Repo tile**: The card of one main checkout on the home page. It shows the repo's GitHub name, version and counts, and opens its PRs page.
+**Repo tile**: The card of one main checkout on the home page. It shows the repo's name, version and counts, and opens its PRs page. The name is the config `name`, else the GitHub name.
 
 **PRs page**: The page of one main checkout. It lists its open PRs and its worktrees without a PR.
 

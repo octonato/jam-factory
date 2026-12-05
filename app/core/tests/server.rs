@@ -552,6 +552,7 @@ fn get_repos_lists_worktrees() {
                 "org": "o",
                 "repo": "r",
                 "github": "o/r",
+                "name": null,
                 "path": main,
                 "branch": "main",
                 "error": null,

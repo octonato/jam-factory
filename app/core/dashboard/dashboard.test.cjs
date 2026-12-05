@@ -4434,9 +4434,16 @@ async function tilesApp({ cached = { [sdkMain]: sdkGithub }, fresh = () => respo
   return { app, invoked }
 }
 
+// Returns the org titles of the home page.
+function orgTitles(app) {
+  return [...app.elements.get('dashboard').innerHTML.matchAll(/<h2 class="org-title">([^<]*)<\/h2>/g)].map((match) => match[1])
+}
+
 // Returns the repo tiles of the home page, each with its path, its text, its marks and its HTML.
 function repoTiles(app) {
-  return app.elements.get('dashboard').innerHTML.split(/<div class="repo-tile(?: broken)?" /).slice(1).map((html) => ({
+  const chunks = app.elements.get('dashboard').innerHTML.split(/<div class="repo-tile(?: broken)?" /).slice(1)
+
+  return chunks.map((chunk) => chunk.split('<h2 class="org-title">')[0]).map((html) => ({
     path: unescapeHtml(html.match(/^data-path="([^"]*)"/)[1]),
     text: textOf(`<div ${html}`),
     marks: marksOf(html),
@@ -4460,7 +4467,7 @@ test('the root route shows the repo dashboard in the app and in a browser', asyn
       const { app } = await tilesApp({ hash, inApp })
 
       assert.deepEqual(pageIds(app), ['dashboard'], `${JSON.stringify(hash)}, in the app: ${inApp}`)
-      assert.match(app.elements.get('dashboard').innerHTML, /^<div class="repo-tiles">/)
+      assert.match(app.elements.get('dashboard').innerHTML, /^<h2 class="org-title">akka<\/h2><div class="repo-tiles">/)
       assert.equal(repoTiles(app).length, 3)
     }
   }
@@ -4491,11 +4498,60 @@ test('a tile shows the config repo name until the GitHub data loads', async () =
   assert.equal(repoTiles(app)[0].text, 'sdk akka/sdk – PRs 2 worktrees 0 sessions 0 terminals')
 
   clickTile(app, sdkMain, 'refresh')
-  assert.equal(repoTiles(app)[0].text, 'sdk akka/sdk – PRs 2 worktrees 0 sessions 0 terminals refreshing…')
+  assert.equal(repoTiles(app)[0].text, 'sdk akka/sdk – PRs 2 worktrees 0 sessions 0 terminals')
 
   release(response(JSON.stringify(sdkGithub)))
   await settle()
   assert.equal(repoTiles(app)[0].text, 'akka-javasdk akka/sdk v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals')
+})
+
+test('a spinner replaces the refresh button while the repo refreshes', async () => {
+  let release
+  const { app } = await tilesApp({ fresh: () => new Promise((resolve) => { release = resolve }) })
+  const sdk = () => repoTiles(app)[0].html
+  assert.match(sdk(), /data-action="refresh"/)
+  assert.doesNotMatch(sdk(), /class="icon spinner"/)
+
+  clickTile(app, sdkMain, 'refresh')
+  assert.match(sdk(), /<div class="actions"><span class="icon spinner" title="Refreshing">/)
+  assert.doesNotMatch(sdk(), /data-action="refresh"/)
+  assert.match(sdk(), /data-action="new-worktree"/)
+
+  release(response(JSON.stringify(sdkGithub)))
+  await settle()
+  assert.match(sdk(), /data-action="refresh"/)
+  assert.doesNotMatch(sdk(), /class="icon spinner"/)
+
+  assert.match(html, /\.repo-tile \.spinner svg \{ animation: spin 1s linear infinite; \}/)
+})
+
+test('tiles group by org under a title, orgs in alphabetical order and tiles in config order', async () => {
+  const repo = (org, name) => ({ org, repo: name, path: `/s/${org}/${name}/main`, branch: 'main', error: null, worktrees: [] })
+  const repos = { error: null, repos: [repo('octonato', 'jam'), repo('akka', 'sdk'), repo('octonato', 'board'), repo('akka', 'runtime')] }
+  const { app } = await tilesApp({ repos, cached: {} })
+
+  assert.deepEqual(orgTitles(app), ['akka', 'octonato'])
+  assert.deepEqual(repoTiles(app).map((tile) => tile.path), ['/s/akka/sdk/main', '/s/akka/runtime/main', '/s/octonato/jam/main', '/s/octonato/board/main'])
+})
+
+test('a tile shows the config name before the GitHub name', async () => {
+  const repos = { error: null, repos: [{ ...tileRepos.repos[0], name: 'Akka SDK' }, ...tileRepos.repos.slice(1)] }
+  const { app } = await tilesApp({ repos })
+
+  assert.match(repoTiles(app)[0].html, /<div class="title">Akka SDK<\/div>\s*<div class="key">akka\/sdk<\/div>/)
+  assert.match(repoTiles(app)[1].html, /<div class="title">r<\/div>/)
+})
+
+test('entering the dashboard scrolls the page to the top', async () => {
+  const { app } = await tilesApp()
+
+  navigate(app, prsHashOf(sdkMain))
+  await settle()
+  app.elements.get('page').scrollTop = 600
+
+  navigate(app, '#/')
+  await settle()
+  assert.equal(app.elements.get('page').scrollTop, 0)
 })
 
 test('a tile without a version shows no version', async () => {

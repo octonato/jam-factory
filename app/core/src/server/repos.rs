@@ -47,6 +47,11 @@ pub trait RepoList: Send + Sync {
         Ok(BTreeMap::new())
     }
 
+    /// The `name` of each local `org/repo` in the config that has one, or the reason they cannot be read.
+    fn names(&self) -> Result<BTreeMap<String, String>, String> {
+        Ok(BTreeMap::new())
+    }
+
     /// The command that runs every board terminal, `None` without one, or the reason it cannot be read.
     fn terminal_wrapper(&self) -> Result<Option<Vec<String>>, String> {
         Ok(None)
@@ -94,6 +99,15 @@ impl RepoList for ConfigRepos {
             .collect())
     }
 
+    fn names(&self) -> Result<BTreeMap<String, String>, String> {
+        let entries = self.entries()?;
+
+        Ok(entries
+            .into_iter()
+            .filter_map(|entry| Some((entry.key, entry.name?)))
+            .collect())
+    }
+
     fn terminal_wrapper(&self) -> Result<Option<Vec<String>>, String> {
         resolve_terminal_wrapper(&self.home).map_err(|error| error.to_string())
     }
@@ -122,6 +136,7 @@ pub struct Repo {
     pub org: String,
     pub repo: String,
     pub github: String,
+    pub name: Option<String>,
     pub path: String,
     pub branch: Option<String>,
     pub error: Option<String>,
@@ -186,6 +201,7 @@ fn repo(path: &Path) -> Repo {
 
     Repo {
         github: format!("{org}/{repo}"),
+        name: None,
         org,
         repo,
         path: path.display().to_string(),
@@ -261,12 +277,13 @@ pub fn find_main(repos: &dyn RepoList, path: &Path) -> Option<Repo> {
         .map(|main| repo(main))
 }
 
-/// The main checkouts of `repos` with their GitHub names, as `{"error": null | "<config error>", "repos": [...]}`.
+/// The main checkouts of `repos` with their GitHub names and their names, as `{"error": null | "<config error>", "repos": [...]}`.
 pub fn repos_json(repos: &dyn RepoList) -> Value {
     let listed = repos.paths().and_then(|paths| {
         let github = repos.github_repos()?;
+        let names = repos.names()?;
 
-        Ok(with_github(list(&paths), &github))
+        Ok(with_config(list(&paths), &github, &names))
     });
 
     match listed {
@@ -275,12 +292,20 @@ pub fn repos_json(repos: &dyn RepoList) -> Value {
     }
 }
 
-/// The repos `listed`, each with the GitHub name that `github` gives its local `org/repo`, if any.
-fn with_github(mut listed: Vec<Repo>, github: &BTreeMap<String, String>) -> Vec<Repo> {
+/// The repos `listed`, each with the GitHub name that `github` and the name that `names` give its local `org/repo`, if any.
+fn with_config(
+    mut listed: Vec<Repo>,
+    github: &BTreeMap<String, String>,
+    names: &BTreeMap<String, String>,
+) -> Vec<Repo> {
     for repo in &mut listed {
-        if let Some(name) = github.get(&format!("{}/{}", repo.org, repo.repo)) {
+        let key = format!("{}/{}", repo.org, repo.repo);
+
+        if let Some(name) = github.get(&key) {
             repo.github = name.clone();
         }
+
+        repo.name = names.get(&key).cloned();
     }
 
     listed
@@ -302,10 +327,11 @@ mod tests {
         }
     }
 
-    /// A repo list with fixed paths and a fixed GitHub map.
+    /// A repo list with fixed paths, a fixed GitHub map and a fixed name map.
     struct MappedRepos {
         paths: Vec<PathBuf>,
         github: Result<BTreeMap<String, String>, String>,
+        names: Result<BTreeMap<String, String>, String>,
     }
 
     impl RepoList for MappedRepos {
@@ -315,6 +341,10 @@ mod tests {
 
         fn github_repos(&self) -> Result<BTreeMap<String, String>, String> {
             self.github.clone()
+        }
+
+        fn names(&self) -> Result<BTreeMap<String, String>, String> {
+            self.names.clone()
         }
     }
 
@@ -442,6 +472,7 @@ mod tests {
                 org: "o".to_string(),
                 repo: "r".to_string(),
                 github: "o/r".to_string(),
+                name: None,
                 path: main.display().to_string(),
                 branch: Some("main".to_string()),
                 error: None,
@@ -536,13 +567,13 @@ mod tests {
     }
 
     #[test]
-    fn config_repos_maps_github_and_spec_dirs() {
+    fn config_repos_maps_github_spec_dirs_and_names() {
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join(".jam-factory").join("config.json");
         fs::create_dir_all(config.parent().unwrap()).unwrap();
         fs::write(
             &config,
-            r#"{"repos": {"x/y": {"location": "/q/x/y/main", "github": "o/n", "specDir": "specs"}, "a/b": {"location": "/q/a/b/main"}}}"#,
+            r#"{"repos": {"x/y": {"location": "/q/x/y/main", "github": "o/n", "specDir": "specs", "name": "Why"}, "a/b": {"location": "/q/a/b/main"}}}"#,
         )
         .unwrap();
 
@@ -560,6 +591,10 @@ mod tests {
         assert_eq!(
             repos.spec_dirs(),
             Ok(BTreeMap::from([("x/y".to_string(), "specs".to_string())]))
+        );
+        assert_eq!(
+            repos.names(),
+            Ok(BTreeMap::from([("x/y".to_string(), "Why".to_string())]))
         );
     }
 
@@ -617,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn repos_json_maps_github_names() {
+    fn repos_json_maps_github_names_and_names() {
         let dir = tempfile::tempdir().unwrap();
         let Some((main, _)) = repo_with_worktree(dir.path()) else {
             eprintln!("skipped: git is missing");
@@ -630,9 +665,24 @@ mod tests {
                 ("o/r".to_string(), "gh-o/gh-r".to_string()),
                 ("x/y".to_string(), "a/b".to_string()),
             ])),
+            names: Ok(BTreeMap::from([("o/r".to_string(), "Our".to_string())])),
         };
 
-        assert_eq!(repos_json(&repos)["repos"][0]["github"], "gh-o/gh-r");
+        let listed = repos_json(&repos);
+
+        assert_eq!(listed["repos"][0]["github"], "gh-o/gh-r");
+        assert_eq!(listed["repos"][0]["name"], "Our");
+    }
+
+    #[test]
+    fn a_repo_without_a_name_has_a_null_name() {
+        let repos = MappedRepos {
+            paths: vec![PathBuf::from("/x/y/main")],
+            github: Ok(BTreeMap::new()),
+            names: Ok(BTreeMap::new()),
+        };
+
+        assert_eq!(repos_json(&repos)["repos"][0]["name"], Value::Null);
     }
 
     #[test]
@@ -640,6 +690,7 @@ mod tests {
         let repos = MappedRepos {
             paths: vec![PathBuf::from("/x/y/main")],
             github: Err("bad".to_string()),
+            names: Ok(BTreeMap::new()),
         };
 
         assert_eq!(repos_json(&repos), json!({ "error": "bad", "repos": [] }));
