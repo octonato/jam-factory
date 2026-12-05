@@ -436,6 +436,9 @@ mod tests {
 
     const DEATH_TIMEOUT: Duration = Duration::from_secs(10);
 
+    /// A port that no process can listen on.
+    const NO_LISTENER_PORT: u16 = 0;
+
     /// The `jam-factory-mcp` binary of the workspace debug build, if it is built.
     fn server_binary() -> Option<PathBuf> {
         let binary = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/jam-factory-mcp");
@@ -690,12 +693,16 @@ mod tests {
     #[test]
     fn an_http_child_that_never_listens_fails_to_spawn() {
         let server = FakeServer::new("exec cat\n");
-        let port = free_port();
 
-        let error = McpHttpChild::spawn(&server.program(), port).err().unwrap();
+        let error = McpHttpChild::spawn(&server.program(), NO_LISTENER_PORT)
+            .err()
+            .unwrap();
 
         assert!(error.contains("did not listen"), "{error}");
-        assert!(error.contains(&port.to_string()), "{error}");
+        assert!(
+            error.contains(&format!("127.0.0.1:{NO_LISTENER_PORT}")),
+            "{error}"
+        );
     }
 
     #[test]
