@@ -37,6 +37,10 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **PRs page**: The page of one main checkout. It lists its open PRs and its worktrees without a PR.
 
+**Terminal mark**: The icon on a PRs page row whose worktree has terminal tabs. It takes the color of the worktree's terminal state.
+
+**Session mark**: The document icon on a PRs page row whose worktree has live sessions. Its color shows whether the sessions are done, ongoing, blocked or waiting for you.
+
 **PR page**: The page of one open PR that no worktree holds. It shows the PR's card and its GitHub item, and checks the PR out.
 
 **Worktree page**: The page of one worktree. It shows the worktree card, the bar and the selected bar item.

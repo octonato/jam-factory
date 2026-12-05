@@ -4531,11 +4531,11 @@ test('a page entered again from another page takes the new origin', async () => 
 
 const prList = [
   {
-    number: 12, title: 'Fix login', author: 'alice', branch: 'alice/fix-login', draft: false, additions: 10, deletions: 3, url: 'https://github.com/akka/sdk/pull/12',
+    number: 12, title: 'Fix login', author: 'alice', base: 'main', branch: 'alice/fix-login', draft: false, additions: 10, deletions: 3, url: 'https://github.com/akka/sdk/pull/12',
     ci: 'passing', review: 'approved', reviewers: [{ login: 'carol', state: 'approved' }, { login: 'dan', state: 'commented' }], reviewRequested: false,
   },
   {
-    number: 7, title: 'Add <b>docs</b>', author: 'bob', branch: 'docs', draft: true, additions: 5, deletions: 0, url: 'https://github.com/akka/sdk/pull/7',
+    number: 7, title: 'Add <b>docs</b>', author: 'bob', base: 'main', branch: 'docs', draft: true, additions: 5, deletions: 0, url: 'https://github.com/akka/sdk/pull/7',
     ci: 'none', review: 'none', reviewers: [], reviewRequested: true,
   },
 ]
@@ -4594,7 +4594,7 @@ function clickPr(app, number, modifiers = {}) {
   app.elements.get('pr-list').dispatch('click', { target, ...modifiers })
 }
 
-const prTexts = ['#12 Fix login alice · +10 −3 CI passing · approved', '#7 Add <b>docs</b> bob · +5 −0 no CI · no reviews']
+const prTexts = ['#12 Fix login alice · +10 −3 main ← alice/fix-login CI passing · approved', '#7 Add <b>docs</b> bob · +5 −0 main ← docs no CI · no reviews']
 
 test('the PRs page fetches the list once and shows it', async () => {
   const app = await prsApp(prPageRepos, prsJson(prList))
@@ -4627,7 +4627,7 @@ test('a checked-out PR shows the marker and its worktree', async () => {
   repos.repos[0].worktrees.push(fixLogin)
   await app.run('poll()')
   await settle()
-  assert.deepEqual(prRows(app).map((row) => row.text), ['#12 Fix login alice · +10 −3 ● akka/sdk/fix-login CI passing · approved', prTexts[1]])
+  assert.deepEqual(prRows(app).map((row) => row.text), ['#12 Fix login alice · +10 −3 main ← alice/fix-login · ● akka/sdk/fix-login CI passing · approved', prTexts[1]])
   assert.equal(prsCalls(app).length, 1)
   assert.equal(app.run('prWorktree(reposState.repos[0], prsState.prs[0]).path'), fixLogin.path)
   assert.equal(app.run('prWorktree(reposState.repos[0], prsState.prs[1])'), undefined)
@@ -4647,6 +4647,62 @@ test('a PR row shows its chips, its CI and review states, and its reviewers on h
   assert.match(html, /<span class="ci none">no CI<\/span> · <span class="review none" title="No reviews yet">no reviews<\/span>/)
   assert.match(html, /<span class="ci failing">CI failing<\/span> · <span class="review changes-requested" title="Reviewed by erin \(changes requested\)">changes requested<\/span>/)
   assert.match(html, /<span class="ci pending">CI running<\/span>/)
+})
+
+test('a PR row shows its target branch and its branch, or only its branch without a target', async () => {
+  const untargeted = { ...prList[1], number: 4, base: '' }
+  const unknown = { ...prList[1], number: 5 }
+  delete unknown.base
+  const app = await prsApp(prPageRepos, prsJson([prList[0], untargeted, unknown]))
+
+  assert.deepEqual(prRows(app).map((row) => row.text), [
+    prTexts[0],
+    '#4 Add <b>docs</b> bob · +5 −0 docs no CI · no reviews',
+    '#5 Add <b>docs</b> bob · +5 −0 docs no CI · no reviews',
+  ])
+})
+
+// Returns the class and the hover text of each mark in `html`.
+const marksOf = (html) => [...html.matchAll(/<span class="pr-mark ([^"]*)" title="([^"]*)">/g)].map((match) => `${match[1]}: ${match[2]}`)
+
+test('a PR row shows the terminal mark and the session mark of its worktree in the color of their state', async () => {
+  const repos = plain(prPageRepos)
+  repos.repos[0].worktrees.push(fixLogin)
+  const app = await prsApp(repos, prsJson(prList))
+  const marks = (number) => marksOf(app.run(`prRowHtml(reposState.repos[0], prsState.prs.find((pr) => pr.number === ${number}), false)`))
+
+  assert.deepEqual(marks(12), [])
+
+  app.run(`worktreeTerms.set(${JSON.stringify(fixLogin.path)}, { tabs: [{ state: 'idle' }, { state: 'busy' }], active: null, shells: 0 })`)
+  app.run(`state.sessions = [{ id: 's1', worktree: ${JSON.stringify(fixLogin.path)}, stage: 'done' }]`)
+  assert.deepEqual(marks(12), ['term-busy: Terminal: busy', 'session-done: Sessions done: s1 done'])
+  assert.deepEqual(marks(7), [])
+
+  app.run(`state.sessions.push({ id: 's2', worktree: ${JSON.stringify(fixLogin.path)}, stage: 'implement' })`)
+  assert.deepEqual(marks(12)[1], 'session-ongoing: Sessions ongoing: s1 done, s2 implement')
+
+  app.run(`state.sessions.push({ id: 's3', worktree: ${JSON.stringify(fixLogin.path)}, stage: 'triage', mode: 'interactive' })`)
+  assert.deepEqual(marks(12)[1], 'session-waiting: Sessions needs you: s1 done, s2 implement, s3 triage')
+
+  app.run(`state.sessions.push({ id: 's4', worktree: ${JSON.stringify(fixLogin.path)}, stage: 'blocked' })`)
+  app.run(`worktreeTerms.get(${JSON.stringify(fixLogin.path)}).tabs.push({ state: 'attention' })`)
+  assert.deepEqual(marks(12), ['term-attention: Terminal: needs you', 'session-blocked: Sessions blocked: s1 done, s2 implement, s3 triage, s4 blocked'])
+
+  const prsHtml = app.run(`prRowHtml(reposState.repos[0], prsState.prs[0], false)`)
+  assert.match(prsHtml, /<div class="pr-chips"><span class="pr-chip reviewed">reviewed<\/span><span class="pr-mark term-attention"/)
+  assert.match(prsHtml, /<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="1.5"\/>/)
+})
+
+test('a worktree row without a PR shows the terminal mark and the session mark of its worktree', async () => {
+  const app = await prsApp(prPageRepos, prsJson(prList))
+  const worktree = { path: '/s/akka/sdk/wip', branch: 'wip', head: null }
+  const marks = () => marksOf(app.run(`wipRowHtml(${JSON.stringify(worktree)}, false)`))
+
+  assert.deepEqual(marks(), [])
+
+  app.run(`worktreeTerms.set(${JSON.stringify(worktree.path)}, { tabs: [{ state: 'idle' }], active: null, shells: 0 })`)
+  app.run(`state.sessions = [{ id: 's1', worktree: ${JSON.stringify(`${worktree.path}/`)}, stage: 'implement' }]`)
+  assert.deepEqual(marks(), ['term-idle: Terminal: idle', 'session-ongoing: Sessions ongoing: s1 implement'])
 })
 
 test('the PR list shows checked-out PRs, then open PRs without reviews, then open PRs with reviews, then drafts', async () => {
@@ -4687,7 +4743,7 @@ test('the worktree card is the row of the open PR of its branch as the PRs page 
   const app = await prsApp(prRepos(), prsJson(prList), worktreeHashOf(fixLogin.path))
   const card = app.elements.get('worktree-card').innerHTML
 
-  assert.equal(worktreeCardText(app), '#12 Fix login alice · +10 −3 ● akka/sdk/fix-login CI passing · approved reviewed')
+  assert.equal(worktreeCardText(app), '#12 Fix login alice · +10 −3 main ← alice/fix-login · ● akka/sdk/fix-login CI passing · approved reviewed')
   assert.match(card, /^\s*<div class="row pr">\s*<div class="body">/)
   assert.doesNotMatch(card, /session-card/)
   assert.deepEqual([...card.matchAll(/data-action="([^"]+)"/g)].map((match) => match[1]), ['lazygit', 'iterm', 'zed', 'intellij', 'github'])
@@ -4702,7 +4758,7 @@ test('the worktree card is the row of the open PR of its branch as the PRs page 
 
   navigate(app, worktreeHashOf('/s/akka/sdk/docs'))
   await settle()
-  assert.equal(worktreeCardText(app), '#7 Add <b>docs</b> bob · +5 −0 ● akka/sdk/docs no CI · no reviews draft')
+  assert.equal(worktreeCardText(app), '#7 Add <b>docs</b> bob · +5 −0 main ← docs · ● akka/sdk/docs no CI · no reviews draft')
   assert.doesNotMatch(app.elements.get('worktree-card').innerHTML, /<b>/)
   assert.equal(prsCalls(app).length, 1)
 
@@ -5495,7 +5551,7 @@ test('u refreshes the selected PR and replaces its row', async () => {
   views.shift()(response(JSON.stringify({ error: null, pr: { ...prList[0], title: 'Fix login v2', ci: 'failing' } })))
   await settle()
   assert.deepEqual(prClasses(app), ['row pr selected', 'row pr'])
-  assert.equal(prRows(app)[0].text, '#12 Fix login v2 alice · +10 −3 CI failing · approved')
+  assert.equal(prRows(app)[0].text, '#12 Fix login v2 alice · +10 −3 main ← alice/fix-login CI failing · approved')
   assert.equal(app.run('prRefreshing.size'), 0)
   assert.equal(prsCalls(app).length, 1)
 })
@@ -5787,7 +5843,7 @@ test('u on a PR page refreshes the PR card', async () => {
 
   views.shift()(response(JSON.stringify({ error: null, pr: { ...prList[0], title: 'Fix login v2' } })))
   await settle()
-  assert.equal(prPageCardText(app), '#12 Fix login v2 alice · +10 −3 CI passing · approved reviewed')
+  assert.equal(prPageCardText(app), '#12 Fix login v2 alice · +10 −3 main ← alice/fix-login CI passing · approved reviewed')
 
   clickPrPageCard(app, 'refresh')
   assert.deepEqual(viewCalls(app), [viewUrl(12), viewUrl(12)])

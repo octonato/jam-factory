@@ -262,7 +262,7 @@
     padding: 0 0 6px 14px;
   }
 
-  .pr-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pr-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 
   .pr-chip {
     padding: 1px 8px;
@@ -277,6 +277,12 @@
   .pr-chip.reviewed { --chip: var(--good); }
   .pr-chip.draft { --chip: var(--muted); }
   .pr-chip.wip { --chip: var(--accent); }
+
+  .pr-mark { display: flex; cursor: help; }
+  .pr-mark.session-ongoing { color: var(--accent); }
+  .pr-mark.session-waiting { color: var(--warning); }
+  .pr-mark.session-blocked { color: var(--critical); }
+  .pr-mark.session-done { color: var(--good); }
 
   .row .ci::before,
   .row .review::before { content: '● '; }
@@ -305,7 +311,8 @@
     cursor: pointer;
   }
 
-  .icon svg {
+  .icon svg,
+  .pr-mark svg {
     width: 1.1em;
     height: 1.1em;
     fill: none;
@@ -1331,8 +1338,8 @@ const LEFT_MIN = 320
 const RIGHT_MIN = 300
 
 const ACTION_ICONS = {
-  intellij: '<rect x="1.75" y="1.75" width="12.5" height="12.5" rx="1.5"/><path d="M5 4.75v6.5M11 4.75v4.5a1.75 1.75 0 0 1-3.5 0"/>',
-  zed: '<path d="M3.5 3.5h9l-9 9h9"/>',
+  intellij: '<g transform="scale(.6667)" fill="currentColor" stroke="none"><path d="M0 0v24h24V0zm3.723 3.111h5v1.834h-1.39v6.277h1.39v1.834h-5v-1.834h1.444V4.945H3.723zm11.055 0H17v6.5c0 .612-.055 1.111-.222 1.556-.167.444-.39.777-.723 1.11-.277.279-.666.557-1.11.668a3.933 3.933 0 0 1-1.445.278c-.778 0-1.444-.167-1.944-.445a4.81 4.81 0 0 1-1.279-1.056l1.39-1.555c.277.334.555.555.833.722.277.167.611.278.945.278.389 0 .721-.111 1-.389.221-.278.333-.667.333-1.278zM2.222 19.5h9V21h-9z"/></g>',
+  zed: '<g transform="scale(.6667)" fill="currentColor" stroke="none"><path d="M2.25 1.5a.75.75 0 0 0-.75.75v16.5H0V2.25A2.25 2.25 0 0 1 2.25 0h20.095c1.002 0 1.504 1.212.795 1.92L10.764 14.298h3.486V12.75h1.5v1.922a1.125 1.125 0 0 1-1.125 1.125H9.264l-2.578 2.578h11.689V9h1.5v9.375a1.5 1.5 0 0 1-1.5 1.5H5.185L2.562 22.5H21.75a.75.75 0 0 0 .75-.75V5.25H24v16.5A2.25 2.25 0 0 1 21.75 24H1.655C.653 24 .151 22.788.86 22.08L13.19 9.75H9.75v1.5h-1.5V9.375A1.125 1.125 0 0 1 9.375 8.25h5.314l2.625-2.625H5.625V15h-1.5V5.625a1.5 1.5 0 0 1 1.5-1.5h13.19L21.438 1.5z"/></g>',
   iterm: '<path d="M3 4.5 6.5 8 3 11.5M8.5 11.5H13"/>',
   lazygit: '<circle cx="5" cy="3.5" r="1.5"/><circle cx="5" cy="12.5" r="1.5"/><circle cx="11" cy="5.5" r="1.5"/><path d="M5 5v6M11 7c0 2.5-6 2-6 4"/>',
   github: '<path fill="currentColor" stroke="none" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/>',
@@ -1342,6 +1349,13 @@ const ACTION_ICONS = {
   'new-worktree': '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M8 5.5v5M5.5 8h5"/>',
   detach: '<path d="M7 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V9M9.5 2H14v4.5M14 2 7.5 8.5"/>',
 }
+// The icons of the marks of a PR row: the terminal mark and the session mark.
+const MARK_ICONS = {
+  terminal: '<rect x="2" y="2" width="12" height="12" rx="1.5"/><rect x="5.5" y="5.5" width="5" height="5" fill="currentColor" stroke="none"/>',
+  session: '<path d="M3.5 1.75h6l3 3v9.5h-9zM9.5 1.75v3h3M5.75 8.25h4.5M5.75 11h4.5"/>',
+}
+// The label of each state of a session mark.
+const SESSION_STATES = { ongoing: 'ongoing', waiting: 'needs you', blocked: 'blocked', done: 'done' }
 const CARD_ACTIONS = [
   { action: 'worktree', title: 'Go to worktree page (c)', icon: ACTION_ICONS.worktree },
   { action: 'intellij', title: 'Open in IntelliJ (i)', icon: ACTION_ICONS.intellij },
@@ -2996,7 +3010,7 @@ function shownKeys() {
   return [...shownWorktrees().map((worktree) => worktree.path), ...shownPrs().map((pr) => pr.number)]
 }
 
-// Returns the row of `worktree`, outlined when `selected`: its title, branch, line counts and short path; its chip and icons.
+// Returns the row of `worktree`, outlined when `selected`: its title, branch, line counts and short path; its chip, marks and icons.
 function wipRowHtml(worktree, selected) {
   const stats = worktreeStatsOf(worktree.path)
   const counted = Number.isInteger(stats?.additions) && Number.isInteger(stats?.deletions)
@@ -3011,7 +3025,7 @@ function wipRowHtml(worktree, selected) {
         <span class="label"><span class="marker">● ${escape(shortPath(worktree.path))}</span></span>
       </div>
       <div class="foot">
-        <div class="pr-chips"><span class="pr-chip wip">in progress</span></div>
+        <div class="pr-chips"><span class="pr-chip wip">in progress</span>${worktreeMarksHtml(worktree)}</div>
         <div class="actions">${actionButtons(WIP_ACTIONS, ` data-path="${path}"`)}</div>
       </div>
     </div>`
@@ -3051,22 +3065,63 @@ function prMarker(repo, pr, worktree) {
   return ''
 }
 
-// Returns the body of the row of `pr`: number, title, author and line counts; `marker`, CI and review states.
+// Returns the branches of `pr`, such as `main ← feature-01`, or only its branch when its target is unknown.
+function prBranchesHtml(pr) {
+  const base = stringOrNull(pr.base) ?? ''
+  return base === '' ? escape(pr.branch) : `${escape(base)} ← ${escape(pr.branch)}`
+}
+
+// Returns the body of the row of `pr`: number, title, author and line counts; branches, `marker`, CI and review states.
 function prBodyHtml(pr, marker) {
   const lines = `<span class="added">+${escape(pr.additions)}</span> <span class="deleted">−${escape(pr.deletions)}</span>`
   const ci = `<span class="ci ${escape(pr.ci)}">${escape(CI_LABELS[pr.ci] ?? pr.ci)}</span>`
   const review = `<span class="review ${escape(pr.review)}" title="${escape(reviewersTitle(pr))}">${escape(REVIEW_LABELS[pr.review] ?? pr.review)}</span>`
+  const where = marker === '' ? prBranchesHtml(pr) : `${prBranchesHtml(pr)} · ${marker}`
 
   return `
       <div class="body">
         <span class="name"><span class="id">#${escape(pr.number)}</span> ${escape(pr.title)}</span>
         <span class="label">${escape(pr.author)} · ${lines}</span>
-        <span class="label">${marker}</span>
+        <span class="label">${where}</span>
         <span class="label">${ci} · ${review}</span>
       </div>`
 }
 
-// Returns the row of `pr` in `repo`, outlined when `selected`: its body with the checkout or refresh state or worktree marker; chips and icons.
+// Returns the state of `sessions`: `blocked`, `waiting` or `ongoing` when one session is, else `done`. Returns null without sessions.
+function sessionsState(sessions) {
+  if (sessions.length === 0) return null
+
+  const tints = sessions.map(tint)
+  if (tints.includes('blocked')) return 'blocked'
+  if (tints.includes('waiting')) return 'waiting'
+  if (tints.includes('')) return 'ongoing'
+  return 'done'
+}
+
+// Returns a mark of a PR row: `icon` in the color of the class `tone`, with the hover text `title`.
+function markHtml(tone, title, icon) {
+  return `<span class="pr-mark ${tone}" title="${escape(title)}"><svg viewBox="0 0 16 16" aria-hidden="true">${icon}</svg></span>`
+}
+
+// Returns the terminal mark and the session mark of `worktree`, each in the color of its state, or nothing for a mark without tabs or sessions.
+function worktreeMarksHtml(worktree) {
+  if (worktree === undefined) return ''
+
+  const marks = []
+  const term = worktreeState(worktree.path)
+  if (term !== null) marks.push(markHtml(`term-${term}`, `Terminal: ${TERM_STATES[term]}`, MARK_ICONS.terminal))
+
+  const sessions = sessionsOf(worktree.path)
+  const state = sessionsState(sessions)
+  if (state !== null) {
+    const list = sessions.map((session) => `${session.id} ${session.stage ?? 'unknown'}`).join(', ')
+    marks.push(markHtml(`session-${state}`, `Sessions ${SESSION_STATES[state]}: ${list}`, MARK_ICONS.session))
+  }
+
+  return marks.join('')
+}
+
+// Returns the row of `pr` in `repo`, outlined when `selected`: its body with the checkout or refresh state or worktree marker; chips, marks and icons.
 function prRowHtml(repo, pr, selected) {
   const worktree = prWorktree(repo, pr)
   const key = prBusyKey(repo.path, pr)
@@ -3076,7 +3131,7 @@ function prRowHtml(repo, pr, selected) {
   return `
     <div class="row pr${selected ? ' selected' : ''}${busy ? ' busy' : ''}" data-number="${number}">${prBodyHtml(pr, prMarker(repo, pr, worktree))}
       <div class="foot">
-        <div class="pr-chips">${prChips(pr)}</div>
+        <div class="pr-chips">${prChips(pr)}${worktreeMarksHtml(worktree)}</div>
         <div class="actions">${actionButtons(prActions(worktree !== undefined), ` data-number="${number}"`)}</div>
       </div>
     </div>`

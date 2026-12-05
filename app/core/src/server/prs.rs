@@ -36,7 +36,7 @@ use super::notes::{PR_NOTE, write_note};
 use super::repos::{Repo, RepoList, find_main};
 
 /// The fields that `gh pr list` prints for each pull request.
-pub const LIST_FIELDS: &str = "number,title,author,headRefName,headRepositoryOwner,isCrossRepository,isDraft,additions,deletions,url,updatedAt,statusCheckRollup,reviewDecision,latestReviews,reviewRequests";
+pub const LIST_FIELDS: &str = "number,title,author,baseRefName,headRefName,headRepositoryOwner,isCrossRepository,isDraft,additions,deletions,url,updatedAt,statusCheckRollup,reviewDecision,latestReviews,reviewRequests";
 
 /// The fields that `gh pr view` prints for the pull request to check out.
 const HEAD_FIELDS: &str = "title,url,headRefName,headRepositoryOwner,isCrossRepository";
@@ -135,6 +135,7 @@ pub struct Pr {
     pub number: u64,
     pub title: String,
     pub author: String,
+    pub base: String,
     pub branch: String,
     pub draft: bool,
     pub additions: u64,
@@ -182,6 +183,8 @@ struct ListedPr {
     title: String,
     #[serde(default)]
     author: Option<Author>,
+    #[serde(default)]
+    base_ref_name: String,
     #[serde(flatten)]
     head: Head,
     is_draft: bool,
@@ -350,6 +353,7 @@ impl From<ListedPr> for Pr {
             author: pr
                 .author
                 .map_or_else(|| GHOST.to_string(), |author| author.login),
+            base: pr.base_ref_name,
             branch: pr.head.local_branch(),
             draft: pr.is_draft,
             additions: pr.additions,
@@ -721,6 +725,7 @@ mod tests {
             "number": number,
             "title": format!("PR {number}"),
             "author": author,
+            "baseRefName": "main",
             "headRefName": format!("alice/pr-{number}"),
             "headRepositoryOwner": { "id": "U_o", "login": "o" },
             "isCrossRepository": false,
@@ -1002,6 +1007,7 @@ esac
                 number: 3,
                 title: "PR 3".to_string(),
                 author: "alice".to_string(),
+                base: "main".to_string(),
                 branch: "alice/pr-3".to_string(),
                 draft: true,
                 additions: 30,
@@ -1216,6 +1222,7 @@ esac
                     "number": 12,
                     "title": "PR 12",
                     "author": "alice",
+                    "base": "main",
                     "branch": "alice/pr-12",
                     "draft": false,
                     "additions": 120,
