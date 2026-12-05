@@ -35,15 +35,6 @@ class Target {
   }
 }
 
-// Returns the `.row.card` rows of `html`, each with its decoded `data-dir`.
-function cardRows(html) {
-  return [...html.matchAll(/class="row card[^"]*" data-dir="([^"]*)"/g)].map((match) => ({
-    dataset: { dir: match[1].replace(/&#(\d+);/g, (_, code) => String.fromCharCode(code)) },
-    classList: { toggle: () => {} },
-    scrollIntoView: () => {},
-  }))
-}
-
 function dashboard({ script = source, pageWidth = 1200, pageLeft = 0, pageTop = 0, pageHeight = 800, splitterWidth = 6, fetcher, storage = new Map(), search = '', hash = '', tauri } = {}) {
   const elements = new Map()
   const calls = []
@@ -151,7 +142,7 @@ function dashboard({ script = source, pageWidth = 1200, pageLeft = 0, pageTop = 
     return el
   }
 
-  for (const id of ['board-header', 'tabs', 'page', 'board-footer', 'version', 'term-store', 'status', 'problems', 'font-down', 'font-up', 'font-value', 'modal', 'modal-text', 'modal-input', 'modal-cancel', 'modal-commit', 'modal-ok', 'shortcuts', 'shortcuts-list', 'jump', 'jump-tabs', 'jump-input', 'jump-list', 'github-popup', 'github-popup-input', 'github-popup-list']) element(id)
+  for (const id of ['board-header', 'alert', 'page', 'board-footer', 'version', 'term-store', 'status', 'problems', 'font-down', 'font-up', 'font-value', 'modal', 'modal-text', 'modal-input', 'modal-cancel', 'modal-commit', 'modal-ok', 'shortcuts', 'shortcuts-list', 'jump', 'jump-tabs', 'jump-input', 'jump-list', 'github-popup', 'github-popup-input', 'github-popup-list']) element(id)
   for (const dialog of [elements.get('modal'), elements.get('shortcuts'), elements.get('jump'), elements.get('github-popup')]) {
     dialog.showModal = () => { dialog.open = true }
     dialog.close = (value = '') => {
@@ -164,7 +155,6 @@ function dashboard({ script = source, pageWidth = 1200, pageLeft = 0, pageTop = 
   elements.get('modal-ok').textContent = 'OK'
 
   let pageHtml = ''
-  elements.get('page').querySelectorAll = () => cardRows(pageHtml)
   Object.defineProperty(elements.get('page'), 'innerHTML', {
     get: () => pageHtml,
     set(value) {
@@ -453,13 +443,6 @@ test('a vibe session started from the branch shows its request before its first 
   app.context.session = { flow: 'vibe', origin: 'branch', stage: 'done', round: 0 }
   assert.equal(nodeLine(app, 'buildNodes(session, ["tasks.md"], [])'), 'request0:done done0:done')
   assert.equal(app.run('defaultFile(session, ["request.md", "tasks.md"], 0)'), 'request.md')
-})
-
-test('the dots of a vibe session started from the branch run review, triage, impl, done', () => {
-  const app = dashboard()
-  app.context.session = { flow: 'vibe', origin: 'branch', stage: 'verify', round: 1 }
-  const dots = [...app.run('indicator(session)').matchAll(/class="dot (\w+)[^"]*" title="(\w+)"/g)].map((m) => `${m[2]}:${m[1]}`)
-  assert.deepEqual(dots, ['review:current', 'triage:future', 'impl:future', 'done:future'])
 })
 
 test('origin changes only a vibe session', () => {
@@ -892,9 +875,8 @@ test('parses the new routes', () => {
   const app = dashboard()
   const route = (hash) => plain(app.run(`parseRoute(${JSON.stringify(hash)})`))
 
-  assert.deepEqual(route(''), { kind: 'sessions' })
-  assert.deepEqual(route('#/'), { kind: 'sessions' })
-  assert.deepEqual(route('#/sessions'), { kind: 'sessions' })
+  assert.deepEqual(route(''), { kind: 'dashboard' })
+  assert.deepEqual(route('#/'), { kind: 'dashboard' })
   assert.deepEqual(route('#/worktree/%2Fa%2Fb%20c'), { kind: 'worktree', path: '/a/b c' })
   assert.deepEqual(route("#/prs/%2Fs%2Fo%2Fr%2Fwork%20tree's"), { kind: 'prs', path: "/s/o/r/work tree's" })
   assert.deepEqual(route('#/o/r/b/id/spec.md'), { kind: 'session', org: 'o', repo: 'r', branch: 'b', id: 'id', path: 'spec.md' })
@@ -902,7 +884,7 @@ test('parses the new routes', () => {
   assert.equal(app.run(`prsHash(${JSON.stringify("/s/o/r/work tree's")})`), "#/prs/%2Fs%2Fo%2Fr%2Fwork%20tree's")
 
   const inApp = dashboard({ tauri: { core: { invoke: async () => {} } } })
-  for (const hash of ['', '#/']) assert.deepEqual(plain(inApp.run(`parseRoute(${JSON.stringify(hash)})`)), { kind: 'home' }, hash)
+  for (const hash of ['', '#/']) assert.deepEqual(plain(inApp.run(`parseRoute(${JSON.stringify(hash)})`)), { kind: 'dashboard' }, hash)
 })
 
 test('a worktree route keeps a path with a space and a quote', () => {
@@ -925,7 +907,7 @@ const pageText = (app) => textOf(app.elements.get('page').innerHTML)
 const sessionEntry = ({ org, repo, branch, id, dir, ...data }) => ({ org, repo, branch, session: id, category: 'session', data })
 
 // Returns a dashboard on `hash` after one poll of an api that lists `sessions` and answers `api/repos` with `repos`.
-async function reposApp(repos, sessions = [], hash = '#/sessions') {
+async function reposApp(repos, sessions = [], hash = '#/') {
   const app = dashboard({
     fetcher: (url) => {
       if (url === 'api/repos') return response(JSON.stringify(repos))
@@ -947,14 +929,14 @@ function problemLines(app) {
 }
 
 test('the problems strip shows the repos config error', async () => {
-  const app = await reposApp({ error: 'bad <b>', repos: [] }, [], '#/sessions')
+  const app = await reposApp({ error: 'bad <b>', repos: [] })
 
   assert.deepEqual(problemLines(app), ['bad <b>'])
   assert.doesNotMatch(app.elements.get('problems').innerHTML, /<b>/)
 })
 
 test('the problems strip explains an empty repos list', async () => {
-  const app = await reposApp({ error: null, repos: [] }, [], '#/sessions')
+  const app = await reposApp({ error: null, repos: [] })
 
   assert.deepEqual(problemLines(app), ['Add repos, an object keyed by org/repo, to ~/.jam-factory/config.json'])
 })
@@ -962,7 +944,7 @@ test('the problems strip explains an empty repos list', async () => {
 test('the problems strip lists each checkout that fails to load', async () => {
   const broken = { org: 'o', repo: 'r', path: '/s/o/r/main', branch: null, error: 'not a git repository', worktrees: [] }
   const fine = { org: 'akka', repo: 'sdk', path: '/s/akka/sdk/main', branch: 'main', error: null, worktrees: [] }
-  const app = await reposApp({ error: null, repos: [broken, fine] }, [], '#/sessions')
+  const app = await reposApp({ error: null, repos: [broken, fine] })
 
   assert.deepEqual(problemLines(app), ['o/r (o/r/main): not a git repository'])
 })
@@ -971,7 +953,7 @@ test('the problems strip shows a failed repos fetch and the sessions stay', asyn
   const app = dashboard({
     fetcher: (url) => (url === 'api/sessions' ? sessionsReply([sessionEntry(session)]) : response('', false, { status: 500 })),
   })
-  app.context.location.hash = '#/sessions'
+  app.context.location.hash = '#/'
   await app.run('poll()')
 
   assert.deepEqual(problemLines(app), ['500 api/repos'])
@@ -979,7 +961,7 @@ test('the problems strip shows a failed repos fetch and the sessions stay', asyn
 })
 
 test('the problems strip shows no repos line for a loaded list', async () => {
-  const app = await reposApp(selectRepos, [], '#/sessions')
+  const app = await reposApp(selectRepos)
 
   assert.deepEqual(problemLines(app), [])
 })
@@ -989,7 +971,7 @@ test('the problems strip lists the repos lines after the session lines', async (
   const app = dashboard({
     fetcher: (url) => (url === 'api/sessions' ? sessionsReply(entries) : response(JSON.stringify({ error: 'bad', repos: [] }))),
   })
-  app.context.location.hash = '#/sessions'
+  app.context.location.hash = '#/'
   await app.run('poll()')
 
   assert.deepEqual(problemLines(app), ['a/repo/main/broken: bad json', 'bad'])
@@ -1008,112 +990,17 @@ test('sessions match a worktree with or without a trailing slash', () => {
   assert.equal(app.run('sameWorktree("/a//", "/a")'), false)
 })
 
-test('the sessions tab lists sessions', async () => {
-  const app = await reposApp({ error: null, repos: [] }, [session], '#/sessions')
-  const page = app.elements.get('page').innerHTML
+test('the header has no tabs and the title links to the dashboard', () => {
+  const header = html.slice(html.indexOf('<header id="board-header">'), html.indexOf('</header>'))
 
-  assert.deepEqual(cardRows(page).map((row) => row.dataset.dir), [session.dir])
-  assert.match(page, /<h2 class="org">org<\/h2>/)
-})
-
-// Returns the header tabs as their label and link, with `*` after the current one.
-const headerTabs = (app) => [...app.elements.get('tabs').innerHTML.matchAll(/<a class="tab" href="([^"]*)"( aria-current="page")?>([^<]*)<\/a>/g)]
-  .map((match) => `${match[3]} ${match[1]}${match[2] ? '*' : ''}`)
-
-test('the app header tabs are GitHub, Sessions and Terminals', async () => {
-  const { app } = await homeApp()
-  const shown = [
-    ['#/', ['GitHub #/*', 'Sessions #/sessions', 'Terminals #/terminals']],
-    ['#/sessions', ['GitHub #/', 'Sessions #/sessions*', 'Terminals #/terminals']],
-    ['#/terminals', ['GitHub #/', 'Sessions #/sessions', 'Terminals #/terminals*']],
-    ['#/worktree/%2Fa', ['GitHub #/', 'Sessions #/sessions', 'Terminals #/terminals']],
-    ['', ['GitHub #/*', 'Sessions #/sessions', 'Terminals #/terminals']],
-  ]
-
-  for (const [hash, expected] of shown) {
-    navigate(app, hash)
-    assert.deepEqual(headerTabs(app), expected, hash)
-  }
-})
-
-test('the browser header tabs are Sessions and Terminals', async () => {
-  const app = await reposApp({ error: null, repos: [] }, [session], '#/')
-  assert.deepEqual(headerTabs(app), ['Sessions #/sessions*', 'Terminals #/terminals'])
-  assert.deepEqual(cardRows(app.elements.get('page').innerHTML).map((row) => row.dataset.dir), [session.dir])
-
-  const shown = [
-    ['#/terminals', ['Sessions #/sessions', 'Terminals #/terminals*']],
-    [app.run('sessionHref(state.sessions[0])'), ['Sessions #/sessions', 'Terminals #/terminals']],
-    ['', ['Sessions #/sessions*', 'Terminals #/terminals']],
-  ]
-
-  for (const [hash, expected] of shown) {
-    navigate(app, hash)
-    assert.deepEqual(headerTabs(app), expected, hash)
-  }
-})
-
-test('groups sessions by org and filters them', () => {
-  const at = (org, id, updated) => ({ ...session, org, id, dir: `api/file/${org}/repo/main/${id}/`, updated })
-  const sessions = [at('b', 'b1', '2026-10-22T10:00:00Z'), at('a', 'a1', '2026-10-22T09:00:00Z'), at('a', 'a2', '2026-10-22T11:00:00Z')]
-  const [b1, a1, a2] = sessions.map((s) => s.dir)
-
-  // Returns the org headings and the session dirs of the list, in page order.
-  const list = (app) => [...app.elements.get('page').innerHTML.matchAll(/<h2 class="org">([^<]*)<\/h2>|data-dir="([^"]*)"/g)]
-    .map((match) => match[1] ?? match[2])
-
-  // Returns the labels of the org filter, with `*` after the pressed one.
-  const filter = (app) => [...app.elements.get('page').innerHTML.matchAll(/data-org="[^"]*" aria-pressed="(true|false)">([^<]*)</g)]
-    .map((match) => `${match[2]}${match[1] === 'true' ? '*' : ''}`)
-
-  const choose = (app, org) => app.elements.get('list').dispatch('click', {
-    target: { closest: (selector) => (selector === 'button[data-org]' ? { dataset: { org } } : null) },
-  })
-
-  const storage = new Map()
-  const app = dashboard({ storage })
-  app.context.sessions = sessions
-  app.run('state.sessions = sessions; renderList()')
-  assert.deepEqual(list(app), ['a', a2, a1, 'b', b1])
-  assert.deepEqual(filter(app), ['All*', 'a', 'b'])
-
-  app.run('listKey("ArrowDown")')
-  assert.equal(app.run('selectedDir'), a2)
-
-  choose(app, 'b')
-  assert.equal(storage.get('jam-board-org'), 'b')
-  assert.deepEqual(list(app), ['b', b1])
-  assert.deepEqual(filter(app), ['All', 'a', 'b*'])
-  assert.equal(app.run('selectedDir'), null, 'the filter clears a hidden selection')
-
-  app.run('listKey("ArrowDown"); listKey("ArrowDown")')
-  assert.equal(app.run('selectedDir'), b1)
-  app.run('listKey("ArrowUp")')
-  assert.equal(app.run('selectedDir'), b1)
-  assert.equal(app.run(`selectedDir = ${JSON.stringify(a2)}; listKey("Enter")`), false, 'a hidden session takes no key')
-
-  const restored = dashboard({ storage })
-  restored.context.sessions = sessions
-  restored.run('state.sessions = sessions; renderList()')
-  assert.deepEqual(list(restored), ['b', b1])
-
-  restored.run('state.sessions = state.sessions.filter((s) => s.org === "a"); renderList()')
-  assert.deepEqual(list(restored), ['a', a2, a1], 'a stored org without sessions shows every org')
-  assert.deepEqual(filter(restored), ['All*', 'a'])
-
-  choose(app, '')
-  assert.equal(storage.get('jam-board-org'), '')
-  assert.deepEqual(list(app), ['a', a2, a1, 'b', b1])
-
-  app.run('state.sessions = []; renderList()')
-  assert.deepEqual(filter(app), [])
-  assert.match(app.elements.get('page').innerHTML, /No sessions yet\./)
+  assert.match(header, /<h1><a href="#\/">Jam Board<\/a><\/h1>\s*<span id="alert"><\/span>/)
+  assert.doesNotMatch(header, /class="tabs?"|#\/sessions|#\/terminals/)
 })
 
 test('archive and open post to the api routes with the org', async () => {
   const posts = []
   const app = dashboard({
-    hash: '#/terminals',
+    hash: prsHashOf(sdkMain),
     fetcher: (url, options) => {
       if (options?.method === 'POST') posts.push(url)
       return url === 'api/sessions' ? sessionsReply([]) : response('')
@@ -1128,7 +1015,7 @@ test('archive and open post to the api routes with the org', async () => {
   await new Promise(setImmediate)
   assert.deepEqual(posts, ['api/archive/my%20org/a%20b%25c/main/s1', 'api/open/zed/my%20org/a%20b%25c/main/s1'])
   assert.match(app.context.messages[0], /^Archive my org\/a b%c\/main\/s1\?/)
-  assert.equal(app.context.location.hash, '#/sessions')
+  assert.equal(app.context.location.hash, '#/')
 
   const failing = dashboard({ fetcher: () => response('zed is missing', false) })
   failing.context.messages = []
@@ -1138,11 +1025,11 @@ test('archive and open post to the api routes with the org', async () => {
   assert.deepEqual(failing.context.messages, ['Could not open my org/a b%c/main/s1 in Zed: zed is missing'])
 })
 
-// Returns a dashboard on the terminals page that holds `session` with the `committable` flag and answers each POST with `reply`, and the POST URLs.
+// Returns a dashboard on a PRs page that holds `session` with the `committable` flag and answers each POST with `reply`, and the POST URLs.
 function archiveApp(committable, reply = () => response('', true, { status: 204 })) {
   const posts = []
   const app = dashboard({
-    hash: '#/terminals',
+    hash: prsHashOf(sdkMain),
     fetcher: (url, options) => {
       if (options?.method !== 'POST') return url === 'api/sessions' ? sessionsReply([]) : response('')
 
@@ -1173,7 +1060,7 @@ test('archive of a committable session offers three choices', async () => {
   assert.equal(element('modal-commit').hidden, true)
   assert.equal(element('modal-ok').textContent, 'OK')
   assert.deepEqual(posts, [])
-  assert.equal(app.context.location.hash, '#/terminals')
+  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
 })
 
 test('Commit and archive posts to the commit route', async () => {
@@ -1184,7 +1071,7 @@ test('Commit and archive posts to the commit route', async () => {
   await archived
   assert.deepEqual(posts, ['api/archive/org/repo/main/s1/commit'])
   assert.deepEqual(app.context.messages, [])
-  assert.equal(app.context.location.hash, '#/sessions')
+  assert.equal(app.context.location.hash, '#/')
 })
 
 test('Archive only posts to the archive route', async () => {
@@ -1195,7 +1082,7 @@ test('Archive only posts to the archive route', async () => {
   await archived
   assert.deepEqual(posts, ['api/archive/org/repo/main/s1'])
   assert.deepEqual(app.context.messages, [])
-  assert.equal(app.context.location.hash, '#/sessions')
+  assert.equal(app.context.location.hash, '#/')
 })
 
 test('a failed commit shows the server reason', async () => {
@@ -1206,7 +1093,7 @@ test('a failed commit shows the server reason', async () => {
   await archived
   assert.deepEqual(posts, ['api/archive/org/repo/main/s1/commit'])
   assert.deepEqual(app.context.messages, ['Could not commit and archive org/repo/main/s1: boom'])
-  assert.equal(app.context.location.hash, '#/terminals')
+  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
 })
 
 test('archive of any other session keeps the confirm dialog', async () => {
@@ -1227,7 +1114,7 @@ test('archive of any other session keeps the confirm dialog', async () => {
 
 test('the archive action draws an archive box', () => {
   const app = dashboard()
-  const icon = app.run("CARD_ACTIONS.find((entry) => entry.action === 'archive').icon")
+  const icon = app.run("STRIP_ACTIONS.find((entry) => entry.action === 'archive').icon")
   assert.equal(icon, '<rect x="2" y="2.5" width="12" height="3" rx=".5"/><path d="M3 5.5v8h10v-8M6.5 8h3"/>')
 })
 
@@ -1262,7 +1149,7 @@ test('l, Escape and Cmd+[ return from a worktree page to the home page', () => {
   }
 })
 
-test('other modified keys, an open dialog, the list and the home page ignore the back keys', () => {
+test('other modified keys, an open dialog and the home page ignore the back keys', () => {
   const app = dashboard()
   app.context.session = session
   app.run('state.sessions = [session]')
@@ -1280,7 +1167,7 @@ test('other modified keys, an open dialog, the list and the home page ignore the
   assert.equal(app.context.location.hash, href)
 
   app.elements.get('modal').open = false
-  app.context.location.hash = '#/sessions'
+  app.context.location.hash = '#/'
   assert.equal(press(app, 'Escape'), false)
   assert.equal(press(app, '[', { metaKey: true }), false)
 
@@ -1295,7 +1182,7 @@ const shortcutsDialog = (app) => app.elements.get('shortcuts')
 const shortcutsText = (app) => textOf(app.elements.get('shortcuts-list').innerHTML)
 
 test('? opens the shortcuts dialog on every page, and ? closes it', () => {
-  for (const hash of ['#/', '#/sessions', '#/terminals', '#/worktree/%2Fa', prsHashOf(sdkMain)]) {
+  for (const hash of ['#/', '#/worktree/%2Fa', prsHashOf(sdkMain)]) {
     const app = dashboard()
     app.context.location.hash = hash
 
@@ -1339,10 +1226,9 @@ test('the shortcuts dialog lists every key of the key tables', () => {
   const app = dashboard()
   const sections = plain(app.run('SHORTCUTS'))
   const keysOf = (title) => sections.find((section) => section.title === title).rows.flatMap((row) => row.keys)
-  const tables = plain(app.run('({ ACTION_KEYS, WORKTREE_KEYS, PR_KEYS, PR_PAGE_KEYS, keys: [NEW_WORKTREE_KEY, REMOVE_WORKTREE_KEY] })'))
+  const tables = plain(app.run('({ WORKTREE_KEYS, PR_KEYS, PR_PAGE_KEYS, keys: [NEW_WORKTREE_KEY, REMOVE_WORKTREE_KEY] })'))
 
   const expected = [
-    ['Sessions', Object.keys(tables.ACTION_KEYS)],
     ['Worktree page', [...Object.keys(tables.WORKTREE_KEYS), tables.keys[1]]],
     ['Session item', [...Object.keys(tables.WORKTREE_KEYS), tables.keys[1]]],
     ['PRs page', [...Object.keys(tables.PR_KEYS), tables.keys[0]]],
@@ -1391,16 +1277,6 @@ function appOpener(app) {
     },
   }
   return opened
-}
-
-// Clicks the link `href` of a `kind` row in the element `container` with `modifiers`, and returns true when the page prevented the default.
-function clickRow(app, kind, href, modifiers = {}, container = 'list') {
-  let prevented = false
-  const link = { getAttribute: (name) => (name === 'href' ? href : null) }
-  const target = { closest: (selector) => (selector.includes(`.row.${kind} > a.body`) ? link : null) }
-
-  app.elements.get(container).dispatch('click', { target, ...modifiers, preventDefault: () => { prevented = true } })
-  return prevented
 }
 
 const editSession = { ...session, org: 'o', repo: 'r', id: 's', dir: 'api/file/o/r/main/s/' }
@@ -1540,7 +1416,7 @@ test('a CRLF file without typing leaves the editor without a PUT or a discard pr
 
   assert.equal(app.elements.get('modal').open, undefined)
   assert.equal(app.run('editing'), null)
-  assert.equal(app.context.location.hash, '#/sessions')
+  assert.equal(app.context.location.hash, '#/')
   assert.deepEqual(api.puts, [])
 })
 
@@ -1598,7 +1474,7 @@ test('Escape outside the editor leaves the page', async () => {
   assert.ok(press(app, 'Escape'))
 
   assert.equal(app.run('editing'), null)
-  assert.equal(app.context.location.hash, '#/sessions')
+  assert.equal(app.context.location.hash, '#/')
 })
 
 test('a conflict keeps edit mode and the text, and shows a message in the viewer head', async () => {
@@ -1658,7 +1534,7 @@ test('leaving with changes asks to discard them', async () => {
   closeModal(app, 'ok')
   await settle()
   assert.equal(app.run('editing'), null)
-  assert.equal(app.context.location.hash, '#/sessions')
+  assert.equal(app.context.location.hash, '#/')
   assert.deepEqual(api.puts, [])
 })
 
@@ -1948,19 +1824,12 @@ test('classes sessions by flow', () => {
   assert.equal(classOf('walk'), 'walk-through')
   assert.equal(classOf(undefined), 'implementation')
   assert.equal(classOf('other'), 'other')
-
-  app.context.session = session
-  assert.match(app.run('rowContent(session)'), /<span class="label"><span class="pill">implementation<\/span> /)
 })
 
-test('a row names its branch and run and shows the folder category', () => {
+test('the folder category sets the session class', () => {
   const app = dashboard()
-  app.context.session = { ...session, flow: 'walk', category: 'walk', id: 'walk-20261104-0912-3f00486', worktree: '/a/b/c/d' }
-  const row = app.run('rowContent(session)')
-
-  assert.match(row, /<span class="id">org\/repo\/main<\/span>/)
-  assert.match(row, /<span class="path">walk-20261104-0912-3f00486 · b\/c\/d<\/span>/)
-  assert.match(row, /<span class="pill">walk<\/span>/)
+  app.context.session = { ...session, flow: 'walk', category: 'walk' }
+  assert.equal(app.run('sessionClass(session)'), 'walk')
 
   app.context.session = { ...session, category: 'review' }
   assert.equal(app.run('sessionClass(session)'), 'review')
@@ -1990,7 +1859,6 @@ test('a done walk marks every written step done', () => {
 
   assert.deepEqual(walkNodes(app, done, ['overview.md', 'steps/01.md', 'steps/02.md']).map((node) => node.state), ['done', 'done', 'done'])
   assert.deepEqual(walkNodes(app, done, ['overview.md', 'steps/01.md']).map((node) => node.state), ['done', 'done', 'pending'])
-  assert.equal(app.run('stepLabel(session)'), 'walk-through · done')
 })
 
 test('a blocked walk shows its reason on the overview', () => {
@@ -2002,7 +1870,6 @@ test('a blocked walk shows its reason on the overview', () => {
   assert.equal(nodes[0].file, 'overview.md')
   assert.equal(nodes[0].note, 'git failed')
   assert.deepEqual(nodes[0].links, [{ label: 'session.json', path: 'session.json' }])
-  assert.equal(app.run('stepLabel(session)'), 'walk-through · blocked')
   assert.equal(app.run('defaultFile(session, [], 0)'), 'session.json')
   assert.equal(app.run('nodeIndexForFile(buildNodes(session, files, [], {}, parseWalk(walkText)), "session.json")'), 0)
 })
@@ -2036,18 +1903,15 @@ test('a walk without walk.json shows only the overview', async () => {
   assert.equal(nodes[0].summary, null)
 })
 
-test('walk rows read writing n/m', () => {
+test('the session strip of a walk reads n/m steps', () => {
   const app = dashboard()
+  const facts = () => [...app.run('sessionStripHtml(session, [])').matchAll(/<span class="pill">([^<]*)<\/span>/g)].map((match) => match[1])
+
   app.context.session = walkSession('walk', 1, 2)
-
-  assert.equal(app.run('stepLabel(session)'), 'walk-through · writing 1/2')
-  assert.match(app.run('rowContent(session)'), /<span class="pill">walk-through<\/span> walk-through · writing 1\/2<\/span>/)
-
-  const facts = [...app.run('sessionStripHtml(session, [])').matchAll(/<span class="pill">([^<]*)<\/span>/g)].map((match) => match[1])
-  assert.deepEqual(facts, ['walk-through', 'walk', '1/2 steps'])
+  assert.deepEqual(facts(), ['walk-through', 'walk', '1/2 steps'])
 
   app.context.session = walkSession('walk', 1, 2, { counts: undefined })
-  assert.equal(app.run('stepLabel(session)'), 'walk-through · writing 0/0')
+  assert.deepEqual(facts(), ['walk-through', 'walk', '0/0 steps'])
 })
 
 test('a walk opens its overview by default', async () => {
@@ -2163,7 +2027,6 @@ test('a done lesson track', () => {
   const nodes = lessonNodes(app, lessonSession('done', 2, 2), files)
 
   assert.deepEqual(nodes.map((node) => node.state), ['done', 'done', 'done', 'done'])
-  assert.equal(app.run('stepLabel(session)'), 'lesson · done')
 })
 
 test('a blocked lesson track', () => {
@@ -2175,7 +2038,6 @@ test('a blocked lesson track', () => {
   assert.equal(nodes[0].file, 'index.html')
   assert.equal(nodes[0].note, 'boom')
   assert.deepEqual(nodes[0].links, [{ label: 'session.json', path: 'session.json' }])
-  assert.equal(app.run('stepLabel(session)'), 'lesson · blocked')
   assert.equal(app.run('nodeIndexForFile(buildNodes(session, files, [], {}, parseTrack(trackText)), "session.json")'), 0)
 })
 
@@ -2231,19 +2093,16 @@ test('loadTrack reads track.json only when listed', async () => {
   assert.equal(await failing.run('loadTrack("api/file/o/r/main/s/", ["track.json"])'), null)
 })
 
-test('lesson rows show writing n/m', () => {
+test('the session strip of a lesson track reads n/m lessons', () => {
   const app = dashboard()
+  const facts = () => [...app.run('sessionStripHtml(session, [])').matchAll(/<span class="pill">([^<]*)<\/span>/g)].map((match) => match[1])
+
   app.context.session = lessonSession('lesson', 1, 2)
-
   assert.equal(app.run('sessionClass(session)'), 'lesson')
-  assert.equal(app.run('stepLabel(session)'), 'lesson · writing 1/2')
-  assert.match(app.run('rowContent(session)'), /<span class="pill">lesson<\/span> lesson · writing 1\/2<\/span>/)
-
-  const facts = [...app.run('sessionStripHtml(session, [])').matchAll(/<span class="pill">([^<]*)<\/span>/g)].map((match) => match[1])
-  assert.deepEqual(facts, ['lesson', 'lesson', '1/2 lessons'])
+  assert.deepEqual(facts(), ['lesson', 'lesson', '1/2 lessons'])
 
   app.context.session = lessonSession('lesson', 1, 2, { counts: undefined })
-  assert.equal(app.run('stepLabel(session)'), 'lesson · writing 0/0')
+  assert.deepEqual(facts(), ['lesson', 'lesson', '0/0 lessons'])
 })
 
 test('a lesson session opens index.html by default', async () => {
@@ -2972,7 +2831,7 @@ test('a session without a worktree renders its page', async () => {
     }
 
     await archive(app, shown)
-    assert.equal(app.context.location.hash, '#/sessions')
+    assert.equal(app.context.location.hash, '#/')
   }
 })
 
@@ -3506,92 +3365,6 @@ test('Shift+Enter sends Escape and Return to a worktree terminal', async () => {
   assert.equal(sockets[0].sent.length, 1)
 })
 
-test('the terminals page lists the tabs of every worktree', async () => {
-  const { app } = await runningApp([shellOnServer, claudeOnServer, mainOnServer])
-  const away = tabsOf(app)[1]
-  away.away = true
-
-  navigate(app, '#/terminals')
-  const page = app.elements.get('page').innerHTML
-  assert.deepEqual([...page.matchAll(/<h2 class="org">([\s\S]*?)<\/h2>/g)].map((match) => textOf(match[1])), [
-    "feature o/r/work tree's",
-    'main o/r/main',
-  ])
-  assert.deepEqual([...page.matchAll(/<a class="body" href="([^"]*)"[\s\S]*?<\/a>/g)].map((match) => `${unescapeHtml(match[1])} ${textOf(match[0])}`), [
-    `${worktreeHashOf(worktreePath)} shell 4 shell`,
-    `${worktreeHashOf(worktreePath)} claude claude · in another window`,
-    `${worktreeHashOf(mainPath)} lazygit lazygit`,
-  ])
-})
-
-test('the terminals page labels attention and idle rows', async () => {
-  const { app } = await runningApp([{ ...shellOnServer, state: 'idle' }, { ...claudeOnServer, state: 'attention' }, mainOnServer])
-
-  navigate(app, '#/terminals')
-  const page = app.elements.get('page').innerHTML
-  assert.deepEqual([...page.matchAll(/<span class="label">([\s\S]*?)<\/span>\s*<\/a>/g)].map((match) => unescapeHtml(match[1])), [
-    '<span class="term-idle" title="idle">shell · idle</span>',
-    '<span class="term-attention" title="needs you">claude · needs you</span>',
-    'lazygit',
-  ])
-  assert.deepEqual([...page.matchAll(/<h2 class="org">([\s\S]*?)<\/h2>/g)].map((match) => unescapeHtml(match[1])), [
-    `<span class="term-attention" title="needs you">feature o/r/work tree's</span>`,
-    '<span class="term-busy" title="busy">main o/r/main</span>',
-  ])
-})
-
-// Returns the markup of each row label of the terminals page.
-const terminalLabels = (app) => [...app.elements.get('page').innerHTML.matchAll(/<span class="label">([\s\S]*?)<\/span>\s*<\/a>/g)]
-  .map((match) => unescapeHtml(match[1]))
-
-test('the terminals page labels an away tab in attention', async () => {
-  const { app } = await runningApp([shellOnServer, { ...claudeOnServer, state: 'attention' }])
-  tabsOf(app)[1].away = true
-
-  navigate(app, '#/terminals')
-  assert.deepEqual(terminalLabels(app), [
-    'shell',
-    '<span class="term-attention" title="needs you">claude · in another window · needs you</span>',
-  ])
-})
-
-test('the terminals page labels an idle failed tab', async () => {
-  const { app } = await runningApp([{ ...shellOnServer, state: 'idle' }, claudeOnServer])
-  tabsOf(app)[0].failed = 'the connection closed'
-
-  navigate(app, '#/terminals')
-  assert.deepEqual(terminalLabels(app), [
-    '<span class="term-idle" title="idle">the connection closed · idle</span>',
-    'claude',
-  ])
-})
-
-test('arrow keys and Enter open a tab of the terminals page on its worktree page', async () => {
-  const { app, sockets } = await runningApp([shellOnServer, claudeOnServer, mainOnServer])
-  const [, claude] = tabsOf(app)
-  claude.away = true
-  navigate(app, '#/terminals')
-
-  assert.ok(press(app, 'ArrowDown'))
-  assert.ok(press(app, 'ArrowDown'))
-  assert.match(app.elements.get('page').innerHTML, /class="row worktree selected">\s*<a class="body"[^>]*data-tab="2"/)
-
-  assert.ok(press(app, 'Enter'))
-  app.window.dispatch('hashchange')
-  assert.equal(app.context.location.hash, worktreeHashOf(worktreePath))
-  assert.deepEqual(tabNames(app), ['shell 4', 'claude*'])
-  assert.equal(claude.away, false)
-  assert.equal(sockets.at(-1).url, 'ws://127.0.0.1:8731/api/terminal?id=8&cols=100&rows=30')
-})
-
-test('the terminals page says when no terminal runs', async () => {
-  const { app } = await worktreeApp()
-
-  navigate(app, '#/terminals')
-  assert.equal(pageText(app), 'No terminals run.')
-  assert.equal(press(app, 'Enter'), false)
-})
-
 test('card buttons post to the worktree open route', async () => {
   const { app, posts, sockets } = await worktreeApp()
 
@@ -3691,7 +3464,7 @@ test('keys inside a worktree terminal fire no board shortcut', async () => {
   assert.equal(app.context.location.hash, hash)
 
   assert.ok(press(app, 'Escape'))
-  assert.equal(app.context.location.hash, '#/sessions')
+  assert.equal(app.context.location.hash, '#/')
 })
 
 test('a font size change resizes the worktree terminals', async () => {
@@ -3745,7 +3518,7 @@ test('Cmd+= and Cmd+- step the viewer zoom on a session and store it', async () 
 })
 
 test('Cmd+= steps the board font size on the board pages', () => {
-  for (const hash of ['#/', '#/sessions', '#/terminals']) {
+  for (const hash of ['', '#/']) {
     const storage = new Map()
     const app = dashboard({ hash, storage })
     assert.ok(press(app, '=', { metaKey: true }))
@@ -4141,10 +3914,10 @@ test('the bar keys do nothing off the worktree page or with Shift or Ctrl', asyn
   for (const modifiers of [{ shiftKey: true }, { ctrlKey: true }]) assert.equal(pressBar(app, 'next', undefined, modifiers), false)
   assert.equal(app.context.location.hash, worktreeHashOf(worktreePath))
 
-  navigate(app, '#/sessions')
+  navigate(app, '#/')
   assert.equal(pressBar(app, 'next'), false)
   assert.equal(pressBar(app, 'previous'), false)
-  assert.equal(app.context.location.hash, '#/sessions')
+  assert.equal(app.context.location.hash, '#/')
 })
 
 test('Cmd+I edits the active tab name and Enter saves it', async () => {
@@ -4324,7 +4097,7 @@ test('the action keys do nothing on an unknown worktree page', async () => {
   assert.equal(app.context.location.hash, worktreeHashOf('/s/o/r'))
 
   assert.ok(press(app, 'Escape'))
-  assert.equal(app.context.location.hash, '#/sessions')
+  assert.equal(app.context.location.hash, '#/')
 })
 
 test("the worktree card's lazygit button still opens a new tab", async () => {
@@ -4337,55 +4110,6 @@ test("the worktree card's lazygit button still opens a new tab", async () => {
 })
 
 const worktreeSession = { ...session, org: 'o', repo: 'r', id: 's1', dir: 'api/file/o/r/main/s1/', worktree: worktreePath }
-
-// Returns a dashboard on the sessions page with `shown` selected, after one poll of an api that answers `api/repos` with `reposReply()`, with fake terminal classes and the instances they create.
-async function sessionsListApp(shown = worktreeSession, reposReply = undefined) {
-  const stubs = await worktreeApp(worktreePath, [shown], reposReply)
-  navigate(stubs.app, '#/sessions')
-  stubs.app.run(`selectedDir = ${JSON.stringify(shown.dir)}`)
-  return stubs
-}
-
-test('g on the list opens the worktree page with a lazygit tab', async () => {
-  const { app, sockets } = await sessionsListApp()
-
-  assert.ok(press(app, 'g'))
-  assert.equal(app.context.location.hash, worktreeHashOf(worktreePath))
-  assert.deepEqual(tabNames(app), ['lazygit*'])
-  assert.equal(sockets[0].url, `ws://127.0.0.1:8731/api/terminal?path=${encodedWorktree}&program=lazygit&name=lazygit&cols=100&rows=30`)
-})
-
-test('the lazygit row button opens a lazygit tab', async () => {
-  const { app } = await sessionsListApp()
-  assert.match(app.elements.get('page').innerHTML, /data-action="lazygit" title="Open lazygit in a tab \(g\)"/)
-
-  const button = { dataset: { action: 'lazygit' }, closest: () => ({ dataset: { dir: worktreeSession.dir } }) }
-  const target = { closest: (selector) => (selector === 'button[data-action]' ? button : null) }
-  app.elements.get('list').dispatch('click', { target })
-  assert.equal(app.context.location.hash, worktreeHashOf(worktreePath))
-  assert.deepEqual(tabNames(app), ['lazygit*'])
-})
-
-test('g and the lazygit row button on a session without a listed worktree tell the user', async () => {
-  for (const worktree of [undefined, '', '/s/o/r/gone', mainPath]) {
-    const shown = { ...worktreeSession, worktree }
-    const { app, sockets } = await sessionsListApp(shown, () => response(JSON.stringify(linkedRepos)))
-
-    assert.ok(press(app, 'g'), `g on worktree ${JSON.stringify(worktree)}`)
-    assert.equal(app.elements.get('modal').open, true)
-    assert.equal(app.elements.get('modal-text').textContent, 'Terminals open only in a linked worktree.')
-    closeModal(app, '')
-
-    const button = { dataset: { action: 'lazygit' }, closest: () => ({ dataset: { dir: shown.dir } }) }
-    const target = { closest: (selector) => (selector === 'button[data-action]' ? button : null) }
-    app.elements.get('list').dispatch('click', { target })
-    assert.equal(app.elements.get('modal').open, true)
-    assert.equal(app.elements.get('modal-text').textContent, 'Terminals open only in a linked worktree.')
-
-    assert.equal(app.context.location.hash, '#/sessions')
-    assert.equal(sockets.length, 0)
-  }
-})
 
 // Returns a dashboard on the item of `s1` of the worktree page of `worktreePath`, after one poll of an api that lists `sessions` and answers `api/repos` with `reposReply()`, with fake terminal classes, the instances they create and the URLs it posts.
 async function sessionItemApp(sessions = [worktreeSession], reposReply = undefined) {
@@ -4456,43 +4180,11 @@ test('g with unsaved editor changes asks to discard first', async () => {
   assert.deepEqual(tabNames(app), ['lazygit*'])
 })
 
-test('a click or Enter on a Sessions row shows the worktree page with that session', async () => {
-  const { app } = await sessionsListApp()
-  navigate(app, '#/o/r/main/s1')
-  await settle()
-
-  assert.deepEqual(currentBarLinks(app), ['#/o/r/main/s1'])
-  assert.ok(pageIds(app).includes('timeline'))
-
-  navigate(app, '#/sessions')
-  assert.ok(press(app, 'Enter'))
-  assert.equal(app.context.location.hash, '#/o/r/main/s1')
-  app.window.dispatch('hashchange')
-  await settle()
-  assert.deepEqual(currentBarLinks(app), ['#/o/r/main/s1'])
-})
-
 const otherSession = sessionAt('s2', worktreePath)
 
-test('back from a page entered from the Sessions tab returns there', async () => {
-  for (const [key, modifiers] of [['Escape'], ['l'], ['[', { metaKey: true }]]) {
-    const { app } = await worktreeApp(worktreePath, [worktreeSession, otherSession])
-    navigate(app, '#/sessions')
-    navigate(app, '#/o/r/main/s1')
-    await settle()
-    navigate(app, worktreeHashOf(worktreePath))
-    navigate(app, '#/o/r/main/s2')
-    await settle()
-
-    assert.ok(press(app, key, modifiers), `${key} is taken`)
-    assert.equal(app.context.location.hash, '#/sessions')
-    assert.equal(app.run('selectedDir'), otherSession.dir)
-  }
-})
-
-test('back from a page entered from the Terminals tab goes to the home page', async () => {
+test('back from a page entered from the home page goes to the home page', async () => {
   const { app } = await worktreeApp(worktreePath, [worktreeSession])
-  navigate(app, '#/terminals')
+  navigate(app, '#/')
   navigate(app, worktreeHashOf(worktreePath))
   navigate(app, '#/o/r/main/s1')
   await settle()
@@ -4503,8 +4195,7 @@ test('back from a page entered from the Terminals tab goes to the home page', as
 
 test('files and items of the same page keep the origin', async () => {
   const { app } = await worktreeApp(worktreePath, [worktreeSession])
-  navigate(app, '#/sessions')
-  app.run('selectedDir = null')
+  navigate(app, prsHashOf(mainPath))
   navigate(app, '#/o/r/main/s1')
   await settle()
   navigate(app, '#/o/r/main/s1/spec.md')
@@ -4512,16 +4203,15 @@ test('files and items of the same page keep the origin', async () => {
   navigate(app, worktreeHashOf(worktreePath))
 
   assert.ok(press(app, 'Escape'))
-  assert.equal(app.context.location.hash, '#/sessions')
-  assert.equal(app.run('selectedDir'), worktreeSession.dir)
+  assert.equal(app.context.location.hash, prsHashOf(mainPath))
 })
 
 test('a page entered again from another page takes the new origin', async () => {
   const { app } = await worktreeApp(worktreePath, [worktreeSession])
-  navigate(app, '#/sessions')
+  navigate(app, prsHashOf(mainPath))
   navigate(app, '#/o/r/main/s1')
   await settle()
-  navigate(app, '#/terminals')
+  navigate(app, '#/')
   navigate(app, '#/o/r/main/s1')
   await settle()
 
@@ -4703,6 +4393,375 @@ test('a worktree row without a PR shows the terminal mark and the session mark o
   app.run(`worktreeTerms.set(${JSON.stringify(worktree.path)}, { tabs: [{ state: 'idle' }], active: null, shells: 0 })`)
   app.run(`state.sessions = [{ id: 's1', worktree: ${JSON.stringify(`${worktree.path}/`)}, stage: 'implement' }]`)
   assert.deepEqual(marks(), ['term-idle: Terminal: idle', 'session-ongoing: Sessions ongoing: s1 implement'])
+})
+
+const brokenPath = '/s/x/broken'
+
+// The repos of the home page: `selectRepos`, then a checkout with an error.
+const tileRepos = { error: null, repos: [...selectRepos.repos, { org: 'x', repo: 'broken', path: brokenPath, branch: null, error: 'not a git checkout', worktrees: [] }] }
+
+// The GitHub data of `akka/sdk`.
+const sdkGithub = { name: 'akka-javasdk', version: 'v3.4.1', prs: 3, error: null, fetchedAt: '2026-12-05T08:00:00Z' }
+
+// Returns the path that the URL `url` names after `prefix`, or null when `url` does not start with `prefix`.
+const pathAfter = (url, prefix) => (url.startsWith(prefix) ? decodeURIComponent(url.slice(prefix.length)) : null)
+
+// Returns a dashboard on `hash` after one poll, and the `[command, args]` of each invoke in the app when `inApp` is set.
+// It answers `api/repos` with `repos`, `api/repos/github/cached?path=…` with the entry of `cached` for the path or null, and `api/repos/github?path=…` with `fresh(path)`.
+async function tilesApp({ cached = { [sdkMain]: sdkGithub }, fresh = () => response('', false, { status: 404 }), repos = tileRepos, hash = '#/', inApp = false } = {}) {
+  const invoked = []
+  const invoke = async (command, args) => {
+    invoked.push([command, plain(args)])
+  }
+
+  const app = dashboard({
+    hash,
+    tauri: inApp ? { core: { invoke } } : undefined,
+    fetcher: (url) => {
+      if (url === 'api/repos') return response(JSON.stringify(repos))
+      if (url === 'api/sessions') return sessionsReply([])
+
+      const cachedPath = pathAfter(url, 'api/repos/github/cached?path=')
+      if (cachedPath !== null) return response(JSON.stringify(cached[cachedPath] ?? null))
+
+      const freshPath = pathAfter(url, 'api/repos/github?path=')
+      if (freshPath !== null) return fresh(freshPath)
+      return response('', false, { status: 404 })
+    },
+  })
+  await app.run('poll()')
+  await settle()
+  return { app, invoked }
+}
+
+// Returns the repo tiles of the home page, each with its path, its text, its marks and its HTML.
+function repoTiles(app) {
+  return app.elements.get('dashboard').innerHTML.split(/<div class="repo-tile(?: broken)?" /).slice(1).map((html) => ({
+    path: unescapeHtml(html.match(/^data-path="([^"]*)"/)[1]),
+    text: textOf(`<div ${html}`),
+    marks: marksOf(html),
+    html,
+  }))
+}
+
+// Clicks the tile of `path` with `modifiers`, on its button `action` when `action` is set.
+function clickTile(app, path, action = null, modifiers = {}) {
+  const found = { '.repo-tile': { dataset: { path } }, 'button[data-action]': action === null ? null : { dataset: { action } } }
+  const target = { closest: (selector) => found[selector] ?? null }
+  app.elements.get('dashboard').dispatch('click', { target, ...modifiers })
+}
+
+// Returns the URLs of the GitHub route of the repos that the dashboard fetched.
+const repoGithubCalls = (app) => app.calls.filter((url) => url.startsWith('api/repos/github?'))
+
+test('the root route shows the repo dashboard in the app and in a browser', async () => {
+  for (const inApp of [false, true]) {
+    for (const hash of ['', '#/']) {
+      const { app } = await tilesApp({ hash, inApp })
+
+      assert.deepEqual(pageIds(app), ['dashboard'], `${JSON.stringify(hash)}, in the app: ${inApp}`)
+      assert.match(app.elements.get('dashboard').innerHTML, /^<div class="repo-tiles">/)
+      assert.equal(repoTiles(app).length, 3)
+    }
+  }
+
+  assert.match(html, /\.repo-tiles \{\s*display: grid;\s*grid-template-columns: repeat\(auto-fill, minmax\(18em, 1fr\)\);/)
+})
+
+test('tiles follow the config order and show name, key, version and counts', async () => {
+  const orGithub = { name: 'or-on-github', version: 'v1', prs: 1, error: null, fetchedAt: '2026-12-05T08:00:00Z' }
+  const { app } = await tilesApp({ cached: { [sdkMain]: sdkGithub, [orMain]: orGithub } })
+  app.run(`state.sessions = [{ id: 's1', worktree: ${JSON.stringify(pathA)}, stage: 'implement' }, { id: 's2', worktree: ${JSON.stringify(pathB)}, stage: 'done' }, { id: 's3', worktree: ${JSON.stringify(sdkMain)}, stage: 'verify' }]`)
+  app.run(`worktreeTerms.set(${JSON.stringify(pathA)}, { tabs: [{ state: 'idle' }, { state: 'busy' }], active: null, shells: 0 })`)
+  app.run(`worktreeTerms.set(${JSON.stringify(sdkMain)}, { tabs: [{ state: 'idle' }], active: null, shells: 0 })`)
+  app.run('render()')
+
+  const [sdk, or, broken] = repoTiles(app)
+  assert.deepEqual([sdk.path, or.path, broken.path], [sdkMain, orMain, brokenPath])
+  assert.equal(sdk.text, 'akka-javasdk akka/sdk v3.4.1 3 PRs 2 worktrees 2 sessions 3 terminals')
+  assert.equal(or.text, 'or-on-github o/r v1 1 PR 1 worktree 0 sessions 0 terminals')
+  assert.match(sdk.html, /<div class="title">akka-javasdk<\/div>\s*<div class="key">akka\/sdk<\/div>/)
+  assert.match(sdk.html, /<div class="version">v3\.4\.1<\/div>/)
+  assert.deepEqual(app.calls.filter((url) => url.startsWith('api/repos/github/cached?')), [sdkMain, orMain].map((path) => `api/repos/github/cached?path=${encodeURIComponent(path)}`))
+})
+
+test('a tile shows the config repo name until the GitHub data loads', async () => {
+  let release
+  const { app } = await tilesApp({ cached: {}, fresh: () => new Promise((resolve) => { release = resolve }) })
+  assert.equal(repoTiles(app)[0].text, 'sdk akka/sdk – PRs 2 worktrees 0 sessions 0 terminals')
+
+  clickTile(app, sdkMain, 'refresh')
+  assert.equal(repoTiles(app)[0].text, 'sdk akka/sdk – PRs 2 worktrees 0 sessions 0 terminals refreshing…')
+
+  release(response(JSON.stringify(sdkGithub)))
+  await settle()
+  assert.equal(repoTiles(app)[0].text, 'akka-javasdk akka/sdk v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals')
+})
+
+test('a tile without a version shows no version', async () => {
+  const { app } = await tilesApp({ cached: { [sdkMain]: { ...sdkGithub, version: null } } })
+  const [sdk] = repoTiles(app)
+
+  assert.equal(sdk.text, 'akka-javasdk akka/sdk 3 PRs 2 worktrees 0 sessions 0 terminals')
+  assert.doesNotMatch(sdk.html, /class="version"|class="config-error"/)
+})
+
+test('a tile shows the GitHub error, and a failed refresh keeps its values', async () => {
+  let reply = response(JSON.stringify({ ...sdkGithub, error: 'gh: not logged in' }))
+  const { app } = await tilesApp({ fresh: () => reply })
+
+  clickTile(app, sdkMain, 'refresh')
+  await settle()
+  assert.equal(repoTiles(app)[0].text, 'akka-javasdk akka/sdk v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals gh: not logged in')
+  assert.match(repoTiles(app)[0].html, /<div class="config-error">gh: not logged in<\/div>/)
+
+  reply = response('', false, { status: 500 })
+  clickTile(app, sdkMain, 'refresh')
+  await settle()
+  assert.equal(repoTiles(app)[0].text, `akka-javasdk akka/sdk v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals 500 api/repos/github?path=${encodeURIComponent(sdkMain)}`)
+  assert.equal(app.run('repoGithub.get(reposState.repos[0].path).refreshing'), false)
+})
+
+test('a failed refresh with no cached values on the server keeps the shown values', async () => {
+  const { app } = await tilesApp({ fresh: () => response(JSON.stringify({ name: null, version: null, prs: null, error: 'gh: offline', fetchedAt: '2026-12-05T08:05:00Z' })) })
+  assert.equal(repoTiles(app)[0].text, 'akka-javasdk akka/sdk v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals')
+
+  clickTile(app, sdkMain, 'refresh')
+  await settle()
+  assert.equal(repoTiles(app)[0].text, 'akka-javasdk akka/sdk v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals gh: offline')
+  assert.equal(app.run('repoGithub.get(reposState.repos[0].path).fetchedAt'), '2026-12-05T08:05:00Z')
+})
+
+test('the session and terminal marks take the most urgent state', async () => {
+  const { app } = await tilesApp()
+  const marks = (index = 0) => repoTiles(app)[index].marks
+  const none = ['none: No sessions', 'none: No terminals']
+  assert.deepEqual(marks(), none)
+
+  app.run(`state.sessions = [{ id: 's1', worktree: ${JSON.stringify(pathA)}, stage: 'implement' }, { id: 's2', worktree: ${JSON.stringify(pathB)}, stage: 'done' }]`)
+  app.run(`worktreeTerms.set(${JSON.stringify(pathA)}, { tabs: [{ state: 'idle' }], active: null, shells: 0 })`)
+  app.run(`worktreeTerms.set(${JSON.stringify(sdkMain)}, { tabs: [{ state: 'busy' }], active: null, shells: 0 })`)
+  app.run('render()')
+  assert.deepEqual(marks(), ['session-ongoing: Sessions ongoing: s1 implement', 'term-busy: Terminal: busy'])
+
+  app.run(`state.sessions.push({ id: 's3', worktree: ${JSON.stringify(pathB)}, stage: 'triage', mode: 'interactive' })`)
+  app.run('render()')
+  assert.deepEqual(marks()[0], 'session-waiting: Sessions needs you: s1 implement, s3 triage')
+
+  app.run(`state.sessions.push({ id: 's4', worktree: ${JSON.stringify(sdkMain)}, stage: 'blocked' })`)
+  app.run(`worktreeTerms.set(${JSON.stringify(pathB)}, { tabs: [{ state: 'attention' }], active: null, shells: 0 })`)
+  app.run('render()')
+  assert.deepEqual(marks(), ['session-blocked: Sessions blocked: s4 blocked, s1 implement, s3 triage', 'term-attention: Terminal: needs you'])
+  assert.deepEqual(marks(1), none)
+
+  assert.match(html, /\.pr-mark\.none \{ color: var\(--muted\); \}/)
+})
+
+test('a tile click opens the PRs page and a command click opens its window', async () => {
+  const { app: browser } = await tilesApp()
+  clickTile(browser, sdkMain)
+  assert.equal(browser.context.location.hash, prsHashOf(sdkMain))
+
+  const { app: commanded } = await tilesApp()
+  clickTile(commanded, orMain, null, { metaKey: true })
+  assert.equal(commanded.context.location.hash, prsHashOf(orMain), 'a command click in a browser opens the page in place')
+
+  const { app, invoked } = await tilesApp({ inApp: true })
+  clickTile(app, orMain, null, { metaKey: true })
+  await settle()
+  assert.deepEqual(invoked, [['open_window', { hash: prsHashOf(orMain) }]])
+  assert.equal(app.context.location.hash, '#/')
+
+  clickTile(app, orMain)
+  assert.equal(app.context.location.hash, prsHashOf(orMain))
+})
+
+test('tile buttons do not navigate', async () => {
+  const { app } = await tilesApp({ fresh: () => response(JSON.stringify(sdkGithub)) })
+  const [sdk] = repoTiles(app)
+  assert.match(sdk.html, /data-action="refresh" title="Refresh"/)
+  assert.match(sdk.html, /data-action="new-worktree" title="Create a worktree"/)
+
+  clickTile(app, sdkMain, 'refresh')
+  await settle()
+  assert.deepEqual(repoGithubCalls(app), [`api/repos/github?path=${encodeURIComponent(sdkMain)}`])
+  assert.equal(app.context.location.hash, '#/')
+
+  clickTile(app, sdkMain, 'new-worktree')
+  assert.equal(app.elements.get('modal').open, true)
+  assert.equal(app.elements.get('modal-text').textContent, 'Name of the new worktree of akka/sdk')
+  assert.equal(app.context.location.hash, '#/')
+})
+
+test('an error tile has no buttons', async () => {
+  const { app } = await tilesApp()
+  const broken = repoTiles(app)[2]
+
+  assert.equal(broken.text, 'broken x/broken not a git checkout')
+  assert.match(broken.html, /<div class="config-error">not a git checkout<\/div>/)
+  assert.doesNotMatch(broken.html, /<button|class="counts"|class="version"/)
+  assert.ok(!app.calls.includes(`api/repos/github/cached?path=${encodeURIComponent(brokenPath)}`))
+})
+
+test('an error tile opens no page', async () => {
+  const { app: browser } = await tilesApp()
+  assert.match(browser.elements.get('dashboard').innerHTML, new RegExp(`<div class="repo-tile broken" data-path="${brokenPath}">`))
+  assert.doesNotMatch(browser.elements.get('dashboard').innerHTML, new RegExp(`<div class="repo-tile broken" data-path="${sdkMain}">`))
+
+  clickTile(browser, brokenPath)
+  clickTile(browser, brokenPath, null, { metaKey: true })
+  assert.equal(browser.context.location.hash, '#/')
+
+  const { app, invoked } = await tilesApp({ inApp: true })
+  clickTile(app, brokenPath)
+  clickTile(app, brokenPath, null, { metaKey: true })
+  await settle()
+  assert.deepEqual(invoked, [])
+  assert.equal(app.context.location.hash, '#/')
+
+  assert.match(html, /\.repo-tile\.broken \{ cursor: default; \}/)
+  assert.match(html, /\.repo-tile\.broken:hover \{ border-color: var\(--line\); \}/)
+})
+
+// Returns the URL of the GitHub route of the repo at `path`.
+const freshUrl = (path) => `api/repos/github?path=${encodeURIComponent(path)}`
+
+// Returns a reply of the GitHub route fetched now.
+const freshNow = () => response(JSON.stringify({ ...sdkGithub, fetchedAt: new Date().toISOString() }))
+
+// Sets the GitHub data of the repo at `path` as fetched at `ms`, and as refreshing when `refreshing` is set.
+function setGithub(app, path, ms, refreshing = false) {
+  const github = { ...sdkGithub, fetchedAt: new Date(ms).toISOString(), refreshing }
+  app.run(`repoGithub.set(${JSON.stringify(path)}, ${JSON.stringify(github)})`)
+}
+
+// Runs one poll of `app` and waits for its fetches.
+async function pollOnce(app) {
+  await app.run('poll()')
+  await settle()
+}
+
+test('a repo is due without data or after five minutes', async () => {
+  const { app } = await tilesApp({ cached: {} })
+  const now = Date.now()
+  const nextDue = () => app.run(`nextDueRepo(reposState.repos, ${now})`)
+  assert.equal(nextDue(), sdkMain)
+
+  setGithub(app, sdkMain, now - 299999)
+  setGithub(app, orMain, now - 300000)
+  assert.equal(nextDue(), orMain)
+
+  setGithub(app, orMain, now - 299999)
+  assert.equal(nextDue(), null)
+})
+
+test('the scheduler picks due repos in config order', async () => {
+  const { app } = await tilesApp({ cached: {}, fresh: freshNow })
+  assert.equal(app.run(`nextDueRepo([...reposState.repos].reverse(), ${Date.now()})`), orMain)
+
+  for (let i = 0; i < 3; i += 1) {
+    app.run('lastRefreshEnded -= REPO_REFRESH_GAP_MS')
+    await pollOnce(app)
+  }
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain), freshUrl(orMain)])
+})
+
+test('the scheduler waits for the cached data to load', async () => {
+  const { app } = await tilesApp({ cached: { [sdkMain]: { ...sdkGithub, fetchedAt: new Date().toISOString() } }, fresh: freshNow })
+  assert.deepEqual(repoGithubCalls(app), [])
+  assert.equal(repoTiles(app)[0].text, 'akka-javasdk akka/sdk v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals')
+
+  await pollOnce(app)
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(orMain)])
+})
+
+test('the scheduler waits three seconds after a refresh ends', async () => {
+  const { app } = await tilesApp({ cached: {}, fresh: freshNow })
+  await pollOnce(app)
+  await pollOnce(app)
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain)])
+
+  const now = Date.now()
+  app.run(`lastRefreshEnded = ${now - 2999}`)
+  assert.equal(app.run(`nextDueRepo(reposState.repos, ${now})`), null)
+
+  app.run(`lastRefreshEnded = ${now - 3000}`)
+  assert.equal(app.run(`nextDueRepo(reposState.repos, ${now})`), orMain)
+})
+
+test('only one scheduled refresh runs at a time', async () => {
+  const releases = []
+  const { app } = await tilesApp({ cached: {}, fresh: () => new Promise((resolve) => releases.push(resolve)) })
+  await pollOnce(app)
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain)])
+  assert.equal(app.run('repoGithub.get(reposState.repos[0].path).refreshing'), true)
+
+  assert.equal(app.run(`nextDueRepo(reposState.repos, ${Date.now()})`), null)
+  app.run('tickRepoRefresh()')
+  await settle()
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain)])
+
+  releases[0](freshNow())
+  await settle()
+  app.run('lastRefreshEnded -= REPO_REFRESH_GAP_MS')
+  app.run('tickRepoRefresh()')
+  await settle()
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain), freshUrl(orMain)])
+})
+
+test('the scheduler skips repos with an error', async () => {
+  const { app } = await tilesApp({ cached: {}, fresh: freshNow })
+  const now = Date.now()
+  assert.equal(app.run(`nextDueRepo(reposState.repos.slice(2), ${now})`), null)
+
+  setGithub(app, sdkMain, now)
+  setGithub(app, orMain, now)
+  assert.equal(app.run(`nextDueRepo(reposState.repos, ${now})`), null)
+
+  app.run('tickRepoRefresh()')
+  await settle()
+  assert.deepEqual(repoGithubCalls(app), [])
+})
+
+test('the scheduler refreshes only on the visible dashboard', async () => {
+  const { app } = await tilesApp({ cached: {}, fresh: freshNow })
+  app.context.location.hash = prsHashOf(sdkMain)
+  app.run('tickRepoRefresh()')
+  await settle()
+  assert.deepEqual(repoGithubCalls(app), [], 'on the PRs page')
+
+  app.context.location.hash = '#/'
+  app.context.document.visibilityState = 'hidden'
+  app.run('tickRepoRefresh()')
+  await settle()
+  assert.deepEqual(repoGithubCalls(app), [], 'while hidden')
+
+  app.context.document.visibilityState = 'visible'
+  app.run('tickRepoRefresh()')
+  await settle()
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain)])
+})
+
+test('the refresh button does nothing while its repo refreshes', async () => {
+  const releases = []
+  const { app } = await tilesApp({ cached: {}, fresh: () => new Promise((resolve) => releases.push(resolve)) })
+  await pollOnce(app)
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain)])
+
+  clickTile(app, sdkMain, 'refresh')
+  await settle()
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain)])
+
+  clickTile(app, orMain, 'refresh')
+  await settle()
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain), freshUrl(orMain)], 'another repo refreshes at once')
+
+  releases[0](freshNow())
+  releases[1](freshNow())
+  await settle()
+  clickTile(app, sdkMain, 'refresh')
+  await settle()
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain), freshUrl(orMain), freshUrl(sdkMain)], 'the button skips the gap')
 })
 
 test('the PR list shows checked-out PRs, then open PRs without reviews, then open PRs with reviews, then drafts', async () => {
@@ -4903,7 +4962,7 @@ test('leaving and reopening the PRs page fetches again', async () => {
   press(app, 'ArrowDown')
   typePrFilter(app, 'fix')
 
-  navigate(app, '#/sessions')
+  navigate(app, '#/')
   assert.equal(app.run('prsState'), null)
   assert.equal(app.run('selectedItem'), null)
   assert.equal(app.run('prFilter'), '')
@@ -4916,7 +4975,7 @@ test('leaving and reopening the PRs page fetches again', async () => {
 
   const releases = []
   const late = await prsApp(prPageRepos, () => new Promise((resolve) => releases.push(resolve)))
-  navigate(late, '#/sessions')
+  navigate(late, '#/')
   navigate(late, prsHashOf(sdkMain))
   releases[1](prsJson([prList[1]])())
   await settle()
@@ -4925,11 +4984,11 @@ test('leaving and reopening the PRs page fetches again', async () => {
   assert.deepEqual(prNumbers(late), [7], 'a reply for a page left meanwhile is dropped')
 
   const another = await prsApp(prPageRepos, () => new Promise((resolve) => releases.push(resolve)))
-  navigate(another, '#/sessions')
+  navigate(another, '#/')
   releases[2](prsJson(prList)())
   await settle()
   assert.equal(another.run('prsState'), null)
-  assert.match(another.elements.get('page').innerHTML, /No sessions yet\./)
+  assert.match(another.elements.get('dashboard').innerHTML, /class="repo-tiles"/)
 })
 
 test('arrow keys select PRs and stop at the ends', async () => {
@@ -5514,10 +5573,10 @@ test('leaving the PRs page during a checkout stays where the user went', async (
     press(app, 'ArrowDown')
 
     assert.ok(press(app, key), `${key} is taken`)
-    navigate(app, '#/sessions')
+    navigate(app, '#/')
     await finishCheckout(stubs)
-    assert.deepEqual(reposHashes, [prsHashOf(sdkMain), '#/sessions'])
-    assert.equal(app.context.location.hash, '#/sessions')
+    assert.deepEqual(reposHashes, [prsHashOf(sdkMain), '#/'])
+    assert.equal(app.context.location.hash, '#/')
     assert.equal(sockets.length, 0)
   }
 
@@ -5526,10 +5585,10 @@ test('leaving the PRs page during a checkout stays where the user went', async (
   press(app, 'ArrowDown')
 
   assert.ok(press(app, 'e'))
-  navigate(app, '#/sessions')
+  navigate(app, '#/')
   await finishCheckout(stubs)
   assert.deepEqual(posts, [checkoutUrl(12), `api/open/zed?path=${encodedFixLogin}`])
-  assert.equal(app.context.location.hash, '#/sessions')
+  assert.equal(app.context.location.hash, '#/')
 })
 
 // Returns the view URL of PR `number` of `sdkMain`.
@@ -5627,7 +5686,7 @@ test('a worktree page opened another way returns to the home page', async () => 
   await settle()
   app.window.dispatch('hashchange')
 
-  navigate(app, '#/terminals')
+  navigate(app, '#/')
   navigate(app, worktreeHashOf(fixLogin.path))
   assert.ok(press(app, 'Escape'))
   assert.equal(app.context.location.hash, '#/')
@@ -6082,7 +6141,7 @@ test('the main window keeps the header and every route', () => {
   assert.ok(!app.elements.get('board-header').hidden)
   assert.ok(!app.elements.get('board-footer').hidden)
   assert.equal(app.run('standaloneRoot'), null)
-  assert.equal(scoped(app, '#/sessions'), true)
+  assert.equal(scoped(app, prsHashOf(mainPath)), true)
   assert.equal(app.run('backTarget("#/")'), '#/')
 })
 
@@ -6189,7 +6248,7 @@ test('the new-window icon opens a main-window worktree page standalone before re
   await settle()
   assert.equal(app.context.location.hash, '#/')
   app.window.dispatch('hashchange')
-  assert.deepEqual(pageIds(app), ['github-toolbar', 'github-view'])
+  assert.deepEqual(pageIds(app), ['dashboard'])
   assert.deepEqual(opened, [hash])
 })
 
@@ -6236,7 +6295,7 @@ test('the new-window icon and Cmd+N apply only to worktree pages of the main app
   const opened = []
   const tauri = { core: { invoke: async (command) => { opened.push(command) } } }
   app.window.__TAURI__ = tauri
-  for (const hash of ['#/', '#/sessions', '#/terminals', prsHashOf(mainPath)]) {
+  for (const hash of ['#/', prsHashOf(mainPath)]) {
     navigate(app, hash)
     assert.equal(press(app, 'n', cmd), false, hash)
     menu(app, 'go-detach')
@@ -6269,10 +6328,10 @@ test('detaching a worktree leaves a page visited while opening it in place', asy
   app.window.__TAURI__ = { core: { invoke: () => new Promise((resolve) => { finish = resolve }) } }
 
   clickCard(app, 'detach')
-  navigate(app, '#/sessions')
+  navigate(app, prsHashOf(mainPath))
   finish()
   await settle()
-  assert.equal(app.context.location.hash, '#/sessions')
+  assert.equal(app.context.location.hash, prsHashOf(mainPath))
 })
 
 test('a worktree root allows its page and its sessions only', async () => {
@@ -6282,7 +6341,7 @@ test('a worktree root allows its page and its sessions only', async () => {
   for (const hash of [worktreeHashOf(worktreePath), '#/o/r/main/s1', '#/o/r/main/s1/spec.md']) {
     assert.equal(scoped(app, hash), true, hash)
   }
-  for (const hash of ['#/', '#/sessions', '#/terminals', worktreeHashOf(mainPath), '#/o/r/main/s3', prsHashOf(mainPath)]) {
+  for (const hash of ['#/', worktreeHashOf(mainPath), '#/o/r/main/s3', prsHashOf(mainPath)]) {
     assert.equal(scoped(app, hash), false, hash)
   }
 })
@@ -6303,7 +6362,7 @@ test("a session root allows its worktree page and that worktree's sessions", asy
   for (const hash of ['#/o/r/main/s1', worktreeHashOf(worktreePath), '#/o/r/main/s2']) {
     assert.equal(scoped(app, hash), true, hash)
   }
-  for (const hash of ['#/', '#/sessions', worktreeHashOf(mainPath), '#/o/r/main/s3']) {
+  for (const hash of ['#/', worktreeHashOf(mainPath), '#/o/r/main/s3']) {
     assert.equal(scoped(app, hash), false, hash)
   }
 })
@@ -6329,7 +6388,7 @@ test('an out-of-scope hash change restores the shown page', async () => {
   const root = worktreeHashOf(worktreePath)
   const app = await standaloneApp(root, [worktreeSession])
 
-  navigate(app, '#/sessions')
+  navigate(app, '#/')
   assert.equal(app.context.location.hash, root)
   assert.equal(app.run('shownHash'), root)
 
@@ -6388,7 +6447,7 @@ test('a standalone PR window keeps other pages out of scope', async () => {
   const root = prHash(sdkMain, 12)
   const app = await standaloneApp(root, [], prPageRepos, prsJson(prList))
 
-  for (const hash of [prsHashOf(sdkMain), prHash(sdkMain, 7), '#/sessions']) {
+  for (const hash of [prsHashOf(sdkMain), prHash(sdkMain, 7), '#/']) {
     navigate(app, hash)
     assert.equal(app.context.location.hash, root, hash)
     assert.equal(app.run('shownHash'), root, hash)
@@ -6496,31 +6555,6 @@ test('the main window never sets a title', async () => {
   await settle()
   assert.equal(app.run('standaloneTitle()'), null)
   assert.deepEqual(titles, [])
-})
-
-test('Cmd+click on a sessions page row opens the session in a new app window', async () => {
-  const app = await reposApp(worktreeRepos, [worktreeSession], '#/sessions')
-  const opened = appOpener(app)
-
-  assert.ok(clickRow(app, 'card', '#/o/r/main/s1', { metaKey: true }, 'list'))
-  await settle()
-
-  assert.deepEqual(opened, ['#/o/r/main/s1'])
-  assert.equal(app.context.location.hash, '#/sessions')
-})
-
-test('a plain click on a sessions page row follows its link in the same window', async () => {
-  const app = await reposApp(worktreeRepos, [worktreeSession])
-  const opened = appOpener(app)
-
-  assert.equal(clickRow(app, 'card', '#/o/r/main/s1'), false)
-  assert.deepEqual(opened, [])
-})
-
-test('Cmd+click on a sessions page row in a browser keeps the browser behaviour', async () => {
-  const app = await reposApp(worktreeRepos, [worktreeSession])
-
-  assert.equal(clickRow(app, 'card', '#/o/r/main/s1', { metaKey: true }), false)
 })
 
 // Clicks the bar item link `href` with `modifiers`, and returns true when the page prevented the default.
@@ -6889,17 +6923,10 @@ test('leaving the page during a creation stays where the user went', async () =>
   press(app, 'b')
   enterName(app, 'fix-it')
   await settle()
-  navigate(app, '#/sessions')
+  navigate(app, '#/')
   await finishCreate(stubs)
 
-  assert.equal(app.context.location.hash, '#/sessions')
-})
-
-test('archiving a session from the Sessions tab stays there', async () => {
-  const { app } = await sessionsListApp()
-
-  await archive(app, worktreeSession)
-  assert.equal(app.context.location.hash, '#/sessions')
+  assert.equal(app.context.location.hash, '#/')
 })
 
 // The `api/worktrees/remove` URL of `pathA`.
@@ -7099,10 +7126,10 @@ test('leaving the page during a removal stays where the user went', async () => 
 
   press(app, 'd')
   await confirmRemoval(app)
-  navigate(app, '#/sessions')
+  navigate(app, '#/')
   await finishRemoval(stubs)
 
-  assert.equal(app.context.location.hash, '#/sessions')
+  assert.equal(app.context.location.hash, '#/')
 })
 
 test('removing the worktree of a standalone window closes it', async () => {
@@ -7324,7 +7351,7 @@ test('a tab with no match has no selection and Enter does nothing', async () => 
   assert.equal(jumpText(app), 'No match.')
   assert.equal(app.run('jump.selected'), null)
   assert.equal(press(app, 'Enter'), false)
-  assert.equal(app.context.location.hash, '#/sessions')
+  assert.equal(app.context.location.hash, '#/')
 })
 
 test('Shift+Cmd+] with the pop-up closed still shows the next terminal tab', async () => {
@@ -7346,7 +7373,7 @@ test('Esc and a native close clear the pop-up', async () => {
   assert.ok(press(app, 'Escape'))
   assert.equal(app.run('jump'), null)
   assert.equal(jumpDialog(app).open, false)
-  assert.equal(app.context.location.hash, '#/sessions')
+  assert.equal(app.context.location.hash, '#/')
 
   press(app, 'b', shift)
   jumpDialog(app).close()
@@ -7422,28 +7449,26 @@ test('the pop-up row and the bar item color their square', async () => {
   assert.match(html, /\.term-busy \{ color: var\(--ink-2\); \}/)
 })
 
-test('the header and pop-up Terminals tabs show ⚠ while a tab needs attention', async () => {
+test('the header alert and the pop-up Terminals tab show ⚠ while a tab needs attention', async () => {
   let running = [shellOnServer, { ...claudeOnServer, state: 'attention' }]
   const { app } = await worktreeApp(worktreePath, [], undefined, () => terminalsReply(running))
   const alert = '<span class="term-attention" title="needs you">⚠</span>'
-  const headerText = () => textOf(app.elements.get('tabs').innerHTML)
   press(app, 'b', shift)
 
-  assert.ok(app.elements.get('tabs').innerHTML.includes(`>Terminals ${alert}</a>`))
+  assert.equal(app.elements.get('alert').innerHTML, ` ${alert}`)
   assert.ok(app.elements.get('jump-tabs').innerHTML.includes(`>Terminals ${alert}</button>`))
-  assert.equal(headerText(), 'Sessions Terminals ⚠')
   assert.equal(jumpTabsText(app), 'Branches Worktrees Terminals ⚠')
 
   running = [shellOnServer, { ...claudeOnServer, state: 'idle' }]
   await app.run('poll()')
-  assert.equal(headerText(), 'Sessions Terminals')
+  assert.equal(app.elements.get('alert').innerHTML, '')
   assert.equal(jumpTabsText(app), 'Branches Worktrees Terminals')
 })
 
 test('closing a tab in attention drops the red marks', async () => {
   const { app } = await runningApp([shellOnServer, { ...claudeOnServer, state: 'attention' }])
   const [, claude] = tabsOf(app)
-  const parts = ['tabs', 'jump-tabs', 'jump-list', 'worktree-bar', 'term-tabs']
+  const parts = ['alert', 'jump-tabs', 'jump-list', 'worktree-bar', 'term-tabs']
   const marked = () => parts.filter((id) => /term-attention|⚠/.test(app.elements.get(id).innerHTML))
   press(app, 'w', shift)
   assert.deepEqual(marked(), parts)
@@ -7453,8 +7478,8 @@ test('closing a tab in attention drops the red marks', async () => {
   assert.deepEqual(marked(), [])
 
   press(app, 'Escape')
-  navigate(app, '#/terminals')
-  assert.doesNotMatch(app.elements.get('page').innerHTML, /term-attention/)
+  navigate(app, '#/')
+  assert.doesNotMatch(app.elements.get('dashboard').innerHTML, /term-attention/)
 })
 
 test('the pop-up shortcuts open the pop-up from a terminal tab and from the editor', async () => {
@@ -7527,7 +7552,7 @@ test('the modal above the pop-up keeps its keys', async () => {
   assert.equal(press(app, 'Enter'), false)
   assert.equal(press(app, 'Enter', cmd), false)
   await settle()
-  assert.equal(app.context.location.hash, '#/sessions')
+  assert.equal(app.context.location.hash, '#/')
   assert.deepEqual(opened, [])
 
   assert.equal(press(app, 'Escape'), false)
@@ -7668,7 +7693,7 @@ test('Cmd+Enter in the main window opens the row in its own window', async () =>
   await settle()
 
   assert.deepEqual(opened, [worktreeHashOf(pathA)])
-  assert.equal(app.context.location.hash, '#/sessions')
+  assert.equal(app.context.location.hash, '#/')
   assert.equal(app.run('jump'), null)
   assert.equal(jumpDialog(app).open, false)
 })
@@ -7704,7 +7729,7 @@ test('the shortcuts dialog lists the pop-up shortcuts', () => {
   app.context.location.hash = '#/'
   press(app, '?', { shiftKey: true })
 
-  assert.match(shortcutsText(app), /^Everywhere \? Show or hide the shortcuts ⌘ click Open a row or bar item in a new window ⇧⌘B Open the pop-up on Branches ⇧⌘W Open the pop-up on Worktrees ⇧⌘T Open the pop-up on Terminals ⇧⌘G Open the GitHub pop-up ⌘= ⌘- Make the text of the shown tab bigger or smaller Pop-up /)
+  assert.match(shortcutsText(app), /^Everywhere \? Show or hide the shortcuts ⌘ click Open a repo tile, row or bar item in a new window ⇧⌘B Open the pop-up on Branches ⇧⌘W Open the pop-up on Worktrees ⇧⌘T Open the pop-up on Terminals ⇧⌘G Open the GitHub pop-up ⌘= ⌘- Make the text of the shown tab bigger or smaller Pop-up /)
 })
 
 test('the shortcuts dialog lists the pop-up tab keys', () => {
@@ -7887,7 +7912,7 @@ const githubPlaceholder = (app) => app.elements.get('github-view').textContent
 
 // Returns a dashboard in the app on `hash` after one poll, the `[command, args]` of each invoke, and the pending `api/github` fetches as `{ url, answer }`.
 // Each invoke settles as `invokeReply(command)` does, and `api/repos` lists `repos`.
-async function githubViewApp(invokeReply = async () => {}, repos = githubRepos, hash = '#/sessions') {
+async function githubViewApp(invokeReply = async () => {}, repos = githubRepos, hash = '#/') {
   const invoked = []
   const fetches = []
   const invoke = (command, args) => {
@@ -7948,7 +7973,7 @@ test('a failed fetch shows the error', async () => {
 test('leaving the route hides the view', async () => {
   const { app, invoked } = await shownGithubApp()
 
-  navigate(app, '#/sessions')
+  navigate(app, '#/')
   await settle()
   assert.deepEqual(invoked, [githubShow(githubPr), ['github_view_hide', { view: 'worktree' }]])
 
@@ -7964,7 +7989,7 @@ test('leaving the route hides the view only once the pending show settles', asyn
   }
   const { app, invoked } = await shownGithubApp(githubPr, invokeReply)
 
-  navigate(app, '#/sessions')
+  navigate(app, '#/')
   await settle()
   assert.deepEqual(invoked, [githubShow(githubPr)])
 
@@ -8092,99 +8117,13 @@ test('a text size step on the GitHub item zooms the view and stores the zoom', a
   assert.equal(app.run("localStorage.getItem('jam-board-github-zoom')"), '1.1')
 })
 
-// Returns the dashboard of `githubViewApp(invokeReply)` on the home page.
-async function homeApp(invokeReply = undefined) {
-  return githubViewApp(invokeReply, undefined, '#/')
-}
-
-// The bounds of the home view placeholder in the dashboards of `homeApp`.
-const homeBounds = githubBounds
-
-// Returns the `github_view_show` call of the home view at `bounds` and `zoom`, in a viewport that ends at the bottom of `bounds`.
-const homeShow = (bounds = homeBounds, zoom = 1) => ['github_view_show', { view: 'home', path: 'github:pulls', url: 'https://github.com/pulls', ...bounds, viewportHeight: bounds.y + bounds.height, zoom }]
-
-const homeHide = ['github_view_hide', { view: 'home' }]
-
-test('the home page holds the toolbar above the view', async () => {
-  const { app, invoked } = await homeApp()
-  await settle()
-
-  assert.deepEqual(pageIds(app), ['github-toolbar', 'github-view'])
-  assert.equal(app.elements.get('github-toolbar').innerHTML, '')
-  assert.match(app.elements.get('page').innerHTML, /^<div class="home-page"><nav class="github-toolbar" id="github-toolbar"><\/nav>/)
-  assert.deepEqual(invoked, [homeShow()])
-})
-
-test('leaving the home page hides the home view', async () => {
-  const { app, invoked } = await homeApp()
-
-  navigate(app, '#/sessions')
-  await settle()
-  assert.deepEqual(invoked, [homeShow(), homeHide])
-})
-
-test('a return to the home page sends the same key', async () => {
-  const { app, invoked, fetches } = await homeApp()
-
-  navigate(app, githubHashOf(githubWorktree))
-  fetches[0].answer(githubReply(githubPr))
-  await settle()
-  navigate(app, '#/')
-  await settle()
-
-  assert.deepEqual(invoked, [homeShow(), homeHide, githubShow(githubPr), homeShow()])
-})
-
-test('polls do not resend the home view', async () => {
-  const { app, invoked } = await homeApp()
-
-  await app.run('poll()')
-  await app.run('poll()')
-  await settle()
-  assert.deepEqual(invoked, [homeShow()])
-})
-
-test('a pop-up hides the home view and its close shows it again', async () => {
-  const { app, invoked } = await homeApp()
-  const popUps = [
-    [() => menu(app, 'go-worktrees'), () => press(app, 'Escape')],
-    [() => press(app, '?', { shiftKey: true }), () => press(app, '?', { shiftKey: true })],
-    [() => app.run('tell("Done.")'), () => closeModal(app, 'ok')],
-  ]
-
-  for (const [open, close] of popUps) {
-    open()
-    await settle()
-    assert.deepEqual(invoked.at(-1), homeHide)
-
-    close()
-    await settle()
-    assert.deepEqual(invoked.at(-1), homeShow())
-  }
-  assert.equal(invoked.length, 7)
-})
-
-test('a resize moves the home view', async () => {
-  const { app, invoked } = await homeApp()
-
-  app.geometry.pageHeight = 500
-  app.window.dispatch('resize')
-  await settle()
-  assert.deepEqual(invoked, [homeShow(), homeShow({ ...homeBounds, height: 500 })])
-
-  app.window.dispatch('resize')
-  await settle()
-  assert.equal(invoked.length, 2)
-})
-
-test('the zoom keys step the home view zoom in the app', async () => {
-  const { app, invoked } = await homeApp()
+test('the zoom keys step the board font on the home page in the app', async () => {
+  const { app, invoked } = await githubViewApp(undefined, undefined, '#/')
 
   app.run('stepTextSize(1)')
   await settle()
-  assert.deepEqual(invoked, [homeShow(), homeShow(homeBounds, 1.1)])
-  assert.equal(app.run('fontSize'), 18)
-  assert.equal(app.run("localStorage.getItem('jam-board-github-zoom')"), '1.1')
+  assert.equal(app.run('fontSize'), 19)
+  assert.deepEqual(invoked, [])
 })
 
 test('the zoom keys step the board font on the browser home page', () => {
@@ -8194,51 +8133,20 @@ test('the zoom keys step the board font on the browser home page', () => {
   assert.equal(app.run('fontSize'), 19)
 })
 
-test('session keys work on the browser home page', async () => {
-  const app = await reposApp({ error: null, repos: [] }, [session], '#/')
-
-  assert.ok(press(app, 'ArrowDown'))
-  assert.ok(press(app, 'Enter'))
-  assert.equal(app.context.location.hash, app.run('sessionHref(state.sessions[0])'))
-})
-
-test('a failed show of the home view shows its error until the home page is left', async () => {
-  const error = 'Cannot read githubSignInHosts from /home/me/.jam-factory/config.json: bad entry *okta.com'
-  let fail = true
-  const invokeReply = async (command) => {
-    if (command === 'github_view_show' && fail) throw error
-  }
-  const { app, invoked } = await homeApp(invokeReply)
-  await settle()
-
-  assert.equal(githubPlaceholder(app), error)
-  assert.deepEqual(invoked, [homeShow(), homeHide])
-
-  await app.run('poll()')
-  await settle()
-  assert.equal(invoked.length, 2)
-
-  fail = false
-  navigate(app, '#/sessions')
-  navigate(app, '#/')
-  await settle()
-  assert.equal(githubPlaceholder(app), '')
-  assert.deepEqual(invoked, [homeShow(), homeHide, homeShow()])
-})
-
-test('the shortcuts dialog has no Repos section', () => {
+test('the shortcuts dialog has no Repos, Sessions or Terminals section', () => {
   const app = dashboard()
 
-  assert.deepEqual(plain(app.run('SHORTCUTS.filter((section) => section.title === "Repos")')), [])
+  assert.deepEqual(plain(app.run('SHORTCUTS.filter((section) => ["Repos", "Sessions", "Terminals"].includes(section.title))')), [])
 })
 
 const runtimeMain = '/s/akka/runtime/main'
+const runtimeFeature = '/s/akka/runtime/feature'
 
-// The repos of the GitHub pop-up: `akka/runtime` on GitHub as `lightbend/akka-runtime`, `o/r` under its local name, and a checkout with an error.
+// The repos of the GitHub pop-up: `akka/runtime` on GitHub as `lightbend/akka-runtime` with the worktree `runtimeFeature`, `o/r` under its local name, and a checkout with an error.
 const popupRepos = {
   error: null,
   repos: [
-    { org: 'akka', repo: 'runtime', path: runtimeMain, branch: 'main', github: 'lightbend/akka-runtime', error: null, worktrees: [] },
+    { org: 'akka', repo: 'runtime', path: runtimeMain, branch: 'main', github: 'lightbend/akka-runtime', error: null, worktrees: [{ path: runtimeFeature, branch: 'feature', head: null }] },
     { org: 'o', repo: 'r', path: orMain, branch: 'main', github: 'o/r', error: null, worktrees: [] },
     { org: 'x', repo: 'broken', path: '/s/x/broken', branch: null, github: 'other/repo', error: 'not a git checkout', worktrees: [] },
   ],
@@ -8246,6 +8154,12 @@ const popupRepos = {
 
 const runtimePr = 'https://github.com/lightbend/akka-runtime/pull/12'
 const runtimeIssue = 'https://github.com/lightbend/akka-runtime/issues/45'
+const runtimeRepoUrl = 'https://github.com/lightbend/akka-runtime'
+
+// The `github_view_show` call of the GitHub item of `runtimeFeature` in the dashboards of `githubPopupApp`.
+const runtimeShow = ['github_view_show', { view: 'worktree', path: runtimeFeature, url: runtimeRepoUrl, ...githubBounds, viewportHeight: githubBounds.y + githubBounds.height, zoom: 1 }]
+
+const runtimeHide = ['github_view_hide', { view: 'worktree' }]
 
 const githubPopupDialog = (app) => app.elements.get('github-popup')
 const githubPopupText = (app) => textOf(app.elements.get('github-popup-list').innerHTML)
@@ -8258,8 +8172,8 @@ function typeGithub(app, text) {
 }
 
 // Returns a dashboard in the app on `hash` after one poll of `popupRepos`, the `[command, args]` of each invoke, and the URL of each post.
-// `reply(url)` answers each fetch but `api/repos` and `api/sessions`.
-async function githubPopupApp(reply = () => response('', false, { status: 404 }), hash = '#/') {
+// It answers `api/github` with `runtimeRepoUrl`, and `reply(url)` answers each other fetch but `api/repos` and `api/sessions`.
+async function githubPopupApp(reply = () => response('', false, { status: 404 }), hash = githubHashOf(runtimeFeature)) {
   const invoked = []
   const posts = []
   const invoke = async (command, args) => {
@@ -8267,13 +8181,14 @@ async function githubPopupApp(reply = () => response('', false, { status: 404 })
   }
 
   const app = dashboard({
-    pageTop: homeBounds.y,
-    pageHeight: homeBounds.height,
+    pageTop: githubBounds.y,
+    pageHeight: githubBounds.height,
     tauri: { core: { invoke } },
     fetcher: (url, options = {}) => {
       if (options.method === 'POST') posts.push(url)
       if (url === 'api/repos') return response(JSON.stringify(popupRepos))
       if (url === 'api/sessions') return sessionsReply([])
+      if (url.startsWith('api/github?')) return githubReply(runtimeRepoUrl)
       return reply(url)
     },
   })
@@ -8350,7 +8265,7 @@ test('the github popup opens only over a github view and above no other pop-up',
   menu(app, 'go-github')
   assert.equal(githubPopupDialog(app).open, true)
   await settle()
-  assert.deepEqual(invoked.at(-1), homeHide)
+  assert.deepEqual(invoked.at(-1), runtimeHide)
   menu(app, 'go-branches')
   assert.equal(app.run('jump'), null)
 
@@ -8358,7 +8273,7 @@ test('the github popup opens only over a github view and above no other pop-up',
   assert.equal(githubPopupDialog(app).open, false)
   assert.equal(app.run('githubPopup'), null)
   await settle()
-  assert.deepEqual(invoked.at(-1), homeShow())
+  assert.deepEqual(invoked.at(-1), runtimeShow)
 
   menu(app, 'go-github')
   assert.ok(press(app, 'g', shift), 'Shift+Cmd+G still closes the pop-up')
@@ -8383,7 +8298,7 @@ test('the github popup opens only over a github view and above no other pop-up',
   assert.notEqual(githubPopupDialog(app).open, true)
   press(app, '?', { shiftKey: true })
 
-  navigate(app, '#/sessions')
+  navigate(app, '#/')
   menu(app, 'go-github')
   assert.notEqual(githubPopupDialog(app).open, true)
 
@@ -8402,13 +8317,13 @@ test('enter on a repo row navigates the github view', async () => {
 
   assert.equal(githubPopupDialog(app).open, false)
   assert.equal(app.run('githubPopup'), null)
-  assert.deepEqual(invoked.slice(-2), [homeShow(), ['github_view_navigate', { view: 'home', url: 'https://github.com/lightbend/akka-runtime' }]])
+  assert.deepEqual(invoked.slice(-2), [runtimeShow, ['github_view_navigate', { view: 'worktree', url: runtimeRepoUrl }]])
 
   menu(app, 'go-github')
   assert.ok(press(app, 'ArrowDown'))
   assert.ok(press(app, 'Enter'))
   await settle()
-  assert.deepEqual(invoked.at(-1), ['github_view_navigate', { view: 'home', url: 'https://github.com/o/r' }])
+  assert.deepEqual(invoked.at(-1), ['github_view_navigate', { view: 'worktree', url: 'https://github.com/o/r' }])
 
   const { app: worktree, invoked: shown } = await shownGithubApp()
   worktree.run('openGithubPopup(null)')
@@ -8598,10 +8513,12 @@ test('menu bar steps do nothing under an overlay or in the editor', async () => 
 })
 
 test('menu shortcuts answer whether the page acted', async () => {
-  const { app } = await githubPopupApp()
+  const { app: home } = await githubPopupApp(undefined, '#/')
+  assert.equal(menu(home, 'go-next-bar'), false)
+  assert.equal(menu(home, 'go-previous-bar'), false)
+  assert.equal(menu(home, 'go-github', runtimePr), false)
 
-  assert.equal(menu(app, 'go-next-bar'), false)
-  assert.equal(menu(app, 'go-previous-bar'), false)
+  const { app } = await githubPopupApp()
   assert.equal(menu(app, 'go-unknown'), false)
 
   assert.equal(menu(app, 'go-branches'), true)

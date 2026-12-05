@@ -39,14 +39,12 @@ static SHOWN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 static PENDING: LazyLock<Mutex<HashMap<String, Url>>> = LazyLock::new(Mutex::default);
 
 /// The GitHub views of each board window.
-const VIEWS: [View; 2] = [View::Home, View::Worktree];
+const VIEWS: [View; 1] = [View::Worktree];
 
 /// A GitHub view of a board window.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum View {
-    /// The view of the board's main page.
-    Home,
     /// The view of a worktree's GitHub item.
     Worktree,
 }
@@ -65,16 +63,7 @@ enum Page {
 /// Returns the label of the GitHub view `view` of the window labelled `window_label`.
 fn view_label(window_label: &str, view: View) -> String {
     match view {
-        View::Home => format!("{window_label}-github-home"),
         View::Worktree => format!("{window_label}-github"),
-    }
-}
-
-/// Returns the GitHub view of a window that is not `view`.
-fn other(view: View) -> View {
-    match view {
-        View::Home => View::Worktree,
-        View::Worktree => View::Home,
     }
 }
 
@@ -94,7 +83,7 @@ fn page_state(loaded: Option<&str>, path: &str, pending: bool) -> Page {
     }
 }
 
-/// Shows the GitHub view `view` of the calling window at these logical bounds of the board page's viewport and at `zoom`, hides its other view, and loads `url` when the view is new or last loaded another path.
+/// Shows the GitHub view `view` of the calling window at these logical bounds of the board page's viewport and at `zoom`, and loads `url` when the view is new or last loaded another path.
 /// `viewport_height` is the height of the board page's viewport.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -115,8 +104,6 @@ pub async fn github_view_show(
     let origin = viewport_origin(&window, &webview, viewport_height)?;
     let position = LogicalPosition::new(origin.x + x, origin.y + y);
     let size = LogicalSize::new(width, height);
-
-    hide(&window, other(view))?;
 
     let label = view_label(window.label(), view);
     shown().insert(label.clone());
@@ -141,11 +128,7 @@ pub async fn github_view_show(
         }
         None => {
             let github = add_github_view(&window, &label, url, position, size)?;
-
-            // The first GitHub view of the window registers the cleanup of both views.
-            if github_view(&window, other(view)).is_none() {
-                forget_on_destroy(&window);
-            }
+            forget_on_destroy(&window);
 
             github
                 .set_zoom(zoom)
@@ -402,30 +385,20 @@ mod tests {
     fn each_view_has_its_own_label() {
         assert_eq!(view_label("main", View::Worktree), "main-github");
         assert_eq!(view_label("board-3", View::Worktree), "board-3-github");
-        assert_eq!(view_label("main", View::Home), "main-github-home");
-        assert_ne!(
-            view_label("main", View::Home),
-            view_label("main", View::Worktree)
-        );
-    }
-
-    #[test]
-    fn each_view_has_an_other() {
-        assert_eq!(other(View::Home), View::Worktree);
-        assert_eq!(other(View::Worktree), View::Home);
     }
 
     #[test]
     fn the_view_names_come_from_the_board() {
         assert_eq!(
-            serde_json::from_str::<View>("\"home\"").unwrap(),
-            View::Home
-        );
-        assert_eq!(
             serde_json::from_str::<View>("\"worktree\"").unwrap(),
             View::Worktree
         );
         assert!(serde_json::from_str::<View>("\"other\"").is_err());
+    }
+
+    #[test]
+    fn home_is_not_a_view() {
+        assert!(serde_json::from_str::<View>("\"home\"").is_err());
     }
 
     #[test]

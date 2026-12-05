@@ -107,19 +107,10 @@
 
   header[hidden] { display: none; }
   header h1 { margin: 0; font-family: var(--serif); font-size: 1.286rem; font-weight: 400; }
+  header h1 a { color: inherit; text-decoration: none; }
+  header h1 a:hover { color: var(--accent); }
   header .logo { width: 1.75rem; height: 1.75rem; align-self: center; margin-right: -4px; }
-
-  .tabs { display: flex; gap: 4px; }
-
-  .tab {
-    padding: 0 6px;
-    color: var(--ink-2);
-    text-decoration: none;
-    border-bottom: 2px solid transparent;
-  }
-
-  .tab:hover { color: var(--accent); }
-  .tab[aria-current="page"] { color: var(--ink); border-bottom-color: var(--accent); }
+  #alert:empty { display: none; }
 
   #status { color: var(--muted); font-size: 0.857rem; }
   #problems { color: var(--critical); padding: 0 16px; }
@@ -157,26 +148,35 @@
   .empty { color: var(--muted); }
   .config-error { color: var(--critical); }
 
-  .org-filter {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    margin-bottom: 16px;
+  .repo-tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(18em, 1fr));
+    gap: 12px;
   }
 
-  .org-filter button {
-    padding: 2px 10px;
-    color: var(--ink-2);
-    font: inherit;
-    font-size: 0.857rem;
-    background: var(--button);
+  .repo-tile {
+    display: grid;
+    align-content: start;
+    gap: 6px;
+    padding: 12px 14px;
+    background: var(--surface);
     border: 1px solid var(--line);
-    border-radius: 999px;
+    border-radius: 8px;
     cursor: pointer;
   }
 
-  .org-filter button:hover { border-color: var(--accent); }
-  .org-filter button[aria-pressed="true"] { color: var(--ink); border-color: var(--accent); }
+  .repo-tile:hover { border-color: var(--accent); }
+  .repo-tile.broken { cursor: default; }
+  .repo-tile.broken:hover { border-color: var(--line); }
+  .repo-tile .tile-head { display: flex; align-items: flex-start; gap: 8px; }
+  .repo-tile .name { flex: 1; min-width: 0; }
+  .repo-tile .title { font-family: var(--serif); font-size: 1.1rem; font-weight: 600; overflow-wrap: anywhere; }
+  .repo-tile .key { color: var(--muted); font-size: 0.85rem; }
+  .repo-tile .version { color: var(--ink-2); font: 0.8rem ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .repo-tile .actions { display: flex; gap: 2px; margin: -4px -4px 0 0; }
+  .repo-tile .counts { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--ink-2); font-size: 0.85rem; }
+  .repo-tile .count { display: flex; align-items: center; gap: 4px; }
+  .repo-tile .empty, .repo-tile .config-error { font-size: 0.85rem; overflow-wrap: anywhere; }
 
   .repo-filter {
     display: block;
@@ -192,15 +192,6 @@
     appearance: none;
   }
 
-  .org-group + .org-group { margin-top: 24px; }
-
-  .org-group .org {
-    margin: 0 0 8px;
-    color: var(--ink-2);
-    font-size: 0.857rem;
-    font-weight: 600;
-  }
-
   .row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
@@ -210,19 +201,12 @@
     border-radius: 6px;
   }
 
-  .row.waiting { --tone: var(--warning); }
-  .row.blocked { --tone: var(--critical); }
-  .row.done { --tone: var(--good); }
-
-  .row:has(> a.body:hover),
   .row.pr:hover,
   .row.wip:hover {
     border-color: var(--accent);
     border-left-color: var(--tone, var(--accent));
   }
 
-  .row.card.selected,
-  .row.worktree.selected,
   .row.pr.selected,
   .row.wip.selected {
     outline: 2px solid var(--ink-2);
@@ -231,24 +215,14 @@
 
   .row .body {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-    align-items: center;
-    gap: 8px 16px;
-    padding: 10px 14px;
-    color: inherit;
-    text-decoration: none;
-  }
-
-  .row.worktree .body,
-  .row.pr .body,
-  .row.wip .body {
     grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 16px;
+    padding: 10px 14px 4px;
   }
 
   .row.pr,
   .row.wip { grid-template-columns: minmax(0, 1fr); cursor: pointer; }
-  .row.pr .body,
-  .row.wip .body { gap: 4px 16px; padding-bottom: 4px; }
   .row.pr .body > :nth-child(even),
   .row.wip .body > :nth-child(even) { justify-self: end; }
   .row.pr.busy .actions { opacity: 0.4; }
@@ -283,6 +257,7 @@
   .pr-mark.session-waiting { color: var(--warning); }
   .pr-mark.session-blocked { color: var(--critical); }
   .pr-mark.session-done { color: var(--good); }
+  .pr-mark.none { color: var(--muted); }
 
   .row .ci::before,
   .row .review::before { content: '● '; }
@@ -327,9 +302,7 @@
 
   .row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row .id { font-weight: 600; }
-  .row .path { color: var(--muted); }
   .row .label { color: var(--ink-2); font-size: 0.857rem; }
-  .row .warn { color: var(--warning); }
   .row .marker { color: var(--accent); }
   .row .added { color: var(--good); }
   .row .deleted { color: var(--critical); }
@@ -342,35 +315,6 @@
     border-color: var(--line);
     border-left-color: var(--tone, var(--accent));
   }
-
-  .steps { display: flex; align-items: center; }
-
-  .steps .line {
-    width: 8px;
-    height: 2px;
-    background: var(--muted);
-  }
-
-  .steps .dot {
-    --dot: var(--ink-2);
-    width: 10px;
-    height: 10px;
-    border: 2px solid var(--dot);
-    border-radius: 50%;
-  }
-
-  .steps .dot.past { background: var(--dot); }
-
-  .steps .dot.current {
-    --dot: var(--accent);
-    background: var(--dot);
-    box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--dot);
-  }
-
-  .steps .dot.future { --dot: var(--muted); }
-  .steps .dot.waiting { --dot: var(--warning); }
-  .steps .dot.blocked { --dot: var(--critical); border-radius: 2px; }
-  .steps .dot.done { --dot: var(--good); }
 
   #page:has(> .session-page) { overflow: hidden; }
 
@@ -389,14 +333,6 @@
   .session-page.github-item {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto auto minmax(0, 1fr);
-  }
-
-  #page:has(> .home-page) { overflow: hidden; }
-
-  .home-page {
-    display: flex;
-    flex-direction: column;
-    height: 100%;
   }
 
   #timeline-pane {
@@ -700,15 +636,6 @@
     grid-column: 1 / -1;
     align-items: center;
     gap: 4px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .github-toolbar {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    min-height: calc(1.2rem + 23px);
     padding: 8px 12px;
     border-bottom: 1px solid var(--line);
   }
@@ -1127,10 +1054,7 @@
   .diff-bar button[aria-pressed="true"] { color: var(--surface); background: var(--accent); border-color: var(--accent); }
 
   /* Small-caps labels, as in the lesson stylesheet. */
-  .tab,
   .jump-tab,
-  .org-group .org,
-  .org-filter button,
   .pr-chip,
   .diff-bar button,
   #modal button,
@@ -1159,7 +1083,6 @@
 
   @media (max-width: 640px) {
     .column { max-width: none; margin: 16px; }
-    .row .body { grid-template-columns: auto minmax(0, 1fr); }
     .row .name { grid-column: 1 / -1; }
   }
 </style>
@@ -1167,8 +1090,8 @@
 <body>
 <header id="board-header">
   <img class="logo" src="logo.svg" alt="">
-  <h1>Jam Board</h1>
-  <nav class="tabs" id="tabs"><a class="tab" href="#/sessions">Sessions</a><a class="tab" href="#/terminals">Terminals</a></nav>
+  <h1><a href="#/">Jam Board</a></h1>
+  <span id="alert"></span>
   <span id="status">loading…</span>
   <div class="font-size">
     <button type="button" id="font-down" title="Smaller text">A−</button>
@@ -1286,8 +1209,6 @@ const NODE_LABELS = {
   track: 'Track',
 }
 
-const ORG_KEY = 'jam-board-org'
-
 const FONT_KEY = 'jam-board-font-size'
 const FONT_MIN = 12
 const FONT_MAX = 24
@@ -1349,22 +1270,17 @@ const ACTION_ICONS = {
   'new-worktree': '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M8 5.5v5M5.5 8h5"/>',
   detach: '<path d="M7 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V9M9.5 2H14v4.5M14 2 7.5 8.5"/>',
 }
-// The icons of the marks of a PR row: the terminal mark and the session mark.
+// The icons of the terminal mark and the session mark.
 const MARK_ICONS = {
   terminal: '<rect x="2" y="2" width="12" height="12" rx="1.5"/><rect x="5.5" y="5.5" width="5" height="5" fill="currentColor" stroke="none"/>',
   session: '<path d="M3.5 1.75h6l3 3v9.5h-9zM9.5 1.75v3h3M5.75 8.25h4.5M5.75 11h4.5"/>',
 }
 // The label of each state of a session mark.
 const SESSION_STATES = { ongoing: 'ongoing', waiting: 'needs you', blocked: 'blocked', done: 'done' }
-const CARD_ACTIONS = [
-  { action: 'worktree', title: 'Go to worktree page (c)', icon: ACTION_ICONS.worktree },
-  { action: 'intellij', title: 'Open in IntelliJ (i)', icon: ACTION_ICONS.intellij },
-  { action: 'zed', title: 'Open in Zed (e)', icon: ACTION_ICONS.zed },
-  { action: 'iterm', title: 'Open in iTerm (t)', icon: ACTION_ICONS.iterm },
-  { action: 'lazygit', title: 'Open lazygit in a tab (g)', icon: ACTION_ICONS.lazygit },
+// The icons of the session strip.
+const STRIP_ACTIONS = [
   { action: 'archive', title: 'Archive (a)', icon: ACTION_ICONS.archive },
 ]
-const STRIP_ACTIONS = CARD_ACTIONS.filter(({ action }) => action === 'archive')
 const WORKTREE_ACTIONS = [
   { action: 'lazygit', title: 'Open lazygit in a tab (g)', icon: ACTION_ICONS.lazygit },
   { action: 'iterm', title: 'Open in iTerm', icon: ACTION_ICONS.iterm },
@@ -1396,6 +1312,17 @@ const WIP_ACTIONS = [
 const PRS_CARD_ACTIONS = [
   { action: 'new-worktree', title: 'Create a worktree (b)', icon: ACTION_ICONS['new-worktree'] },
 ]
+// The help for an empty `repos` list.
+const NO_REPOS = 'Add repos, an object keyed by org/repo, to ~/.jam-factory/config.json'
+// The buttons of a repo tile.
+const TILE_ACTIONS = [
+  { action: 'refresh', title: 'Refresh', icon: ACTION_ICONS.refresh },
+  { action: 'new-worktree', title: 'Create a worktree', icon: ACTION_ICONS['new-worktree'] },
+]
+// The age at which the GitHub data of a repo is due for a refresh, in milliseconds.
+const REPO_REFRESH_MS = 5 * 60 * 1000
+// The least time from the end of a refresh to the start of the next scheduled refresh, in milliseconds.
+const REPO_REFRESH_GAP_MS = 3000
 // The key that creates a worktree of a main checkout.
 const NEW_WORKTREE_KEY = 'b'
 // The key that removes a linked worktree.
@@ -1404,10 +1331,6 @@ const REMOVE_WORKTREE_KEY = 'd'
 const PR_CHECKOUT_TITLE = 'Check out and open worktree page (c)'
 // The `item` of the worktree page while the GitHub item shows.
 const GITHUB_ITEM = 'github'
-// The page the home view loads.
-const HOME_URL = 'https://github.com/pulls'
-// The fixed `path` key of the home view.
-const HOME_KEY = 'github:pulls'
 // The ids of the pop-ups that hide the GitHub view while they show: the jump pop-up, the GitHub pop-up, the modal and the shortcuts help.
 const GITHUB_OVERLAYS = ['jump', 'github-popup', 'modal', 'shortcuts']
 // The page of a PR or an issue on GitHub: its owner, its repo name, `pull` or `issues`, and its number, before any further path, query or fragment.
@@ -1428,7 +1351,6 @@ const REVIEW_LABELS = {
   'changes-requested': 'changes requested',
 }
 const TOOL_LABELS = { intellij: 'IntelliJ', zed: 'Zed', iterm: 'iTerm', github: 'GitHub' }
-const ACTION_KEYS = { c: 'worktree', a: 'archive', t: 'iterm', e: 'zed', i: 'intellij', o: 'github', g: 'lazygit' }
 const WORKTREE_KEYS = { o: 'github', i: 'intellij', e: 'zed', g: 'lazygit', t: 'shell' }
 const PR_KEYS = { c: 'worktree', Enter: 'page', r: 'claude', e: 'zed', i: 'intellij', o: 'github', u: 'refresh' }
 const PR_PAGE_KEYS = { c: 'checkout', o: 'github', u: 'refresh' }
@@ -1458,7 +1380,7 @@ const SHORTCUTS = [
     title: 'Everywhere',
     rows: [
       { keys: ['?'], text: 'Show or hide the shortcuts' },
-      { keys: ['⌘ click'], text: 'Open a row or bar item in a new window' },
+      { keys: ['⌘ click'], text: 'Open a repo tile, row or bar item in a new window' },
       { keys: ['⇧⌘B'], text: 'Open the pop-up on Branches' },
       { keys: ['⇧⌘W'], text: 'Open the pop-up on Worktrees' },
       { keys: ['⇧⌘T'], text: 'Open the pop-up on Terminals' },
@@ -1482,27 +1404,6 @@ const SHORTCUTS = [
       { keys: ['↑', '↓'], text: 'Leave the field and move the selection' },
       { keys: ['Enter'], text: 'Open the selected row, or the first one' },
       { keys: ['Esc'], text: 'Leave the field' },
-    ],
-  },
-  {
-    title: 'Sessions',
-    rows: [
-      { keys: ['↑', '↓'], text: 'Move the selection' },
-      { keys: ['Enter'], text: 'Open the selected session' },
-      { keys: ['c'], text: 'Go to the worktree page' },
-      { keys: ['a'], text: 'Archive the session' },
-      { keys: ['t'], text: 'Open in iTerm' },
-      { keys: ['e'], text: 'Open in Zed' },
-      { keys: ['i'], text: 'Open in IntelliJ' },
-      { keys: ['o'], text: 'Open on GitHub' },
-      { keys: ['g'], text: 'Open lazygit in a tab' },
-    ],
-  },
-  {
-    title: 'Terminals',
-    rows: [
-      { keys: ['↑', '↓'], text: 'Move the selection' },
-      { keys: ['Enter'], text: 'Show the selected tab on its worktree page' },
     ],
   },
   {
@@ -1583,12 +1484,6 @@ const SHORTCUTS = [
     ],
   },
 ]
-// The header tabs, where the GitHub tab shows only in the app.
-const TABS = [
-  { kind: 'home', label: 'GitHub', href: '#/' },
-  { kind: 'sessions', label: 'Sessions', href: '#/sessions' },
-  { kind: 'terminals', label: 'Terminals', href: '#/terminals' },
-]
 // The label of each terminal state.
 const TERM_STATES = { attention: 'needs you', busy: 'busy', idle: 'idle' }
 // The close code of a terminal socket whose terminal another window took.
@@ -1608,17 +1503,22 @@ let worktreeStats = null
 // The PRs of the main checkout of the shown worktree page: `{ path, prs, fresh }`, or null.
 // `prs` is null until the cached or the fresh list lands. `fresh` holds once the fresh list lands.
 let worktreePrs = null
-let tabsHtml = ''
-let listView = { html: '', el: null }
-let homeView = { el: null }
+// The GitHub data of each main checkout path: `{ name, version, prs, error, fetchedAt, refreshing }`.
+const repoGithub = new Map()
+// The time the last refresh of the GitHub data of a repo ended, in milliseconds.
+let lastRefreshEnded = 0
+// The main checkout paths whose cached GitHub data loads.
+const cachedGithubLoads = new Set()
+// The shown dashboard: its element and the HTML of its tiles.
+let dashboardView = { el: null, tiles: '' }
+// The terminal alert last drawn next to the board title.
+let alertHtml = ''
 let sessionView = { dir: null, card: '', timeline: '', head: '', nodes: [], selected: -1 }
 // The shown worktree page, where `item` is the dir of the selected session, `GITHUB_ITEM` for the GitHub item, or null for the Terminal item.
 let worktreeView = { path: null, el: null, item: null, card: '', bar: '', tabs: '' }
 // The GitHub item last entered: its worktree path, its URL or the error that replaced it, whether its fetch runs, and the number of its last fetch.
 let githubTab = { path: null, url: null, error: null, loading: false, seq: 0 }
-// The error of the last failed show of the home view, or null.
-let homeError = null
-// The GitHub view the page last sent: its `view`, `home` or `worktree`, its `path` key, `shown` while the page asked it to show, and the `bounds` and zoom last sent.
+// The GitHub view the page last sent: its `view`, its `path` key, `shown` while the page asked it to show, and the `bounds` and zoom last sent.
 let githubView = { view: null, path: null, shown: false, bounds: null }
 // The GitHub view commands sent so far, each run after the one before.
 let githubQueue = Promise.resolve()
@@ -1631,9 +1531,6 @@ let editing = null
 const worktreeTerms = new Map()
 // The tab whose name the tab strip edits: `{ path, id }`, or null.
 let renaming = null
-// The selected row of the terminals page: `{ path, id }`, or null.
-let selectedTerm = null
-let terminalsView = { el: null, list: '' }
 let lastTabId = 0
 let shownHash = ''
 // The hash a standalone window opened on, or null in the main window.
@@ -1649,11 +1546,9 @@ let terminalSize = null
 let viewerZoom = 1
 let githubZoom = 1
 let leftWidth = null
-let selectedDir = null
-// The page the shown worktree page was entered from: `{ hash, selectedItem, prFilter, dir }`, or null.
-// `hash` is `#/sessions`, a PRs hash, or null to go back to the home page. `dir` is the dir of the session last shown on the page.
+// The page the shown worktree page was entered from: `{ hash, selectedItem, prFilter }`, or null.
+// `hash` is a PRs hash, or null to go back to the home page.
 let pageOrigin = null
-let orgFilter = null
 // The selected row of the PRs page: the number of a PR, the path of a worktree without a PR, or null.
 let selectedItem = null
 let prFilter = ''
@@ -1882,7 +1777,7 @@ async function loadRepos() {
 function reposProblems() {
   if (reposState === null) return []
   if (reposState.error !== null) return [reposState.error]
-  if (reposState.repos.length === 0) return ['Add repos, an object keyed by org/repo, to ~/.jam-factory/config.json']
+  if (reposState.repos.length === 0) return [NO_REPOS]
 
   return reposState.repos
     .filter((repo) => repo.error !== null)
@@ -1982,6 +1877,85 @@ async function showWorktreePrs(state, url, fresh) {
   render()
 }
 
+// Returns the GitHub data of the `api/repos/github` reply `reply`, with null for each field of the wrong type.
+function githubData(reply) {
+  return {
+    name: stringOrNull(reply?.name),
+    version: stringOrNull(reply?.version),
+    prs: integerOrNull(reply?.prs),
+    error: stringOrNull(reply?.error),
+    fetchedAt: stringOrNull(reply?.fetchedAt),
+  }
+}
+
+// Fills the GitHub data of the main checkout at `path` from the cached reply, then renders.
+// Does nothing when the board holds or loads data for `path`, when the cache holds none or when the fetch fails.
+async function loadCachedGithub(path) {
+  if (repoGithub.has(path) || cachedGithubLoads.has(path)) return
+
+  let reply
+  cachedGithubLoads.add(path)
+  try {
+    reply = JSON.parse(await fetchText(`api/repos/github/cached?path=${encodeURIComponent(path)}`))
+  } catch {
+    return
+  } finally {
+    cachedGithubLoads.delete(path)
+  }
+  if (repoGithub.has(path) || reply === null || typeof reply !== 'object') return
+
+  repoGithub.set(path, { ...githubData(reply), refreshing: false })
+  render()
+}
+
+// Fetches the fresh GitHub data of the main checkout at `path` into `repoGithub`, and shows it as refreshing meanwhile.
+// A failed fetch keeps the shown values beside its error. Does nothing while a refresh of `path` runs.
+async function refreshRepoGithub(path) {
+  const shown = repoGithub.get(path) ?? githubData(null)
+  if (shown.refreshing) return
+
+  repoGithub.set(path, { ...shown, refreshing: true })
+  render()
+
+  let reply
+  try {
+    reply = githubData(JSON.parse(await fetchText(`api/repos/github?path=${encodeURIComponent(path)}`)))
+  } catch (err) {
+    reply = { ...shown, error: err.message, fetchedAt: new Date().toISOString() }
+  }
+
+  if (reply.error !== null) {
+    reply = { ...reply, name: reply.name ?? shown.name, version: reply.version ?? shown.version, prs: reply.prs ?? shown.prs }
+  }
+
+  repoGithub.set(path, { ...reply, refreshing: false })
+  lastRefreshEnded = Date.now()
+  render()
+}
+
+// Returns the path of the first repo of `repos` without an error whose GitHub data is missing or older than `REPO_REFRESH_MS` at `now`.
+// Returns null while a refresh or a cached load runs, within `REPO_REFRESH_GAP_MS` of the end of the last refresh, or when no repo is due.
+function nextDueRepo(repos, now) {
+  if (cachedGithubLoads.size > 0 || [...repoGithub.values()].some((github) => github.refreshing)) return null
+  if (now - lastRefreshEnded < REPO_REFRESH_GAP_MS) return null
+
+  const due = repos.find((repo) => {
+    if (repo.error !== null) return false
+
+    const fetchedAt = Date.parse(repoGithub.get(repo.path)?.fetchedAt)
+    return Number.isNaN(fetchedAt) || fetchedAt <= now - REPO_REFRESH_MS
+  })
+  return due?.path ?? null
+}
+
+// Refreshes the GitHub data of the next due repo at `now`, while the dashboard shows and the document is visible.
+function tickRepoRefresh(now = Date.now()) {
+  if (parseRoute(location.hash).kind !== 'dashboard' || document.visibilityState !== 'visible' || reposState === null) return
+
+  const path = nextDueRepo(reposState.repos, now)
+  if (path !== null) refreshRepoGithub(path)
+}
+
 function decode(segment) {
   try {
     return decodeURIComponent(segment)
@@ -2000,13 +1974,11 @@ async function loadTerminals() {
   }
 }
 
-// Returns the page of `hash`: the home page in the app or the sessions in a browser, the sessions, the terminals, a worktree with its path, the GitHub item of a worktree with its path, the PRs of a main checkout with its path,
+// Returns the page of `hash`: the dashboard, a worktree with its path, the GitHub item of a worktree with its path, the PRs of a main checkout with its path,
 // a PR page with the path of its main checkout and its PR number, or a session with its file path.
 function parseRoute(hash) {
   const segments = hash.replace(/^#\/?/, '').split('/').filter((s) => s !== '').map(decode)
-  if (segments.length === 0) return { kind: window.__TAURI__ === undefined ? 'sessions' : 'home' }
-  if (segments.length === 1 && segments[0] === 'sessions') return { kind: 'sessions' }
-  if (segments.length === 1 && segments[0] === 'terminals') return { kind: 'terminals' }
+  if (segments.length === 0) return { kind: 'dashboard' }
   if (segments.length === 2 && segments[0] === 'worktree') return { kind: 'worktree', path: segments[1] }
   if (segments.length === 2 && segments[0] === 'github') return { kind: 'github', path: segments[1] }
   if (segments.length === 2 && segments[0] === 'prs') return { kind: 'prs', path: segments[1] }
@@ -2081,11 +2053,6 @@ function startedFromBranch(session) {
   return sessionFlow(session) === 'vibe' && session.origin === 'branch'
 }
 
-// Returns the session id and the short worktree path of `session`.
-function sessionDetail(session) {
-  return [session.id, shortPath(session.worktree)].filter((part) => part !== '').join(' · ')
-}
-
 // Returns the category of the session's folder, else the class of its flow, else the flow name.
 function sessionClass(session) {
   if (session.category) return session.category
@@ -2131,17 +2098,6 @@ function tint(session) {
   return ''
 }
 
-function indicator(session) {
-  const phases = flowOf(session)?.phases ?? []
-  const current = phases.indexOf(currentPhase(session))
-  return phases.map((phase, i) => {
-    const step = i < current ? 'past' : i === current ? 'current' : 'future'
-    const color = i === current || session.stage === 'done' ? tint(session) : ''
-    const line = i > 0 ? '<span class="line"></span>' : ''
-    return `${line}<span class="dot ${step} ${color}" title="${phase}"></span>`
-  }).join('')
-}
-
 // Returns the written and planned steps of a walk session, such as `3/7`.
 function walkProgress(session) {
   const done = integerOrNull(session.counts?.stepsDone) ?? 0
@@ -2149,52 +2105,11 @@ function walkProgress(session) {
   return `${done}/${planned}`
 }
 
-// Returns the label of a walk row: its class, then its progress while it runs, else its stage.
-function walkStepLabel(session) {
-  const stage = session.stage === 'walk' ? `writing ${walkProgress(session)}` : session.stage || 'unknown'
-  return `${escape(sessionClass(session))} · ${escape(stage)}`
-}
-
 // Returns the written and planned lessons of a lesson session, such as `3/10`.
 function lessonProgress(session) {
   const done = integerOrNull(session.counts?.lessonsDone) ?? 0
   const planned = integerOrNull(session.counts?.lessonsPlanned) ?? 0
   return `${done}/${planned}`
-}
-
-// Returns the label of a lesson row: its class, then its progress while it runs, else its stage.
-function lessonStepLabel(session) {
-  const stage = session.stage === 'lesson' ? `writing ${lessonProgress(session)}` : session.stage || 'unknown'
-  return `${escape(sessionClass(session))} · ${escape(stage)}`
-}
-
-function stepLabel(session) {
-  if (sessionFlow(session) === 'walk') return walkStepLabel(session)
-  if (sessionFlow(session) === 'lesson') return lessonStepLabel(session)
-
-  const phase = currentPhase(session) || phaseStage(session) || 'unknown'
-  const parts = [escape(sessionMode(session))]
-  if (sessionFlow(session) !== 'build') parts.push(escape(sessionFlow(session)))
-  parts.push(escape(session.stage === 'blocked' ? `blocked at ${phase}` : phase))
-  if (session.round > 0) parts.push(`round ${escape(session.round)}`)
-  if (session.lastRound === true) parts.push('last round')
-
-  const counts = { deferred: 0, issued: 0, ...session.counts }
-  if (session.stage === 'done' && counts.deferred > counts.issued) {
-    parts.push(`<span class="warn">${escape(counts.deferred - counts.issued)} deferred without issue</span>`)
-  }
-  return parts.join(' · ')
-}
-
-function rowContent(session) {
-  return `
-    <span class="name"><span class="id">${escape(branchName(session))}</span> <span class="path">${escape(sessionDetail(session))}</span></span>
-    <span class="steps">${indicator(session)}</span>
-    <span class="label"><span class="pill">${escape(sessionClass(session))}</span> ${stepLabel(session)}</span>`
-}
-
-function cardActions(session) {
-  return actionButtons(CARD_ACTIONS)
 }
 
 // Returns one icon button per entry of `actions`, each with the extra attributes `attributes`.
@@ -2205,101 +2120,15 @@ function actionButtons(actions, attributes = '') {
     </button>`).join('')
 }
 
-// Returns the distinct orgs of `sessions`, sorted.
-function sessionOrgs(sessions) {
-  return [...new Set(sessions.map((session) => session.org))].sort((a, b) => a.localeCompare(b))
-}
-
-// Returns the org the list shows, or null for every org when the filter names none or an org without sessions.
-function shownOrg() {
-  return sessionOrgs(state.sessions).includes(orgFilter) ? orgFilter : null
-}
-
-function shownSessions() {
-  const org = shownOrg()
-  return state.sessions.filter((session) => org === null || session.org === org)
-}
-
-// Returns the org filter: an `All` button, then one button per org.
-function orgFilterHtml(orgs, shown) {
-  const button = (org, label) => `
-    <button type="button" data-org="${escape(org ?? '')}" aria-pressed="${org === shown}">${escape(label)}</button>`
-  return `<nav class="org-filter">${[button(null, 'All'), ...orgs.map((org) => button(org, org))].join('')}</nav>`
-}
-
-function rowHtml(session) {
-  return `
-    <div class="row card ${tint(session)}" data-dir="${escape(session.dir)}">
-      <a class="body" href="${escape(sessionHref(session))}">${rowContent(session)}</a>
-      <span class="actions">${cardActions(session)}</span>
-    </div>`
-}
-
-// Renders the shown sessions under one heading per org, with the org filter above them.
-function renderList() {
-  const sessions = shownSessions().sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')))
-  const groups = sessionOrgs(sessions).map((org) => `
-    <section class="org-group">
-      <h2 class="org">${escape(org)}</h2>
-      <div class="rows">${sessions.filter((session) => session.org === org).map(rowHtml).join('')}</div>
-    </section>`).join('')
-
-  const orgs = sessionOrgs(state.sessions)
-  const filter = orgs.length > 0 ? orgFilterHtml(orgs, shownOrg()) : ''
-  const html = `<div class="column">${filter}${groups || '<p class="empty">No sessions yet.</p>'}</div>`
-  if (listView.el === $('page').firstElementChild && listView.html === html) return showSelection()
-
-  $('page').innerHTML = html
-  listView = { html, el: $('page').firstElementChild }
-  listView.el.addEventListener('click', onCardAction)
-  listView.el.addEventListener('click', onOrgFilter)
-  listView.el.addEventListener('click', onRowClick)
-  showSelection()
-}
-
-// Shows the org of the clicked filter button and stores the choice.
-function onOrgFilter(event) {
-  const button = event.target.closest('button[data-org]')
-  if (!button) return
-
-  orgFilter = button.dataset.org || null
-  writeOrgFilter(orgFilter)
-  renderList()
-}
-
-// Clears the selection when its session is gone or hidden and outlines the selected row.
-function showSelection() {
-  if (!shownSessions().some((session) => session.dir === selectedDir)) selectedDir = null
-
-  for (const row of $('page').querySelectorAll('.row.card')) {
-    row.classList.toggle('selected', row.dataset.dir === selectedDir)
-  }
-}
-
-// Moves the selection by `step` rows in display order and stops at the first and last rows.
-function moveSelection(step) {
-  const rows = [...$('page').querySelectorAll('.row.card')]
-  if (rows.length === 0) return
-
-  const last = rows.length - 1
-  const first = step > 0 ? 0 : last
-  const current = rows.findIndex((row) => row.dataset.dir === selectedDir)
-  const next = current < 0 ? first : Math.min(last, Math.max(0, current + step))
-
-  selectedDir = rows[next].dataset.dir
-  showSelection()
-  rows[next].scrollIntoView({ block: 'nearest' })
-}
-
 function onCardAction(event) {
   const button = event.target.closest('button[data-action]')
-  if (!button) return
+  if (button?.dataset.action !== 'archive') return
 
   const dir = button.closest('[data-dir]')?.dataset.dir
   const session = state.sessions.find((s) => s.dir === dir)
   if (!session) return
 
-  runAction(session, button.dataset.action)
+  archiveSession(session)
 }
 
 // Returns the lowercased words of `query`.
@@ -2313,11 +2142,11 @@ function holdsWords(text, words) {
   return words.every((word) => lower.includes(word))
 }
 
-// Opens a clicked session row or bar item in a new app window on Cmd+click. Does nothing in a browser.
-function onRowClick(event) {
+// Opens a clicked bar item in a new app window on Cmd+click. Does nothing in a browser.
+function onBarItemClick(event) {
   if (!event.metaKey || window.__TAURI__ === undefined) return
 
-  const link = event.target.closest('.row.card > a.body, a.bar-item')
+  const link = event.target.closest('a.bar-item')
   if (!link) return
 
   event.preventDefault()
@@ -2356,110 +2185,9 @@ async function detachWorktree() {
   }
 }
 
-// Returns the tabs of every worktree in page order, each as `{ path, tab }`.
+// Returns the tabs of every worktree, each as `{ path, tab }`.
 function terminalRows() {
   return [...worktreeTerms].flatMap(([path, terms]) => terms.tabs.map((tab) => ({ path, tab })))
-}
-
-// Returns true when `selectedTerm` is tab `tab` of `path`.
-function isSelectedTerm(path, tab) {
-  return selectedTerm?.path === path && selectedTerm.id === tab.id
-}
-
-// Returns what the terminals page says about `tab` before its state: its failure, its program in another window, or its program.
-function terminalBaseLabel(tab) {
-  if (tab.failed !== null) return tab.failed
-  if (tab.away) return `${tab.program} · in another window`
-  return tab.program
-}
-
-// Returns the HTML of the terminals page label of `tab`: its base label, then its state in the color of its state unless busy.
-function terminalLabel(tab) {
-  const label = terminalBaseLabel(tab)
-  if (tab.state === 'busy') return escape(label)
-  return termMarkHtml(tab.state, escape(`${label} · ${TERM_STATES[tab.state]}`))
-}
-
-// Returns the terminals page list: one group per worktree with tabs, under its branch and short path in the color of its state, with one link per tab to its worktree page.
-function terminalsHtml() {
-  const groups = [...worktreeTerms].filter(([, terms]) => terms.tabs.length > 0)
-  if (groups.length === 0) return '<p class="empty">No terminals run.</p>'
-
-  return groups.map(([path, terms]) => {
-    const worktree = findWorktree(path)?.worktree
-    const title = worktree === undefined ? path : `${worktree.branch ?? worktree.head ?? ''} ${shortPath(path)}`
-
-    const rows = terms.tabs.map((tab) => `
-      <div class="row worktree${isSelectedTerm(path, tab) ? ' selected' : ''}">
-        <a class="body" href="${escape(worktreeHash(path))}" data-path="${escape(path)}" data-tab="${tab.id}">
-          <span class="name"><span class="id">${escape(tabTitle(tab))}</span></span>
-          <span class="label">${terminalLabel(tab)}</span>
-        </a>
-      </div>`).join('')
-
-    return `
-      <section class="org-group">
-        <h2 class="org">${termMarkHtml(worktreeState(path), escape(title))}</h2>
-        <div class="rows">${rows}</div>
-      </section>`
-  }).join('')
-}
-
-// Renders the terminals page. A row no longer shown loses the selection.
-function renderTerminals() {
-  if (!terminalRows().some(({ path, tab }) => isSelectedTerm(path, tab))) selectedTerm = null
-
-  const list = `<div class="column">${terminalsHtml()}</div>`
-  if (terminalsView.el === $('page').firstElementChild && terminalsView.list === list) return
-
-  $('page').innerHTML = list
-  terminalsView = { el: $('page').firstElementChild, list }
-  terminalsView.el.addEventListener('click', onTerminalRowClick)
-}
-
-// Makes the clicked tab the active tab of its worktree before its link opens the worktree page.
-function onTerminalRowClick(event) {
-  const link = event.target.closest('a[data-tab]')
-  if (link) pickTerminalTab(link.dataset.path, Number(link.dataset.tab))
-}
-
-// Makes tab `id` the active tab of `path`. A tab attached in another window takes its terminal back when shown.
-function pickTerminalTab(path, id) {
-  const terms = worktreeTerms.get(path)
-  const tab = terms?.tabs.find((t) => t.id === id)
-  if (tab === undefined) return
-
-  terms.active = id
-  tab.away = false
-}
-
-// Moves the selection of the terminals page by `step` rows and stops at the first and last rows.
-function moveTermSelection(step) {
-  const rows = terminalRows()
-  if (rows.length === 0) return
-
-  const last = rows.length - 1
-  const first = step > 0 ? 0 : last
-  const current = rows.findIndex(({ path, tab }) => isSelectedTerm(path, tab))
-  const next = current < 0 ? first : Math.min(last, Math.max(0, current + step))
-
-  selectedTerm = { path: rows[next].path, id: rows[next].tab.id }
-  renderTerminals()
-  terminalsView.el.querySelector('.row.selected')?.scrollIntoView({ block: 'nearest' })
-}
-
-// Runs the terminals page shortcut for `key` and returns true when it acted.
-function terminalsKey(key) {
-  if (key === 'ArrowDown' || key === 'ArrowUp') {
-    moveTermSelection(key === 'ArrowDown' ? 1 : -1)
-    return true
-  }
-
-  if (key !== 'Enter' || selectedTerm === null) return false
-
-  pickTerminalTab(selectedTerm.path, selectedTerm.id)
-  location.hash = worktreeHash(selectedTerm.path)
-  return true
 }
 
 // Returns the configured checkout and worktree at `path`, or null when no checkout lists it.
@@ -2688,7 +2416,7 @@ function buildWorktreePage(path, item) {
 
   const page = $('page').firstElementChild
   $('worktree-card').addEventListener('click', onWorktreeCardAction)
-  $('worktree-bar').addEventListener('click', onRowClick)
+  $('worktree-bar').addEventListener('click', onBarItemClick)
   worktreeView = { path, el: page, item, card: '', bar: '', tabs: '' }
 
   if (item === GITHUB_ITEM) return
@@ -2749,23 +2477,140 @@ function worktreePageHtml(item) {
       </div>`
 }
 
-// Returns the markup of the home page: the empty toolbar above the placeholder of the home view.
-function homePageHtml() {
-  return '<div class="home-page"><nav class="github-toolbar" id="github-toolbar"></nav><div class="github-view" id="github-view"></div></div>'
+// Returns `count` and `noun`, with an `s` after `noun` unless `count` is 1.
+function countText(count, noun) {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`
 }
 
-// Renders the home page, writes the error of the home view in its placeholder, and shows the home view unless it failed. A page already shown keeps its markup.
-function renderHome() {
-  if (homeView.el === null || homeView.el !== $('page').firstElementChild) {
-    $('page').innerHTML = homePageHtml()
-    homeView = { el: $('page').firstElementChild }
+// Returns the paths of the main checkout of `repo` and of its linked worktrees.
+function repoPaths(repo) {
+  return [repo.path, ...repo.worktrees.map((worktree) => worktree.path)]
+}
+
+// Returns the live sessions of the main checkout of `repo` and of its linked worktrees whose stage is not `done`.
+function repoSessions(repo) {
+  return repoPaths(repo)
+    .flatMap((path) => sessionsOf(path))
+    .filter((session) => session.stage !== 'done')
+}
+
+// Returns the state of the terminal tabs of the main checkout of `repo` and of its linked worktrees: `attention`, else `busy`, else `idle`. Returns null without tabs.
+function repoTerminalState(repo) {
+  const states = repoPaths(repo).map((path) => worktreeState(path))
+  if (states.includes('attention')) return 'attention'
+  if (states.includes('busy')) return 'busy'
+  if (states.includes('idle')) return 'idle'
+  return null
+}
+
+// Returns the number of terminal tabs of the main checkout of `repo` and of its linked worktrees.
+function repoTerminalCount(repo) {
+  return repoPaths(repo).reduce((count, path) => count + (worktreeTerms.get(path)?.tabs.length ?? 0), 0)
+}
+
+// Returns the counts of the tile of `repo` with the PR count `prs`: its PRs, its worktrees, then its sessions and its terminals, each after its mark.
+// A mark takes the color of its most urgent state, or the muted color without sessions or tabs.
+function repoCountsHtml(repo, prs) {
+  const sessions = repoSessions(repo)
+  const session = sessionsState(sessions)
+  const list = sessions.map((entry) => `${entry.id} ${entry.stage ?? 'unknown'}`).join(', ')
+  const sessionMark = session === null
+    ? markHtml('none', 'No sessions', MARK_ICONS.session)
+    : markHtml(`session-${session}`, `Sessions ${SESSION_STATES[session]}: ${list}`, MARK_ICONS.session)
+
+  const term = repoTerminalState(repo)
+  const termMark = term === null
+    ? markHtml('none', 'No terminals', MARK_ICONS.terminal)
+    : markHtml(`term-${term}`, `Terminal: ${TERM_STATES[term]}`, MARK_ICONS.terminal)
+
+  return `
+      <div class="counts">
+        <span class="count">${prs === null ? '– PRs' : countText(prs, 'PR')}</span>
+        <span class="count">${countText(repo.worktrees.length, 'worktree')}</span>
+        <span class="count">${sessionMark}${countText(sessions.length, 'session')}</span>
+        <span class="count">${termMark}${countText(repoTerminalCount(repo), 'terminal')}</span>
+      </div>`
+}
+
+// Returns the tile of `repo`: its GitHub name, else its repo name, its `org/repo` key, and the error of a repo that has one.
+// A repo without an error also shows its buttons, its version, its counts, its refresh state and the error of its GitHub data.
+function repoTileHtml(repo) {
+  const github = repoGithub.get(repo.path) ?? githubData(null)
+  const path = escape(repo.path)
+  const name = `
+        <div class="name">
+          <div class="title">${escape(github.name ?? repo.repo)}</div>
+          <div class="key">${escape(`${repo.org}/${repo.repo}`)}</div>
+        </div>`
+
+  if (repo.error !== null) {
+    return `
+    <div class="repo-tile broken" data-path="${path}">
+      <div class="tile-head">${name}</div>
+      <div class="config-error">${escape(repo.error)}</div>
+    </div>`
   }
 
-  const text = homeError ?? ''
-  if ($('github-view').textContent !== text) $('github-view').textContent = text
+  const version = github.version === null ? '' : `<div class="version">${escape(github.version)}</div>`
+  const refreshing = github.refreshing ? '<div class="empty">refreshing…</div>' : ''
+  const error = github.error === null ? '' : `<div class="config-error">${escape(github.error)}</div>`
 
-  if (homeError === null) showGithubView()
-  else hideGithubView()
+  return `
+    <div class="repo-tile" data-path="${path}">
+      <div class="tile-head">${name}
+        <div class="actions">${actionButtons(TILE_ACTIONS)}</div>
+      </div>${version}${repoCountsHtml(repo, github.prs)}${refreshing}${error}
+    </div>`
+}
+
+// Returns the content of the dashboard: the repo tiles in config order, or the config error, or the help for an empty `repos` list.
+function dashboardHtml() {
+  if (reposState.error !== null) return `<p class="config-error">${escape(reposState.error)}</p>`
+  if (reposState.repos.length === 0) return `<p class="empty">${escape(NO_REPOS)}</p>`
+  return `<div class="repo-tiles">${reposState.repos.map(repoTileHtml).join('')}</div>`
+}
+
+// Renders the dashboard, or loading until the repos load. A dashboard already shown keeps its element.
+// Entering the dashboard loads the cached GitHub data of each repo without an error and without data.
+function renderDashboard() {
+  if (reposState === null) {
+    $('page').innerHTML = '<div class="column"><p class="empty">loading…</p></div>'
+    return
+  }
+
+  if (dashboardView.el === null || dashboardView.el !== $('page').firstElementChild) {
+    $('page').innerHTML = '<div class="column" id="dashboard"></div>'
+    $('dashboard').addEventListener('click', onDashboardClick)
+    dashboardView = { el: $('page').firstElementChild, tiles: '' }
+
+    for (const repo of reposState.repos) {
+      if (repo.error === null && !repoGithub.has(repo.path)) loadCachedGithub(repo.path)
+    }
+  }
+
+  const html = dashboardHtml()
+  if (dashboardView.tiles === html) return
+
+  $('dashboard').innerHTML = html
+  dashboardView.tiles = html
+}
+
+// Runs the action of the clicked tile button, or opens the PRs page of the clicked tile, in its own window on Cmd+click in the app.
+// A click on the tile of a repo with an error does nothing.
+function onDashboardClick(event) {
+  const tile = event.target.closest('.repo-tile')
+  if (!tile) return
+
+  const path = tile.dataset.path
+  if (findRepo(path)?.error !== null) return
+
+  const button = event.target.closest('button[data-action]')
+  if (button?.dataset.action === 'refresh') return refreshRepoGithub(path)
+  if (button?.dataset.action === 'new-worktree') return createWorktree(path)
+  if (button) return
+
+  if (event.metaKey && window.__TAURI__ !== undefined) return openWindow(prsHash(path))
+  location.hash = prsHash(path)
 }
 
 // Fetches the GitHub URL of the worktree at `path` when the page has none for it, writes the fetch state in the placeholder, and shows the GitHub view once the URL is known.
@@ -2811,12 +2656,6 @@ function githubItemShows() {
   return worktreeView.el === $('page').firstElementChild && worktreeView.item === GITHUB_ITEM && worktreeView.path === route.path
 }
 
-// Returns true when the route and the page show the home page.
-function homeShows() {
-  if (parseRoute(location.hash).kind !== 'home') return false
-  return homeView.el !== null && homeView.el === $('page').firstElementChild
-}
-
 // Returns true when the route and the page show the PR page of `prPageView`.
 function prPageShows() {
   const route = parseRoute(location.hash)
@@ -2825,9 +2664,9 @@ function prPageShows() {
   return prPageView.el !== null && prPageView.el === $('page').firstElementChild
 }
 
-// Returns true when `route` shows a GitHub view: the home page, the GitHub item of a worktree that has one, or a PR page in the app.
+// Returns true when `route` shows a GitHub view: the GitHub item of a worktree that has one, or a PR page in the app.
 function routeShowsGithub(route) {
-  return route.kind === 'home' || (route.kind === 'github' && hasGithubItem(route.path)) || (route.kind === 'pr' && window.__TAURI__ !== undefined)
+  return (route.kind === 'github' && hasGithubItem(route.path)) || (route.kind === 'pr' && window.__TAURI__ !== undefined)
 }
 
 // Returns the PR that the shown PR page shows in the GitHub view of the app, or undefined when the page lacks the PR or the show failed.
@@ -2837,11 +2676,8 @@ function prPageViewPr() {
 }
 
 // Returns the GitHub view the page shows as `{ view, path, url, fail }`, where `fail` takes the error of a failed show.
-// Returns the home view on the home page while it has no error, the worktree view of the PR of a PR page with the key `pr:{path}#{number}`,
-// the worktree view on the GitHub item of `githubTab` with its URL, or else null.
+// Returns the worktree view of the PR of a PR page with the key `pr:{path}#{number}`, the worktree view on the GitHub item of `githubTab` with its URL, or else null.
 function githubTarget() {
-  if (homeShows() && homeError === null) return { view: 'home', path: HOME_KEY, url: HOME_URL, fail: failHomeView }
-
   const pr = prPageViewPr()
   if (pr !== undefined) {
     const shown = prPageView
@@ -2893,12 +2729,6 @@ function failGithubView(seq, err) {
 
   githubTab.url = null
   githubTab.error = String(err)
-  render()
-}
-
-// Writes `err` in the placeholder of the home page and hides the home view.
-function failHomeView(err) {
-  homeError = String(err)
   render()
 }
 
@@ -3098,7 +2928,7 @@ function sessionsState(sessions) {
   return 'done'
 }
 
-// Returns a mark of a PR row: `icon` in the color of the class `tone`, with the hover text `title`.
+// Returns a mark: `icon` in the color of the class `tone`, with the hover text `title`.
 function markHtml(tone, title, icon) {
   return `<span class="pr-mark ${tone}" title="${escape(title)}"><svg viewBox="0 0 16 16" aria-hidden="true">${icon}</svg></span>`
 }
@@ -4689,7 +4519,7 @@ function onJumpInput(event) {
 }
 
 // Returns the GitHub `owner/name` of `repo`, or its local `org/repo` when the reply has none.
-function repoGithub(repo) {
+function githubOwnerName(repo) {
   return stringOrNull(repo.github) ?? `${repo.org}/${repo.repo}`
 }
 
@@ -4701,7 +4531,7 @@ function githubPageAction(url) {
 
   const [, owner, name, page, number] = match
   const github = `${owner}/${name}`.toLowerCase()
-  const repo = (reposState?.repos ?? []).find((entry) => entry.error === null && repoGithub(entry).toLowerCase() === github)
+  const repo = (reposState?.repos ?? []).find((entry) => entry.error === null && githubOwnerName(entry).toLowerCase() === github)
   if (repo === undefined) return null
 
   return { kind: page === 'pull' ? 'pr' : 'issue', number: Number(number), path: repo.path }
@@ -4713,7 +4543,7 @@ function githubRows(url) {
   const repos = (reposState?.repos ?? []).filter((repo) => repo.error === null)
   const rows = repos.map((repo) => {
     const local = `${repo.org}/${repo.repo}`
-    const github = repoGithub(repo)
+    const github = githubOwnerName(repo)
     return { id: repo.path, kind: 'repo', label: local, detail: github === local ? '' : github, path: repo.path, github }
   })
 
@@ -4721,7 +4551,7 @@ function githubRows(url) {
   if (action === null) return rows
 
   const label = action.kind === 'pr' ? `Check out PR #${action.number}` : `Start work on issue #${action.number}`
-  return [{ id: 'action', kind: 'action', label, detail: '', path: action.path, github: repoGithub(findRepo(action.path)) }, ...rows]
+  return [{ id: 'action', kind: 'action', label, detail: '', path: action.path, github: githubOwnerName(findRepo(action.path)) }, ...rows]
 }
 
 // Returns the rows of the open GitHub pop-up whose label, local name and GitHub name hold every word of the filter.
@@ -4988,7 +4818,7 @@ function routeShows(route, file) {
 }
 
 // Archives `session` once the user confirms, or commits its Markdown files and archives it when the user picks that.
-// Then shows its worktree page, or the sessions page when it has no worktree or that page shows.
+// Then shows its worktree page, or the home page when it has no worktree.
 // A standalone window shows its root instead, or closes when `session` is its root.
 async function archiveSession(session) {
   const name = sessionName(session)
@@ -5014,7 +4844,7 @@ async function archiveSession(session) {
 
   const path = sessionWorktree(session)
   if (standaloneRoot !== null) location.hash = rootHash
-  else if (parseRoute(location.hash).kind !== 'sessions') location.hash = path === null ? '#/sessions' : worktreeHash(path)
+  else location.hash = path === null ? '#/' : worktreeHash(path)
 
   poll()
 }
@@ -5221,7 +5051,7 @@ function termMarkHtml(state, html) {
   return `<span class="term-${state}" title="${TERM_STATES[state]}">${html}</span>`
 }
 
-// Returns the red `⚠` that follows the label of a Terminals tab while a tab needs attention, else ''.
+// Returns the red `⚠` that follows the board title and the Terminals tab of the jump pop-up while a tab needs attention, else ''.
 function terminalsAlertHtml() {
   return anyAttention() ? ` ${termMarkHtml('attention', '⚠')}` : ''
 }
@@ -5498,36 +5328,12 @@ function endRename(save) {
   tab?.term.focus()
 }
 
-// Runs the card action `action` on `session`.
-function runAction(session, action) {
-  if (action === 'worktree') goToWorktree(session)
-  else if (action === 'archive') archiveSession(session)
-  else if (action === 'lazygit') openSessionWorktree(session, 'lazygit')
-  else openTool(session, action)
-}
-
-// Goes to the worktree page of `session`. Does nothing when no checkout lists the worktree of `session`.
-function goToWorktree(session) {
-  const path = listedWorktree(session.worktree)
-  if (path === null) return
-
-  location.hash = worktreeHash(path)
-}
-
 // Goes to the worktree page of `session` and shows a tab running `program` there. Tells the user when no checkout lists the worktree of `session`.
 function openSessionWorktree(session, program) {
   const path = listedWorktree(session.worktree)
   if (path === null) return tell('Terminals open only in a linked worktree.')
 
   confirmDiscard(() => openWorktree(path, program))
-}
-
-// Runs the action bound to `key` on `session` and returns true when `key` has one.
-function sessionAction(session, key) {
-  if (!Object.hasOwn(ACTION_KEYS, key)) return false
-
-  runAction(session, ACTION_KEYS[key])
-  return true
 }
 
 // Runs the worktree action bound to `key` on the worktree at `path` and returns true when `key` has one.
@@ -5932,25 +5738,20 @@ function renderNotFound() {
   $('page').innerHTML = '<div class="column"><p class="empty">session not found</p></div>'
 }
 
-// Draws the tab strip, without the GitHub tab in a browser, and marks the tab of `kind` as the current page. The Terminals tab shows a red `⚠` while a tab needs attention.
-function renderTabs(kind) {
-  const tabs = TABS.filter((tab) => tab.kind !== 'home' || window.__TAURI__ !== undefined)
-  const html = tabs.map((tab) => {
-    const current = tab.kind === kind ? ' aria-current="page"' : ''
-    const alert = tab.kind === 'terminals' ? terminalsAlertHtml() : ''
-    return `<a class="tab" href="${tab.href}"${current}>${tab.label}${alert}</a>`
-  }).join('')
-  if (tabsHtml === html) return
+// Draws the red `⚠` next to the board title while a terminal tab needs attention.
+function renderAlert() {
+  const html = terminalsAlertHtml()
+  if (alertHtml === html) return
 
-  $('tabs').innerHTML = html
-  tabsHtml = html
+  $('alert').innerHTML = html
+  alertHtml = html
 }
 
 // Shows the page of the route and syncs the window title. While the editor is open, shows only the edited file.
 // A route that opens a worktree on its Terminal item goes to its GitHub item instead when `opensOnGithub` says so.
 // A route to a PR page goes to the worktree that holds its PR, when one does: to its GitHub item when it has one, else to its Terminal item.
 // A route off the Terminal item parks the shown worktree terminal. A route off the Terminal item of the edited tab name drops the edit.
-// A route off the home page, off a GitHub item and off a PR page hides the GitHub view. A route off the home page drops the error of the home view.
+// A route off a GitHub item and off a PR page hides the GitHub view.
 // A route into a worktree page records its origin. A route into a PR page from its PRs page keeps the PRs filter.
 // A route off the PRs page drops its PRs, selection and filter.
 // A route off the worktree pages and off the PR pages drops their PRs. Redraws the open pop-ups. Marks the shown tab in attention seen, then renders again.
@@ -5973,7 +5774,6 @@ function render() {
 
   if (route.kind !== 'worktree') parkWorktreeTerminal()
   if (!routeShowsGithub(route)) hideGithubView()
-  if (route.kind !== 'home') homeError = null
   if (renaming !== null && (route.kind !== 'worktree' || route.path !== renaming.path)) renaming = null
   recordPageOrigin(route)
   recordPrPageFilter(route)
@@ -5988,7 +5788,7 @@ function render() {
 
   renderSeq += 1
   shownHash = location.hash
-  renderTabs(route.kind)
+  renderAlert()
   renderPage(route)
   syncTitle()
   if (markSeen()) render()
@@ -5996,9 +5796,7 @@ function render() {
 
 // Shows the page of `route`.
 function renderPage(route) {
-  if (route.kind === 'home') return renderHome()
-  if (route.kind === 'sessions') return renderList()
-  if (route.kind === 'terminals') return renderTerminals()
+  if (route.kind === 'dashboard') return renderDashboard()
   if (route.kind === 'worktree') return renderWorktreePage(route.path, null, null)
   if (route.kind === 'github') return renderWorktreePage(route.path, null, null, true)
   if (route.kind === 'prs') return renderPrsPage(route.path)
@@ -6010,20 +5808,17 @@ function renderPage(route) {
   renderWorktreePage(sessionWorktree(session), session, route.path)
 }
 
-// Sets `pageOrigin` to the shown page, or to the PRs page of a shown PR page, when `route` enters a worktree page from another page, and records the session `route` shows.
+// Sets `pageOrigin` to the shown page, or to the PRs page of a shown PR page, when `route` enters a worktree page from another page.
 function recordPageOrigin(route) {
   const page = routePage(route)
   if (page === null) return
 
   const shown = parseRoute(shownHash)
   if (pageOrigin === null || routePage(shown) !== page) {
-    pageOrigin = { hash: null, selectedItem: null, prFilter: '', dir: null }
-    if (shown.kind === 'sessions') pageOrigin.hash = '#/sessions'
+    pageOrigin = { hash: null, selectedItem: null, prFilter: '' }
     if (shown.kind === 'prs') Object.assign(pageOrigin, { hash: shownHash, selectedItem, prFilter })
     if (shown.kind === 'pr') Object.assign(pageOrigin, { hash: prsHash(shown.path), selectedItem: shown.number, prFilter: prPageFilter })
   }
-
-  if (route.kind === 'session') pageOrigin.dir = state.sessions.find((s) => sessionHref(s) === sessionHref(route)).dir
 }
 
 // Sets `prPageFilter` to the PRs filter when `route` enters a PR page from its PRs page, and clears it when `route` is no PR page.
@@ -6164,23 +5959,6 @@ function onBeforeUnload(event) {
   event.returnValue = true
 }
 
-// Runs the list shortcut for `key` and returns true when it acted.
-function listKey(key) {
-  if (key === 'ArrowDown' || key === 'ArrowUp') {
-    moveSelection(key === 'ArrowDown' ? 1 : -1)
-    return true
-  }
-
-  const session = shownSessions().find((s) => s.dir === selectedDir)
-  if (!session) return false
-
-  if (key === 'Enter') {
-    location.hash = sessionHref(session)
-    return true
-  }
-  return sessionAction(session, key)
-}
-
 // Runs the shortcut for `key` in the focused filter field `field` of the PRs page and returns true when it acted.
 function filterKey(key, field) {
   if (key === 'ArrowDown' || key === 'ArrowUp') {
@@ -6266,15 +6044,14 @@ function worktreeKey(key, path) {
 }
 
 // Leaves the shown worktree page for `pageOrigin` once the editor holds no unsaved changes.
-// Selects there the session last shown on the page, or restores the PRs selection and filter, or goes to the home page.
+// Restores there the PRs selection and filter, or goes to the home page.
 function leavePage() {
-  const origin = pageOrigin ?? { hash: null, selectedItem: null, prFilter: '', dir: null }
+  const origin = pageOrigin ?? { hash: null, selectedItem: null, prFilter: '' }
   const target = backTarget(origin.hash ?? '#/')
   if (target === null) return
 
   confirmDiscard(() => {
-    if (origin.hash === '#/sessions') selectedDir = origin.dir ?? selectedDir
-    else if (origin.hash !== null) {
+    if (origin.hash !== null) {
       selectedItem = origin.selectedItem
       prFilter = origin.prFilter
     }
@@ -6606,17 +6383,7 @@ function onKey(event) {
   }
 
   const route = parseRoute(location.hash)
-  if (route.kind === 'home') return
-
-  if (route.kind === 'sessions') {
-    if (listKey(key)) event.preventDefault()
-    return
-  }
-
-  if (route.kind === 'terminals') {
-    if (terminalsKey(key)) event.preventDefault()
-    return
-  }
+  if (route.kind === 'dashboard') return
 
   if (route.kind === 'worktree' || route.kind === 'github') {
     if (worktreeKey(key, route.path)) event.preventDefault()
@@ -6767,25 +6534,10 @@ function stepGithubZoom(step) {
 // Steps the text size of the shown tab by `step`: the GitHub view, the worktree terminals, the session viewer, or else the board.
 function stepTextSize(step) {
   const { kind } = parseRoute(location.hash)
-  if (kind === 'home' || kind === 'github' || (kind === 'pr' && window.__TAURI__ !== undefined)) stepGithubZoom(step)
+  if (kind === 'github' || (kind === 'pr' && window.__TAURI__ !== undefined)) stepGithubZoom(step)
   else if (kind === 'worktree') stepTerminalSize(step)
   else if (kind === 'session') stepViewerZoom(step)
   else stepFontSize(step)
-}
-
-// Returns the stored org filter, or null for every org.
-function readOrgFilter() {
-  try {
-    return localStorage.getItem(ORG_KEY) || null
-  } catch {
-    return null
-  }
-}
-
-function writeOrgFilter(org) {
-  try {
-    localStorage.setItem(ORG_KEY, org ?? '')
-  } catch {}
 }
 
 async function poll() {
@@ -6806,6 +6558,7 @@ async function poll() {
     $('status').textContent = `${sessions.length} sessions`
     $('problems').innerHTML = problems.map((p) => `<div>${escape(p)}</div>`).join('')
     render()
+    tickRepoRefresh()
   } catch (err) {
     $('status').textContent = `error: ${err.message}`
   }
@@ -6816,7 +6569,6 @@ $('font-up').addEventListener('click', () => stepFontSize(1))
 readTabSizes()
 showFontSize(readFontSize())
 showViewerZoom()
-orgFilter = readOrgFilter()
 if (standaloneRoot !== null) $('board-header').hidden = true
 
 $('modal-input').addEventListener('keydown', onModalInputKey)

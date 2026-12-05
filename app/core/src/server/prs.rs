@@ -50,7 +50,7 @@ const TEXT: &str = "text/plain; charset=utf-8";
 const GHOST: &str = "ghost";
 
 /// The pull requests the server listed since it started.
-static CACHE: LazyLock<PrCache> = LazyLock::new(PrCache::default);
+pub static CACHE: LazyLock<PrCache> = LazyLock::new(PrCache::default);
 
 /// Runs a program in a folder and waits for it to exit.
 pub trait Runner: Send + Sync {
@@ -472,7 +472,7 @@ pub fn get_with(
 }
 
 /// Lists the open pull requests of `main` with `gh pr list` and caches them on success.
-fn list(main: &Repo, runner: &dyn Runner, cache: &PrCache) -> Response {
+pub fn list_prs(main: &Repo, runner: &dyn Runner, cache: &PrCache) -> Result<Vec<Pr>, String> {
     let args = [
         "pr",
         "list",
@@ -486,13 +486,17 @@ fn list(main: &Repo, runner: &dyn Runner, cache: &PrCache) -> Response {
 
     let prs = runner
         .run(Path::new(&main.path), "gh", &args)
-        .and_then(|json| parse_prs(&json));
+        .and_then(|json| parse_prs(&json))?;
 
-    let reply = match prs {
-        Ok(prs) => {
-            cache.store(&main.path, &prs);
-            json!({ "error": null, "prs": prs })
-        }
+    cache.store(&main.path, &prs);
+
+    Ok(prs)
+}
+
+/// The open pull requests of `main`, listed with `list_prs`.
+fn list(main: &Repo, runner: &dyn Runner, cache: &PrCache) -> Response {
+    let reply = match list_prs(main, runner, cache) {
+        Ok(prs) => json!({ "error": null, "prs": prs }),
         Err(error) => json!({ "error": error, "prs": [] }),
     };
 

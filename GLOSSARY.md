@@ -27,19 +27,15 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Jam Board**: The desktop app that shows sessions, worktrees, PRs and GitHub pages. `jam-factory-server` serves its pages.
 
-**Header tabs**: GitHub, Sessions and Terminals, at the top of every page.
+**Home page** (main page): The page at the root of Jam Board. It shows one repo tile per main checkout, in config order.
 
-**Home page** (main page): The page of the GitHub header tab. It shows your PRs on github.com.
-
-**Sessions page**: The page that lists the live sessions.
-
-**Terminals page**: The page that lists the terminal tabs of every worktree.
+**Repo tile**: The card of one main checkout on the home page. It shows the repo's GitHub name, version and counts, and opens its PRs page.
 
 **PRs page**: The page of one main checkout. It lists its open PRs and its worktrees without a PR.
 
-**Terminal mark**: The icon on a PRs page row whose worktree has terminal tabs. It takes the color of the worktree's terminal state.
+**Terminal mark**: The icon on a PRs page row whose worktree has terminal tabs, and on each repo tile. It takes the color of the most urgent terminal state.
 
-**Session mark**: The document icon on a PRs page row whose worktree has live sessions. Its color shows whether the sessions are done, ongoing, blocked or waiting for you.
+**Session mark**: The document icon on a PRs page row whose worktree has live sessions, and on each repo tile. Its color shows whether the sessions are done, ongoing, blocked or waiting for you.
 
 **PR page**: The page of one open PR that no worktree holds. It shows the PR's card and its GitHub item, and checks the PR out.
 
@@ -65,7 +61,7 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Viewer**: The pane right of the sidebar. It shows the file of the selected node.
 
-**GitHub view** (GitHub page): A GitHub page shown inside Jam Board, on the home page or on a GitHub item.
+**GitHub view** (GitHub page): A GitHub page shown inside Jam Board, on a GitHub item or a PR page.
 
 **Go menu** (navigation menu): The app menu that holds the board-wide keys. They work on every page, even while a GitHub view has the focus:
 

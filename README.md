@@ -214,7 +214,7 @@ To create a worktree, press `b` on the PRs page of a main checkout. Enter the wo
 { "githubUser": "octonato" }
 ```
 
-The GitHub tab of Jam Board shows your pull requests on github.com, and ⌘R reloads it.
+The home page of Jam Board shows one tile per repo in `repos`, in the key order of the file. A tile shows the repo's GitHub name, its latest release or newest tag, and its counts of open PRs, worktrees, sessions that are not done, and terminal tabs. The session and terminal icons take the color of the most urgent state. Click a tile to open its PRs page, or ⌘-click it to open the PRs page in its own window. The refresh button of a tile reloads its GitHub data with `gh`, and `+` creates a worktree. A repo whose checkout has an error shows only the error. Click Jam Board in the header to return to the home page.
 
 A worktree's GitHub tab shows the worktree's GitHub page inside Jam Board. Jam Board takes the first page it finds:
 
@@ -252,7 +252,7 @@ To open a worktree from a terminal, run `jb` in it, or pass its path or a folder
 jb ~/Sources/octonato/jam-factory/rate-limit
 ```
 
-To remove a worktree, press `d` on its worktree page. Jam Board first checks that the main checkout's branch, or its upstream, holds the worktree's branch. A merge or a squash merge counts. When it does not, the dialog warns that the branch is not merged yet and offers Force. Force skips the check. Otherwise, confirm in the dialog. Jam Board runs `git worktree remove`, which refuses a worktree with modified or untracked files. It then deletes the branch and closes the worktree's terminals. Jam Board then returns to the GitHub tab. A standalone window closes.
+To remove a worktree, press `d` on its worktree page. Jam Board first checks that the main checkout's branch, or its upstream, holds the worktree's branch. A merge or a squash merge counts. When it does not, the dialog warns that the branch is not merged yet and offers Force. Force skips the check. Otherwise, confirm in the dialog. Jam Board runs `git worktree remove`, which refuses a worktree with modified or untracked files. It then deletes the branch and closes the worktree's terminals. Jam Board then returns to the home page. A standalone window closes.
 
 Restart `jam-factory-server` after you change `root`, `port`, `mcpPort` or `allowedHosts`:
 

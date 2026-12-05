@@ -82,7 +82,7 @@ mod tests {
         let html = std::str::from_utf8(embedded("/dashboard.html").unwrap().bytes).unwrap();
 
         assert!(html.contains("<title>Jam Board</title>"));
-        assert!(html.contains("<h1>Jam Board</h1>"));
+        assert!(html.contains("<h1><a href=\"#/\">Jam Board</a></h1>"));
         assert!(!html.contains("Octo Factory"));
     }
 
@@ -96,7 +96,10 @@ mod tests {
         let logo = header
             .find("<img class=\"logo\" src=\"logo.svg\" alt=\"\">")
             .unwrap();
-        assert!(logo < header.find("<h1>Jam Board</h1>").unwrap());
+        let title = header
+            .find("<h1><a href=\"#/\">Jam Board</a></h1>")
+            .unwrap();
+        assert!(logo < title);
 
         let svg = embedded("/logo.svg").unwrap();
         assert_eq!(svg.content_type, SVG);
@@ -112,18 +115,20 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_header_has_sessions_and_terminals_tabs() {
+    fn dashboard_header_links_the_title_to_the_dashboard() {
         let html = std::str::from_utf8(embedded("/dashboard.html").unwrap().bytes).unwrap();
         let start = html.find("<header id=\"board-header\">").unwrap();
         let end = html.find("</header>").unwrap();
         let header = &html[start..end];
 
-        let title = header.find("<h1>Jam Board</h1>").unwrap();
-        let tabs = header.find("<nav class=\"tabs\" id=\"tabs\">").unwrap();
-        assert!(tabs > title);
-        assert!(header.contains(
-            "<nav class=\"tabs\" id=\"tabs\"><a class=\"tab\" href=\"#/sessions\">Sessions</a><a class=\"tab\" href=\"#/terminals\">Terminals</a></nav>"
-        ));
+        let title = header
+            .find("<h1><a href=\"#/\">Jam Board</a></h1>")
+            .unwrap();
+        let alert = header.find("<span id=\"alert\"></span>").unwrap();
+        assert!(alert > title);
+        assert!(!header.contains("class=\"tabs\""));
+        assert!(!header.contains("#/sessions"));
+        assert!(!header.contains("#/terminals"));
         assert!(!header.contains("Repos"));
     }
 
@@ -166,19 +171,12 @@ mod tests {
         assert!(html.contains("`api/file/"));
         assert!(html.contains("`api/archive/"));
         assert!(html.contains("`api/open/"));
+        assert!(html.contains("`api/repos/github?path="));
+        assert!(html.contains("`api/repos/github/cached?path="));
         assert!(!html.contains("listDir("));
         assert!(!html.contains("DOMParser"));
         assert!(html.contains("sandbox=\"allow-scripts\""));
         assert!(!html.contains("allow-same-origin"));
-    }
-
-    #[test]
-    fn dashboard_filters_by_org() {
-        let html = std::str::from_utf8(embedded("/dashboard.html").unwrap().bytes).unwrap();
-
-        assert!(html.contains("'jam-board-org'"));
-        assert!(html.contains("class=\"org-filter\""));
-        assert!(html.contains("class=\"org\""));
     }
 
     #[test]
@@ -212,8 +210,9 @@ mod tests {
 
         assert!(rest[..end].contains("actionButtons(STRIP_ACTIONS)"));
         assert!(html.contains(
-            "const STRIP_ACTIONS = CARD_ACTIONS.filter(({ action }) => action === 'archive')"
+            "const STRIP_ACTIONS = [\n  { action: 'archive', title: 'Archive (a)', icon: ACTION_ICONS.archive },\n]"
         ));
+        assert!(!html.contains("const CARD_ACTIONS"));
         assert!(!html.contains("function sessionCardHtml("));
     }
 

@@ -26,6 +26,7 @@ use super::http::{Request, Response};
 use super::issues;
 use super::open;
 use super::prs;
+use super::repo_github;
 use super::repos::{RepoList, is_worktree, repos_json};
 use super::terminals::{self, Terminals};
 use super::worktrees;
@@ -47,6 +48,7 @@ pub fn get(
 
     let result = match segments.as_slice() {
         ["", "api", "sessions"] => sessions(store, repos),
+        ["", "api", "repos", "github", ..] => return repo_github::get(repos, target),
         ["", "api", "repos"] => Ok(json_response(&repos_json(repos))),
         ["", "api", "terminals"] => Ok(terminals::get(terminals)),
         ["", "api", "version"] => Ok(json_response(&json!({ "version": BUILD_VERSION }))),
