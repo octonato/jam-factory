@@ -1285,6 +1285,7 @@ const ACTION_ICONS = {
   refresh: '<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2v3h-3"/>',
   'new-worktree': '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M8 5.5v5M5.5 8h5"/>',
   detach: '<path d="M7 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V9M9.5 2H14v4.5M14 2 7.5 8.5"/>',
+  review: '<circle cx="7" cy="7" r="4.5"/><path d="M10.25 10.25 14 14"/>',
 }
 // The icons of the terminal mark and the session mark.
 const MARK_ICONS = {
@@ -1306,6 +1307,8 @@ const WORKTREE_ACTIONS = [
 ]
 // The worktree card icon that opens the shown worktree in its own window.
 const DETACH_ACTION = { action: 'detach', title: 'Open in a new window (⌘N)', icon: ACTION_ICONS.detach }
+// The worktree card icon that opens a new review tab.
+const REVIEW_ACTION = { action: 'review', title: 'Start a review (r)', icon: ACTION_ICONS.review }
 const PR_ACTIONS = [
   { action: 'worktree', title: 'Open worktree page (c)', icon: ACTION_ICONS.worktree },
   { action: 'zed', title: 'Open in Zed (e)', icon: ACTION_ICONS.zed },
@@ -1345,6 +1348,8 @@ const REPO_REFRESH_GAP_MS = 3000
 const NEW_WORKTREE_KEY = 'b'
 // The key that removes a linked worktree.
 const REMOVE_WORKTREE_KEY = 'd'
+// The key that starts a review of a linked worktree with an open PR.
+const REVIEW_KEY = 'r'
 // The title of the worktree icon of a PR that no worktree holds.
 const PR_CHECKOUT_TITLE = 'Check out and open worktree page (c)'
 // The `item` of the worktree page while the GitHub item shows.
@@ -1434,6 +1439,7 @@ const SHORTCUTS = [
       { keys: ['o'], text: 'Open on GitHub' },
       { keys: ['g'], text: 'Open lazygit in a tab' },
       { keys: ['t'], text: 'Open a shell in a tab' },
+      { keys: ['r'], text: 'Start a review in a new tab' },
       { keys: ['⌘N'], text: 'Open the shown bar item in a new window' },
       { keys: ['⌥⌘[', '⌥⌘]'], text: 'Go to the previous or next bar item' },
       { keys: ['⌘T'], text: 'Go to the Terminal item' },
@@ -1473,6 +1479,7 @@ const SHORTCUTS = [
       { keys: ['o'], text: 'Open on GitHub' },
       { keys: ['g'], text: 'Open lazygit in a tab' },
       { keys: ['t'], text: 'Open a shell in a tab' },
+      { keys: ['r'], text: 'Start a review in a new tab' },
     ],
   },
   {
@@ -2268,7 +2275,7 @@ function worktreePr(repo, worktree) {
   return worktreePrs.prs?.find((pr) => pr.branch === worktree.branch)
 }
 
-// Returns the row of `pr` as the PRs page shows it, with the reviewed and draft chips and the worktree actions.
+// Returns the row of `pr` as the PRs page shows it, with the reviewed and draft chips, the review action and the worktree actions.
 function worktreePrHtml(repo, worktree, pr) {
   const chips = []
   if (pr.reviewers.length > 0) chips.push('<span class="pr-chip reviewed">reviewed</span>')
@@ -2278,7 +2285,7 @@ function worktreePrHtml(repo, worktree, pr) {
     <div class="row pr">${prBodyHtml(pr, prMarker(repo, pr, worktree))}
       <div class="foot">
         <div class="pr-chips">${chips.join('')}</div>
-        <div class="actions">${actionButtons(worktreeActions())}</div>
+        <div class="actions">${actionButtons([REVIEW_ACTION, ...worktreeActions()])}</div>
       </div>
     </div>`
 }
@@ -2769,13 +2776,15 @@ function failPrView(shown, err) {
   render()
 }
 
-// Opens the worktree in the tool of the clicked card button, in its own window, or lazygit in a new tab, or the Terminal item with a lazygit tab when a session item shows.
+// Opens the worktree in the tool of the clicked card button, in its own window, in a new review tab, or lazygit in a new tab, or the Terminal item with a lazygit tab when a session item shows.
 function onWorktreeCardAction(event) {
   const button = event.target.closest('button[data-action]')
   if (!button) return
 
   const path = worktreeView.path
   if (button.dataset.action === 'detach') detachWorktree()
+  else if (button.dataset.action === 'review' && worktreeView.item === null) startReview(path)
+  else if (button.dataset.action === 'review') confirmDiscard(() => startReview(path))
   else if (button.dataset.action !== 'lazygit') openWorktreeTool(path, button.dataset.action)
   else if (worktreeView.item === null) openWorktreeTerminal(path, 'lazygit')
   else confirmDiscard(() => openWorktree(path, 'lazygit'))
@@ -4992,7 +5001,7 @@ function openWorktreeTerminal(path, program) {
   const terms = worktreeTermsOf(path)
   if (program === 'shell') terms.shells += 1
 
-  const name = program === 'shell' ? `shell ${terms.shells}` : program
+  const name = program === 'shell' ? `shell ${terms.shells}` : program === 'review' ? reviewTabName(path) : program
   const tab = addWorktreeTab(path, { name, program, serverId: null })
   selectWorktreeTerminal(path, tab.id)
 
@@ -5189,6 +5198,29 @@ function openWorktree(path, program) {
   if (route.kind !== 'worktree' || route.path !== path) location.hash = worktreeHash(path)
 
   showWorktreeProgram(path, program)
+}
+
+// Returns true when the worktree at `path` is a linked worktree whose branch has an open PR.
+function hasOpenPr(path) {
+  const found = findWorktree(path)
+  return found !== null && worktreePr(found.repo, found.worktree) !== undefined
+}
+
+// Returns the first of `review`, `review 2`, `review 3`, … that no tab of the worktree at `path` holds.
+function reviewTabName(path) {
+  const names = new Set(worktreeTerms.get(path)?.tabs.map((tab) => tab.name))
+  for (let n = 1; ; n += 1) {
+    const name = n === 1 ? 'review' : `review ${n}`
+    if (!names.has(name)) return name
+  }
+}
+
+// Goes to the worktree page of `path` and opens a review tab there.
+function startReview(path) {
+  const route = parseRoute(location.hash)
+  if (route.kind !== 'worktree' || route.path !== path) location.hash = worktreeHash(path)
+
+  openWorktreeTerminal(path, 'review')
 }
 
 // Closes tab `id` of `path`: ends its program when `kill` is true, disposes its terminal, and selects the next tab when it was the active one.
@@ -6038,6 +6070,14 @@ function sessionKey(key, session) {
     return true
   }
 
+  if (key === REVIEW_KEY) {
+    const path = sessionWorktree(session)
+    if (path === null || !hasOpenPr(path)) return false
+
+    confirmDiscard(() => startReview(path))
+    return true
+  }
+
   if (!Object.hasOwn(WORKTREE_KEYS, key)) return false
 
   const action = WORKTREE_KEYS[key]
@@ -6067,6 +6107,13 @@ function worktreeKey(key, path) {
 
   if (key === REMOVE_WORKTREE_KEY) {
     removeWorktree(path)
+    return true
+  }
+
+  if (key === REVIEW_KEY) {
+    if (!hasOpenPr(path)) return false
+
+    startReview(path)
     return true
   }
   return worktreeAction(path, key)

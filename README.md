@@ -201,7 +201,7 @@ A session's `worktree` must be the main checkout of the `repos` entry for the se
 
 The ⇧⌘B and ⇧⌘W pop-up lists each checkout with its linked worktrees. A worktree's page lists its live sessions and runs a shell or lazygit in each tab. When the worktree's branch has an open PR, the page's card is the PR's row as the PRs page shows it, with the reviewed and draft chips and the worktree's actions. `jam-factory-server` reads `repos` on each request, so a change to `repos` needs no restart.
 
-Jam Board runs each terminal on the host, in the worktree folder: a shell tab runs `$SHELL -l`, a Claude tab runs `$SHELL -l -i -c claude`, and a lazygit tab runs `lazygit`. To run every terminal through another command, such as a script that runs it in a VM, set `terminalWrapper` to that command and its arguments. Jam Board appends the terminal's program and arguments, and runs the result in the worktree folder. With this setting, a shell tab runs `sb $SHELL -l`:
+Jam Board runs each terminal on the host, in the worktree folder: a shell tab runs `$SHELL -l`, a Claude tab runs `$SHELL -l -i -c claude`, a review tab runs `$SHELL -l -i -c 'claude "/jam:review"'`, and a lazygit tab runs `lazygit`. To run every terminal through another command, such as a script that runs it in a VM, set `terminalWrapper` to that command and its arguments. Jam Board appends the terminal's program and arguments, and runs the result in the worktree folder. With this setting, a shell tab runs `sb $SHELL -l`:
 
 ```json
 { "terminalWrapper": ["sb"] }
@@ -252,6 +252,8 @@ To open a worktree from a terminal, run `jb` in it, or pass its path or a folder
 ```sh
 jb ~/Sources/octonato/jam-factory/rate-limit
 ```
+
+To start a review, press `r` on the worktree page of a linked worktree whose branch has an open PR, or click the Review button on its card. Jam Board opens a new tab that runs `claude "/jam:review"` and shows it. It names the tabs `review`, `review 2`, and so on, and reuses a name once its tab closes. Without an open PR, the page has neither the key nor the button.
 
 To remove a worktree, press `d` on its worktree page. Jam Board first checks that the main checkout's branch, or its upstream, holds the worktree's branch. A merge or a squash merge counts. When it does not, the dialog warns that the branch is not merged yet and offers Force. Force skips the check. Otherwise, confirm in the dialog. Jam Board runs `git worktree remove`, which refuses a worktree with modified or untracked files. It then deletes the branch and closes the worktree's terminals. Jam Board then returns to the home page. A standalone window closes.
 

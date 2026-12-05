@@ -197,7 +197,8 @@ fn refuse(request: &Request, stream: TcpStream, reason: String) {
 }
 
 /// The program named `name`, run through `wrapper` when set: the login shell `shell` for `shell`,
-/// Claude in that interactive login shell for `claude`, or lazygit for `lazygit`.
+/// Claude in that interactive login shell for `claude`, Claude with the prompt `/jam:review` in
+/// that shell for `review`, or lazygit for `lazygit`.
 fn program_for(name: &str, shell: Option<&OsStr>, wrapper: Option<&[String]>) -> Option<Program> {
     let program = match name {
         "shell" => Program {
@@ -207,6 +208,12 @@ fn program_for(name: &str, shell: Option<&OsStr>, wrapper: Option<&[String]>) ->
         "claude" => Program {
             name: login_shell(shell),
             args: ["-l", "-i", "-c", "claude"].map(str::to_string).to_vec(),
+        },
+        "review" => Program {
+            name: login_shell(shell),
+            args: ["-l", "-i", "-c", "claude \"/jam:review\""]
+                .map(str::to_string)
+                .to_vec(),
         },
         "lazygit" => lazygit(),
         _ => return None,
@@ -759,6 +766,12 @@ mod tests {
             let args = ["-l", "-i", "-c", "claude"].map(str::to_string).to_vec();
             Some((name.to_string(), args))
         };
+        let review = |name: &str| {
+            let args = ["-l", "-i", "-c", "claude \"/jam:review\""]
+                .map(str::to_string)
+                .to_vec();
+            Some((name.to_string(), args))
+        };
         let lazygit = Some(("lazygit".to_string(), Vec::new()));
 
         assert_eq!(program("shell", Some("/bin/bash")), login("/bin/bash"));
@@ -766,6 +779,8 @@ mod tests {
         assert_eq!(program("shell", Some("")), login("/bin/zsh"));
         assert_eq!(program("claude", Some("/bin/fish")), claude("/bin/fish"));
         assert_eq!(program("claude", None), claude("/bin/zsh"));
+        assert_eq!(program("review", Some("/bin/fish")), review("/bin/fish"));
+        assert_eq!(program("review", None), review("/bin/zsh"));
         assert_eq!(program("lazygit", None), lazygit);
         assert_eq!(program("lazygit", Some("/bin/bash")), lazygit);
         assert_eq!(program("vim", None), None);
@@ -789,6 +804,10 @@ mod tests {
         assert_eq!(
             program("claude", &["sb"]),
             sb(&["/bin/bash", "-l", "-i", "-c", "claude"])
+        );
+        assert_eq!(
+            program("review", &["sb"]),
+            sb(&["/bin/bash", "-l", "-i", "-c", "claude \"/jam:review\""])
         );
         assert_eq!(program("lazygit", &["sb"]), sb(&["lazygit"]));
         assert_eq!(

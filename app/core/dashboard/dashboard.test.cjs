@@ -1226,11 +1226,11 @@ test('the shortcuts dialog lists every key of the key tables', () => {
   const app = dashboard()
   const sections = plain(app.run('SHORTCUTS'))
   const keysOf = (title) => sections.find((section) => section.title === title).rows.flatMap((row) => row.keys)
-  const tables = plain(app.run('({ WORKTREE_KEYS, PR_KEYS, PR_PAGE_KEYS, keys: [NEW_WORKTREE_KEY, REMOVE_WORKTREE_KEY] })'))
+  const tables = plain(app.run('({ WORKTREE_KEYS, PR_KEYS, PR_PAGE_KEYS, keys: [NEW_WORKTREE_KEY, REMOVE_WORKTREE_KEY, REVIEW_KEY] })'))
 
   const expected = [
-    ['Worktree page', [...Object.keys(tables.WORKTREE_KEYS), tables.keys[1]]],
-    ['Session item', [...Object.keys(tables.WORKTREE_KEYS), tables.keys[1]]],
+    ['Worktree page', [...Object.keys(tables.WORKTREE_KEYS), tables.keys[1], tables.keys[2]]],
+    ['Session item', [...Object.keys(tables.WORKTREE_KEYS), tables.keys[1], tables.keys[2]]],
     ['PRs page', [...Object.keys(tables.PR_KEYS), tables.keys[0]]],
     ['PR page', Object.keys(tables.PR_PAGE_KEYS)],
   ]
@@ -4861,7 +4861,7 @@ test('the worktree card is the row of the open PR of its branch as the PRs page 
   assert.equal(worktreeCardText(app), '#12 Fix login alice · +10 −3 main ← alice/fix-login · ● akka/sdk/fix-login CI passing · approved reviewed')
   assert.match(card, /^\s*<div class="row pr">\s*<div class="body">/)
   assert.doesNotMatch(card, /session-card/)
-  assert.deepEqual([...card.matchAll(/data-action="([^"]+)"/g)].map((match) => match[1]), ['lazygit', 'iterm', 'zed', 'intellij', 'github'])
+  assert.deepEqual([...card.matchAll(/data-action="([^"]+)"/g)].map((match) => match[1]), ['review', 'lazygit', 'iterm', 'zed', 'intellij', 'github'])
   assert.match(card, /<span class="ci passing">CI passing<\/span> · <span class="review approved" title="Reviewed by carol \(approved\), dan \(commented\)">approved<\/span>/)
   assert.doesNotMatch(card, /data-number=/)
   assert.deepEqual(prsCalls(app), ['api/prs?path=%2Fs%2Fakka%2Fsdk%2Fmain'])
@@ -5746,6 +5746,178 @@ test('a worktree page opened another way returns to the home page', async () => 
   navigate(app, worktreeHashOf(fixLogin.path))
   assert.ok(press(app, 'Escape'))
   assert.equal(app.context.location.hash, '#/')
+})
+
+// Returns a dashboard on the worktree page of `path` after one poll, with fake terminal classes, the instances they create and the URLs it posts.
+// It answers `api/repos` with `prRepos()`, `api/sessions` with `sessions`, `api/prs?path=…` with `prsReply()`, `api/prs/cached?path=…` with 404, `api/terminals` with `terminalsReply()` and each post with 204.
+async function reviewApp(path = fixLogin.path, sessions = [], prsReply = prsJson(prList), terminalsReply = () => response('', false, { status: 404 })) {
+  const posts = []
+  const app = dashboard({
+    fetcher: (url, options) => {
+      if (options?.method === 'POST') {
+        posts.push(url)
+        return response('', true, { status: 204 })
+      }
+      if (url === 'api/repos') return response(JSON.stringify(prRepos()))
+      if (url === 'api/sessions') return sessionsReply(sessions.map(sessionEntry))
+      if (url === 'api/terminals') return terminalsReply()
+      if (url.startsWith('api/prs?path=')) return prsReply()
+      return response('', false, { status: 404 })
+    },
+  })
+  const stubs = terminalStubs(app)
+  app.context.location.hash = worktreeHashOf(path)
+  await app.run('poll()')
+  await settle()
+  return { app, posts, ...stubs }
+}
+
+// Returns the socket URL of a new review tab on `fixLogin` with the encoded tab name `name`.
+const reviewUrl = (name) => `ws://127.0.0.1:8731/api/terminal?path=${encodedFixLogin}&program=review&name=${name}&cols=100&rows=30`
+
+test('r opens a review tab on a worktree with an open PR', async () => {
+  const { app, sockets } = await reviewApp()
+
+  assert.ok(press(app, 'r'))
+  assert.equal(sockets[0].url, reviewUrl('review'))
+  assert.deepEqual(tabNames(app), ['review*'])
+
+  assert.ok(press(app, 'r'))
+  assert.equal(sockets[1].url, reviewUrl('review%202'))
+  assert.deepEqual(tabNames(app), ['review', 'review 2*'])
+
+  const [first] = tabsOf(app, fixLogin.path)
+  clickTab(app, 'close', first.id)
+  assert.ok(press(app, 'r'))
+  assert.equal(sockets[2].url, reviewUrl('review'))
+  assert.deepEqual(tabNames(app), ['review 2', 'review*'])
+})
+
+test('r opens a review tab from the GitHub item and from a session item', async () => {
+  const github = await reviewApp()
+  navigate(github.app, githubHashOf(fixLogin.path))
+
+  assert.ok(press(github.app, 'r'))
+  assert.equal(github.app.context.location.hash, worktreeHashOf(fixLogin.path))
+  assert.equal(github.sockets[0].url, reviewUrl('review'))
+  assert.deepEqual(tabNames(github.app), ['review*'])
+
+  const { app, sockets } = await reviewApp(fixLogin.path, [sessionAt('s1', fixLogin.path)])
+  navigate(app, '#/o/r/main/s1')
+  await settle()
+
+  assert.ok(press(app, 'r'))
+  assert.equal(app.context.location.hash, worktreeHashOf(fixLogin.path))
+  assert.equal(sockets[0].url, reviewUrl('review'))
+  assert.deepEqual(tabNames(app), ['review*'])
+})
+
+test('r does nothing without an open PR', async () => {
+  const pending = () => new Promise(() => {})
+
+  for (const [path, prsReply] of [[pathA, undefined], [sdkMain, undefined], [fixLogin.path, pending]]) {
+    const { app, sockets } = await reviewApp(path, [], prsReply)
+
+    assert.equal(press(app, 'r'), false, path)
+    assert.equal(sockets.length, 0, path)
+  }
+
+  for (const [path, prsReply] of [[pathA, undefined], [fixLogin.path, pending]]) {
+    const { app, sockets } = await reviewApp(path, [sessionAt('s1', path)], prsReply)
+    navigate(app, '#/o/r/main/s1')
+    await settle()
+
+    assert.equal(press(app, 'r'), false, path)
+    assert.equal(sockets.length, 0, path)
+  }
+})
+
+test('a review tab of another window takes its name', async () => {
+  const reviewOnServer = { id: 8, path: fixLogin.path, program: 'review', name: 'review', renamed: false, state: 'idle', command: null }
+  const { app, sockets } = await reviewApp(fixLogin.path, [], undefined, () => terminalsReply([reviewOnServer]))
+
+  assert.ok(press(app, 'r'))
+  assert.equal(sockets.at(-1).url, reviewUrl('review%202'))
+  assert.deepEqual(tabsOf(app, fixLogin.path).map((tab) => tab.name), ['review', 'review 2'])
+})
+
+test('r in a terminal or with Cmd starts no review', async () => {
+  const { app, sockets } = await reviewApp()
+
+  assert.equal(press(app, 'r', {}, { closest: (selector) => (selector === '#term-view' ? {} : null) }), false)
+  assert.equal(press(app, 'r', { metaKey: true }), false)
+  assert.equal(sockets.length, 0)
+})
+
+test('r on a session item with unsaved changes asks first', async () => {
+  const api = fileApi({ 'spec.md': '# Spec\n' })
+  const app = dashboard({ fetcher: (url, options) => (url.startsWith('api/prs?path=') ? prsJson(prList)() : api.fetcher(url, options)) })
+  const { sockets } = terminalStubs(app)
+  app.context.session = { ...editSession, worktree: fixLogin.path }
+  app.context.repos = prRepos()
+  app.run('state.sessions = [session]')
+  app.run('reposState = repos')
+  const href = app.run('fileHref(session, "spec.md")')
+  navigate(app, href)
+  await settle()
+
+  press(app, 'w')
+  editor(app).value = '# Typed\n'
+  assert.ok(press(app, 'r'))
+  assert.equal(app.elements.get('modal').open, true)
+  assert.equal(app.elements.get('modal-text').textContent, 'Discard your changes?')
+
+  closeModal(app, 'cancel')
+  await settle()
+  assert.equal(app.context.location.hash, href)
+  assert.equal(app.run('editing.editor.value()'), '# Typed\n')
+  assert.equal(sockets.length, 0)
+
+  press(app, 'r')
+  closeModal(app, 'ok')
+  await settle()
+  assert.equal(app.run('editing'), null)
+  assert.equal(app.context.location.hash, worktreeHashOf(fixLogin.path))
+  assert.deepEqual(tabNames(app), ['review*'])
+})
+
+test('the Review button opens a review tab', async () => {
+  const { app, sockets } = await reviewApp()
+  assert.match(app.elements.get('worktree-card').innerHTML, /data-action="review" title="Start a review \(r\)"/)
+
+  clickCard(app, 'review')
+  assert.equal(sockets[0].url, reviewUrl('review'))
+  assert.deepEqual(tabNames(app), ['review*'])
+
+  clickCard(app, 'review')
+  assert.equal(sockets[1].url, reviewUrl('review%202'))
+  assert.deepEqual(tabNames(app), ['review', 'review 2*'])
+})
+
+test('the Review button opens a review tab from a session item', async () => {
+  const { app, sockets } = await reviewApp(fixLogin.path, [sessionAt('s1', fixLogin.path)])
+  navigate(app, '#/o/r/main/s1')
+  await settle()
+
+  clickCard(app, 'review')
+  assert.equal(app.context.location.hash, worktreeHashOf(fixLogin.path))
+  assert.equal(sockets[0].url, reviewUrl('review'))
+  assert.deepEqual(tabNames(app), ['review*'])
+})
+
+test('the worktree card has no Review button without an open PR', async () => {
+  const pending = () => new Promise(() => {})
+
+  for (const [path, prsReply] of [[pathA, undefined], [fixLogin.path, pending]]) {
+    const { app } = await reviewApp(path, [], prsReply)
+    const card = app.elements.get('worktree-card').innerHTML
+
+    assert.match(card, /data-action="lazygit"/, path)
+    assert.doesNotMatch(card, /data-action="review"/, path)
+  }
+
+  const main = await reviewApp(sdkMain)
+  assert.doesNotMatch(main.app.elements.get('page').innerHTML, /data-action="review"/)
 })
 
 // Returns a dashboard on `hash` with the URL query `search` after one poll, with fake terminal classes, the POST URLs, the `[command, args]` of each invoke, and the answers of the pending checkouts and PR views.
