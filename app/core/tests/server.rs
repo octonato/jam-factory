@@ -1213,6 +1213,16 @@ fn terminals_route_lists_no_terminals_at_start() {
 }
 
 #[test]
+fn the_notifications_route_answers() {
+    let f = fixture();
+
+    let reply = get(f.port(), "/api/notifications");
+
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.json(), json!({ "notifications": [] }));
+}
+
+#[test]
 fn terminal_posts_check_origin_id_action_and_name() {
     let f = fixture();
     let port = f.port();

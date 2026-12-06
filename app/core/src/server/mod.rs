@@ -35,6 +35,7 @@ mod spawn;
 pub mod submit;
 pub mod terminal;
 pub mod terminals;
+pub mod watch;
 pub mod worktrees;
 
 use std::io;
@@ -48,6 +49,7 @@ use dashboard::embedded;
 use http::{ReadError, Request, Response, read_request};
 use repos::RepoList;
 use terminals::Terminals;
+use watch::Watches;
 
 use crate::store::Store;
 
@@ -60,14 +62,16 @@ pub struct Server {
     stop: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
     terminals: Arc<Terminals>,
+    watches: Arc<Watches>,
 }
 
-/// What a request can use: the store, the configured repos and the running terminals.
+/// What a request can use: the store, the configured repos, the running terminals and the watches.
 #[derive(Clone)]
 struct Shared {
     store: Arc<dyn Store>,
     repos: Arc<dyn RepoList>,
     terminals: Arc<Terminals>,
+    watches: Arc<Watches>,
 }
 
 impl Server {
@@ -77,11 +81,13 @@ impl Server {
         let address = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let terminals = Arc::new(Terminals::default());
+        let watches = Arc::new(Watches::load(repos.watches_file()));
 
         let shared = Shared {
-            store,
-            repos,
+            store: Arc::clone(&store),
+            repos: Arc::clone(&repos),
             terminals: Arc::clone(&terminals),
+            watches: Arc::clone(&watches),
         };
 
         let accept = {
@@ -92,12 +98,22 @@ impl Server {
                 .spawn(move || accept_loop(listener, &shared, port, &stop))?
         };
 
-        Ok(Server {
+        let server = Server {
             address,
             stop,
             accept: Some(accept),
             terminals,
-        })
+            watches,
+        };
+
+        if repos.watches_file().is_some() {
+            let watches = Arc::clone(&server.watches);
+            let stop = Arc::clone(&server.stop);
+
+            watch::start(watches, store, repos, stop)?;
+        }
+
+        Ok(server)
     }
 
     pub fn port(&self) -> u16 {
@@ -120,11 +136,12 @@ impl Drop for Server {
     }
 }
 
-/// Answers one request with `store`, `repos` and `terminals`, served on `port`.
+/// Answers one request with `store`, `repos`, `terminals` and `watches`, served on `port`.
 pub fn handle(
     store: &dyn Store,
     repos: &dyn RepoList,
     terminals: &Terminals,
+    watches: &Watches,
     port: u16,
     request: &Request,
 ) -> Response {
@@ -134,10 +151,10 @@ pub fn handle(
 
     match request.method.as_str() {
         "GET" if request.target.starts_with("/api/") => {
-            api::get(store, repos, terminals, &request.target)
+            api::get(store, repos, terminals, watches, &request.target)
         }
         "GET" => dashboard_file(&request.target),
-        "POST" => api::post(store, repos, terminals, request),
+        "POST" => api::post(store, repos, terminals, watches, request),
         "PUT" => api::put(store, request),
         _ => Response::error(405),
     }
@@ -180,6 +197,7 @@ fn serve(shared: &Shared, port: u16, mut stream: TcpStream) {
     let store = shared.store.as_ref();
     let repos = shared.repos.as_ref();
     let terminals = shared.terminals.as_ref();
+    let watches = shared.watches.as_ref();
 
     if stream.set_read_timeout(Some(READ_TIMEOUT)).is_err() {
         return;
@@ -192,7 +210,7 @@ fn serve(shared: &Shared, port: u16, mut stream: TcpStream) {
             }
             return;
         }
-        Ok(request) => handle(store, repos, terminals, port, &request),
+        Ok(request) => handle(store, repos, terminals, watches, port, &request),
         Err(ReadError::Status(status)) => Response::error(status),
         Err(ReadError::Closed) => return,
     };

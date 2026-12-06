@@ -257,6 +257,8 @@ To start a review, press `r` on the worktree page of a linked worktree whose bra
 
 To refresh the branch, press `u` on the worktree page of a linked worktree whose branch has an open PR, or click the Refresh branch button on its card. Jam Board fetches the PR head. It fast-forwards the branch, leaves it when it is already there, or resets it after a rebase or a force push. It refuses on uncommitted changes, on a branch that is not the PR's, on a PR that is not open, and on commits GitHub does not have. A reset needs GitHub to know the local head.
 
+Any live review session watches its PR. `jam-factory-server` checks the PR's head every 5 minutes. When the head moves past the worktree's HEAD, a red dot shows on the repo tile, the PR row and the worktree card. `u` clears the dot by refreshing the branch. To dismiss the dot instead, click the dot button on the worktree card or press `x` on the worktree page. The watch ends when the PR is merged or closed, or when the worktree is removed. `jam-factory-server` keeps the watches in `~/.jam-factory/watches.json`.
+
 To remove a worktree, press `d` on its worktree page. Jam Board first checks that the main checkout's branch, or its upstream, holds the worktree's branch. A merge or a squash merge counts. When it does not, the dialog warns that the branch is not merged yet and offers Force. Force skips the check. Otherwise, confirm in the dialog. Jam Board runs `git worktree remove`, which refuses a worktree with modified or untracked files. It then deletes the branch and closes the worktree's terminals. Jam Board then returns to the home page. A standalone window closes.
 
 Restart `jam-factory-server` after you change `root`, `port`, `mcpPort` or `allowedHosts`:

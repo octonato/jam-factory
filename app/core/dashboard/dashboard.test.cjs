@@ -4657,8 +4657,9 @@ const sdkGithub = { name: 'akka-javasdk', version: 'v3.4.1', prs: 3, error: null
 const pathAfter = (url, prefix) => (url.startsWith(prefix) ? decodeURIComponent(url.slice(prefix.length)) : null)
 
 // Returns a dashboard on `hash` after one poll, and the `[command, args]` of each invoke in the app when `inApp` is set.
-// It answers `api/repos` with `repos`, `api/repos/github/cached?path=…` with the entry of `cached` for the path or null, and `api/repos/github?path=…` with `fresh(path)`.
-async function tilesApp({ cached = { [sdkMain]: sdkGithub }, fresh = () => response('', false, { status: 404 }), repos = tileRepos, hash = '#/', inApp = false } = {}) {
+// It answers `api/repos` with `repos`, `api/notifications` with `notifications`, `api/repos/github/cached?path=…` with the entry of `cached` for the path or null,
+// and `api/repos/github?path=…` with `fresh(path)`.
+async function tilesApp({ cached = { [sdkMain]: sdkGithub }, fresh = () => response('', false, { status: 404 }), repos = tileRepos, hash = '#/', inApp = false, notifications = [] } = {}) {
   const invoked = []
   const invoke = async (command, args) => {
     invoked.push([command, plain(args)])
@@ -4670,6 +4671,7 @@ async function tilesApp({ cached = { [sdkMain]: sdkGithub }, fresh = () => respo
     fetcher: (url) => {
       if (url === 'api/repos') return response(JSON.stringify(repos))
       if (url === 'api/sessions') return sessionsReply([])
+      if (url === 'api/notifications') return response(JSON.stringify({ notifications }))
 
       const cachedPath = pathAfter(url, 'api/repos/github/cached?path=')
       if (cachedPath !== null) return response(JSON.stringify(cached[cachedPath] ?? null))
@@ -5999,7 +6001,8 @@ test('a worktree page opened another way returns to the home page', async () => 
 })
 
 // Returns a dashboard on the worktree page of `path` after one poll, with fake terminal classes, the instances they create and the URLs it posts.
-// It answers `api/repos` with `prRepos()`, `api/sessions` with `sessions`, `api/prs?path=…` with `prsReply()`, `api/prs/cached?path=…` with 404, `api/terminals` with `terminalsReply()` and each post with `postReply()`.
+// It answers `api/repos` with `prRepos()`, `api/sessions` with `sessions`, `api/prs?path=…` with `prsReply()`, `api/prs/cached?path=…` with 404, `api/terminals` with `terminalsReply()`,
+// `api/notifications` with `notifications` and each post with `postReply()`.
 // Its `tell` collects the messages in `app.context.messages`.
 async function reviewApp(
   path = fixLogin.path,
@@ -6007,6 +6010,7 @@ async function reviewApp(
   prsReply = prsJson(prList),
   terminalsReply = () => response('', false, { status: 404 }),
   postReply = () => response('', true, { status: 204 }),
+  notifications = [],
 ) {
   const posts = []
   const app = dashboard({
@@ -6018,6 +6022,7 @@ async function reviewApp(
       if (url === 'api/repos') return response(JSON.stringify(prRepos()))
       if (url === 'api/sessions') return sessionsReply(sessions.map(sessionEntry))
       if (url === 'api/terminals') return terminalsReply()
+      if (url === 'api/notifications') return response(JSON.stringify({ notifications }))
       if (url.startsWith('api/prs?path=')) return prsReply()
       return response('', false, { status: 404 })
     },
@@ -6324,6 +6329,143 @@ test('a failed post shows the error', async () => {
   assert.deepEqual(posts, [refreshUrl])
   assert.deepEqual(app.context.messages, ['Could not refresh alice/fix-login: offline'])
   assert.match(worktreeCard(app), /data-action="refresh-branch"/)
+})
+
+// The notification of new commits on PR 12 in `fixLogin`.
+const fixLoginNotification = { repo: sdkMain, number: 12, worktree: fixLogin.path, head: 'bbb' }
+
+// The URL of the dismiss of the notification of `fixLogin`.
+const dismissUrl = `api/notifications/dismiss?path=${encodedFixLogin}&number=12`
+
+test('a notification shows the dot on the worktree card', async () => {
+  const { app } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [fixLoginNotification])
+  assert.match(worktreeCard(app), /data-action="dismiss" title="New commits on PR #12\. Dismiss \(x\)"[^]*data-action="review"/)
+
+  const quiet = await reviewApp()
+  assert.doesNotMatch(worktreeCard(quiet.app), /data-action="dismiss"/)
+})
+
+test('the dot title names the PR of the notification', async () => {
+  const other = { ...fixLoginNotification, number: 13 }
+  const { app, posts } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [other])
+  assert.match(worktreeCard(app), /data-action="dismiss" title="New commits on PR #13\. Dismiss \(x\)"/)
+
+  assert.ok(press(app, 'x'))
+  await settle()
+  assert.deepEqual(posts, [`api/notifications/dismiss?path=${encodedFixLogin}&number=13`])
+})
+
+test('the dismiss button and x post the dismiss', async () => {
+  const button = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [fixLoginNotification])
+
+  clickCard(button.app, 'dismiss')
+  await settle()
+  assert.deepEqual(button.posts, [dismissUrl])
+  assert.doesNotMatch(worktreeCard(button.app), /data-action="dismiss"/)
+  assert.deepEqual(button.app.context.messages, [])
+
+  const worktree = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [fixLoginNotification])
+
+  assert.ok(press(worktree.app, 'x'))
+  await settle()
+  assert.deepEqual(worktree.posts, [dismissUrl])
+
+  const github = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [fixLoginNotification])
+  navigate(github.app, githubHashOf(fixLogin.path))
+
+  assert.ok(press(github.app, 'x'))
+  await settle()
+  assert.deepEqual(github.posts, [dismissUrl])
+
+  const { app, posts } = await reviewApp(fixLogin.path, [sessionAt('s1', fixLogin.path)], undefined, undefined, undefined, [fixLoginNotification])
+  navigate(app, '#/o/r/main/s1')
+  await settle()
+
+  assert.ok(press(app, 'x'))
+  await settle()
+  assert.deepEqual(posts, [dismissUrl])
+  assert.equal(app.context.location.hash, '#/o/r/main/s1')
+})
+
+test('x does nothing without a notification', async () => {
+  const worktree = await reviewApp()
+
+  assert.equal(press(worktree.app, 'x'), false)
+  await settle()
+  assert.deepEqual(worktree.posts, [])
+
+  const { app, posts } = await reviewApp(fixLogin.path, [sessionAt('s1', fixLogin.path)])
+  navigate(app, '#/o/r/main/s1')
+  await settle()
+
+  assert.equal(press(app, 'x'), false)
+  await settle()
+  assert.deepEqual(posts, [])
+})
+
+test('a failed dismiss tells why', async () => {
+  const { app, posts } = await reviewApp(fixLogin.path, [], undefined, undefined, () => response('gone', false, { status: 404 }), [fixLoginNotification])
+
+  assert.ok(press(app, 'x'))
+  await settle()
+  assert.deepEqual(posts, [dismissUrl])
+  assert.deepEqual(app.context.messages, ['Could not dismiss: gone'])
+  assert.match(worktreeCard(app), /data-action="dismiss"/)
+})
+
+test('the PR row shows the dot', async () => {
+  const { app } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [fixLoginNotification])
+  navigate(app, prsHashOf(sdkMain))
+  await settle()
+  const row = (number) => app.run(`prRowHtml(reposState.repos[0], prsState.prs.find((pr) => pr.number === ${number}), false)`)
+
+  assert.match(row(12), /class="notify-dot" title="New commits since your review"/)
+  assert.doesNotMatch(row(7), /notify-dot/)
+  assert.equal(app.elements.get('pr-list').innerHTML.match(/class="notify-dot"/g).length, 1)
+})
+
+test('the repo tile counts the notifying PRs', async () => {
+  const notification = (number, worktree) => ({ repo: sdkMain, number, worktree, head: 'bbb' })
+  const tiles = async (notifications) => repoTiles((await tilesApp({ notifications })).app)
+
+  const [one, other] = await tiles([notification(12, pathA)])
+  assert.match(one.html, /<div class="title">akka-javasdk<span class="notify-dot" title="New commits on 1 PR you review"><\/span><\/div>/)
+  assert.doesNotMatch(other.html, /notify-dot/)
+
+  const [two] = await tiles([notification(12, pathA), notification(7, pathB)])
+  assert.match(two.html, /<span class="notify-dot" title="New commits on 2 PRs you review">/)
+
+  const [none] = await tiles([])
+  assert.doesNotMatch(none.html, /notify-dot/)
+})
+
+test('a failed notifications load keeps the last list', async () => {
+  const { app } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [fixLoginNotification])
+  assert.match(worktreeCard(app), /data-action="dismiss"/)
+
+  const fetch = app.context.fetch
+  const failed = []
+  app.context.fetch = (url, options) => {
+    if (url !== 'api/notifications') return fetch(url, options)
+
+    failed.push(url)
+    return response('', false, { status: 500 })
+  }
+  await app.run('poll()')
+  await settle()
+
+  assert.deepEqual(failed, ['api/notifications'])
+  assert.match(worktreeCard(app), /data-action="dismiss"/)
+})
+
+test('the shortcuts list x', () => {
+  const app = dashboard()
+  app.context.location.hash = '#/'
+  assert.ok(press(app, '?', { shiftKey: true }))
+
+  const text = shortcutsText(app)
+  assert.match(text, /Worktree page .*? u Refresh the branch to the PR head x Dismiss the new-commits notification ⌘N /)
+  assert.match(text, /Session item .*? u Refresh the branch to the PR head x Dismiss the new-commits notification PRs page /)
 })
 
 // Returns a dashboard on `hash` with the URL query `search` after one poll, with fake terminal classes, the POST URLs, the `[command, args]` of each invoke, and the answers of the pending checkouts and PR views.

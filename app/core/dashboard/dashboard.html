@@ -275,6 +275,17 @@
   .pr-mark.session-done { color: var(--good); }
   .pr-mark.none { color: var(--muted); }
 
+  .notify-dot {
+    display: inline-block;
+    width: 0.55em;
+    height: 0.55em;
+    background: var(--critical);
+    border-radius: 50%;
+    cursor: help;
+  }
+
+  .repo-tile .notify-dot { margin-left: 6px; vertical-align: middle; }
+
   .row .ci::before,
   .row .review::before { content: '● '; }
 
@@ -318,6 +329,7 @@
 
   .icon:hover { color: var(--accent); }
   .icon[data-action="archive"]:hover { color: var(--critical); }
+  .icon[data-action="dismiss"], .icon[data-action="dismiss"]:hover { color: var(--critical); }
 
   .row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row .id { font-weight: 600; }
@@ -1306,6 +1318,7 @@ const ACTION_ICONS = {
   detach: '<path d="M7 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V9M9.5 2H14v4.5M14 2 7.5 8.5"/>',
   review: '<circle cx="7" cy="7" r="4.5"/><path d="M10.25 10.25 14 14"/>',
   'refresh-branch': '<path d="M8 2v8.5M4.5 7 8 10.5 11.5 7M3 13.5h10"/>',
+  dismiss: '<circle cx="8" cy="8" r="4" fill="currentColor" stroke="none"/>',
 }
 // The icons of the terminal mark and the session mark.
 const MARK_ICONS = {
@@ -1333,6 +1346,8 @@ const REVIEW_ACTION = { action: 'review', title: 'Start a review (r)', icon: ACT
 const REFRESH_BRANCH_ACTION = { action: 'refresh-branch', title: 'Refresh the branch to the PR head (u)', icon: ACTION_ICONS['refresh-branch'] }
 // The turning icon that replaces the Refresh branch icon of the worktree card while the branch refreshes.
 const BRANCH_REFRESH_SPINNER = `<span class="icon spinner" title="Refreshing the branch"><svg viewBox="0 0 16 16" aria-hidden="true">${ACTION_ICONS['refresh-branch']}</svg></span>`
+// Returns the red dot that marks new commits on a watched PR, with the hover text `title`.
+const NOTIFY_DOT = (title) => `<span class="notify-dot" title="${escape(title)}"></span>`
 const PR_ACTIONS = [
   { action: 'worktree', title: 'Open worktree page (c)', icon: ACTION_ICONS.worktree },
   { action: 'zed', title: 'Open in Zed (e)', icon: ACTION_ICONS.zed },
@@ -1376,6 +1391,8 @@ const REMOVE_WORKTREE_KEY = 'd'
 const REVIEW_KEY = 'r'
 // The key that refreshes the branch of a linked worktree to the head of its open PR.
 const REFRESH_BRANCH_KEY = 'u'
+// The key that dismisses the notification of a linked worktree.
+const DISMISS_KEY = 'x'
 // The key that posts the comment of the round the viewer shows on its PR.
 const SUBMIT_KEY = 's'
 // The title of the worktree icon of a PR that no worktree holds.
@@ -1469,6 +1486,7 @@ const SHORTCUTS = [
       { keys: ['t'], text: 'Open a shell in a tab' },
       { keys: ['r'], text: 'Start a review in a new tab' },
       { keys: ['u'], text: 'Refresh the branch to the PR head' },
+      { keys: ['x'], text: 'Dismiss the new-commits notification' },
       { keys: ['⌘N'], text: 'Open the shown bar item in a new window' },
       { keys: ['⌥⌘[', '⌥⌘]'], text: 'Go to the previous or next bar item' },
       { keys: ['⌘T'], text: 'Go to the Terminal item' },
@@ -1511,6 +1529,7 @@ const SHORTCUTS = [
       { keys: ['t'], text: 'Open a shell in a tab' },
       { keys: ['r'], text: 'Start a review in a new tab' },
       { keys: ['u'], text: 'Refresh the branch to the PR head' },
+      { keys: ['x'], text: 'Dismiss the new-commits notification' },
     ],
   },
   {
@@ -1632,6 +1651,8 @@ let removingWorktree = false
 const prRefreshing = new Set()
 // The worktree paths whose branch refresh runs.
 const branchRefreshes = new Set()
+// The notifications of the watched PRs with new commits, each as `{ repo, number, worktree, head }`.
+let notifications = []
 let pendingDiffs = []
 
 function escape(text) {
@@ -2057,6 +2078,27 @@ async function loadTerminals() {
   }
 }
 
+// Stores the `api/notifications` reply in `notifications`. A failed or invalid reply keeps the last list.
+async function loadNotifications() {
+  let reply
+  try {
+    reply = JSON.parse(await fetchText('api/notifications'))
+  } catch {
+    return
+  }
+  if (Array.isArray(reply?.notifications)) notifications = reply.notifications
+}
+
+// Returns the notification of the worktree at `path`, or undefined.
+function worktreeNotification(path) {
+  return notifications.find((entry) => entry?.worktree === path)
+}
+
+// Returns the count of the notifications of the main checkout at `path`.
+function repoNotificationCount(path) {
+  return notifications.filter((entry) => entry?.repo === path).length
+}
+
 // Returns the page of `hash`: the dashboard, a worktree with its path, the GitHub item of a worktree with its path, the PRs of a main checkout with its path,
 // a PR page with the path of its main checkout and its PR number, or a session with its file path.
 function parseRoute(hash) {
@@ -2333,15 +2375,22 @@ function worktreePr(repo, worktree) {
   return worktreePrs.prs?.find((pr) => pr.branch === worktree.branch)
 }
 
+// Returns the worktree card icon that dismisses `notification`.
+function dismissAction(notification) {
+  return { action: 'dismiss', title: `New commits on PR #${notification.number}. Dismiss (x)`, icon: ACTION_ICONS.dismiss }
+}
+
 // Returns the row of `pr` as the PRs page shows it, with the reviewed and draft chips, the review and branch refresh actions and the worktree actions.
-// A spinner replaces the branch refresh action while the branch of `worktree` refreshes.
+// The dismiss action comes first while `worktree` has a notification. A spinner replaces the branch refresh action while the branch of `worktree` refreshes.
 function worktreePrHtml(repo, worktree, pr) {
   const chips = []
   if (pr.reviewers.length > 0) chips.push('<span class="pr-chip reviewed">reviewed</span>')
   if (pr.draft) chips.push('<span class="pr-chip draft">draft</span>')
 
+  const notification = worktreeNotification(worktree.path)
+  const dismiss = notification === undefined ? '' : actionButtons([dismissAction(notification)])
   const refresh = branchRefreshes.has(worktree.path) ? BRANCH_REFRESH_SPINNER : actionButtons([REFRESH_BRANCH_ACTION])
-  const buttons = `${actionButtons([REVIEW_ACTION])}${refresh}${actionButtons(worktreeActions())}`
+  const buttons = `${dismiss}${actionButtons([REVIEW_ACTION])}${refresh}${actionButtons(worktreeActions())}`
 
   return `
     <div class="row pr">${prBodyHtml(pr, prMarker(repo, pr, worktree))}
@@ -2621,14 +2670,17 @@ function repoCountsHtml(repo, prs) {
 }
 
 // Returns the tile of `repo`: its config name, else its GitHub name, else its repo name, its `org/repo` key, and the error of a repo that has one.
+// The red dot follows the name while the repo has notifications.
 // A repo without an error also shows its buttons, its version, its counts and the error of its GitHub data.
 // A spinner replaces the refresh button while the repo refreshes.
 function repoTileHtml(repo) {
   const github = repoGithub.get(repo.path) ?? githubData(null)
   const path = escape(repo.path)
+  const count = repoNotificationCount(repo.path)
+  const dot = count === 0 ? '' : NOTIFY_DOT(`New commits on ${countText(count, 'PR')} you review`)
   const name = `
         <div class="name">
-          <div class="title">${escape(stringOrNull(repo.name) ?? github.name ?? repo.repo)}</div>
+          <div class="title">${escape(stringOrNull(repo.name) ?? github.name ?? repo.repo)}${dot}</div>
           <div class="key">${escape(`${repo.org}/${repo.repo}`)}</div>
         </div>`
 
@@ -2840,7 +2892,7 @@ function failPrView(shown, err) {
 }
 
 // Opens the worktree in the tool of the clicked card button, in its own window, in a new review tab, or lazygit in a new tab, or the Terminal item with a lazygit tab when a session item shows.
-// Refreshes the branch for the Refresh branch button.
+// Refreshes the branch for the Refresh branch button. Dismisses the notification for the red-dot button.
 function onWorktreeCardAction(event) {
   const button = event.target.closest('button[data-action]')
   if (!button) return
@@ -2848,6 +2900,7 @@ function onWorktreeCardAction(event) {
   const path = worktreeView.path
   if (button.dataset.action === 'detach') detachWorktree()
   else if (button.dataset.action === 'refresh-branch') refreshBranch(path)
+  else if (button.dataset.action === 'dismiss') dismissNotification(path)
   else if (button.dataset.action === 'review' && worktreeView.item === null) startReview(path)
   else if (button.dataset.action === 'review') confirmDiscard(() => startReview(path))
   else if (button.dataset.action !== 'lazygit') openWorktreeTool(path, button.dataset.action)
@@ -3054,17 +3107,20 @@ function worktreeMarksHtml(worktree) {
   return marks.join('')
 }
 
-// Returns the row of `pr` in `repo`, outlined when `selected`: its body with the checkout or refresh state or worktree marker; chips, marks and icons.
+// Returns the row of `pr` in `repo`, outlined when `selected`: its body with the checkout or refresh state or worktree marker; chips, marks, the red dot and icons.
+// The red dot shows while the worktree of `pr` has a notification.
 function prRowHtml(repo, pr, selected) {
   const worktree = prWorktree(repo, pr)
   const key = prBusyKey(repo.path, pr)
   const busy = prBusy.has(key) || prRefreshing.has(key)
   const number = escape(pr.number)
+  const notified = worktree !== undefined && worktreeNotification(worktree.path) !== undefined
+  const dot = notified ? NOTIFY_DOT('New commits since your review') : ''
 
   return `
     <div class="row pr${selected ? ' selected' : ''}${busy ? ' busy' : ''}" data-number="${number}">${prBodyHtml(pr, prMarker(repo, pr, worktree))}
       <div class="foot">
-        <div class="pr-chips">${prChips(pr)}${worktreeMarksHtml(worktree)}</div>
+        <div class="pr-chips">${prChips(pr)}${worktreeMarksHtml(worktree)}${dot}</div>
         <div class="actions">${actionButtons(prActions(worktree !== undefined), ` data-number="${number}"`)}</div>
       </div>
     </div>`
@@ -5400,6 +5456,29 @@ async function refreshBranch(path) {
   if (problem !== null) await tell(`Could not refresh ${found.worktree.branch}: ${problem}`)
 }
 
+// Posts the dismiss of the notification of the worktree at `path`, then drops it from `notifications`. Tells the user the error.
+async function dismissNotification(path) {
+  const notification = worktreeNotification(path)
+  if (notification === undefined) return
+
+  const { number } = notification
+  let problem = null
+  try {
+    const res = await fetch(`api/notifications/dismiss?path=${encodeURIComponent(path)}&number=${number}`, { method: 'POST' })
+    if (!res.ok) problem = (await res.text()).trim() || `${res.status} ${res.statusText}`
+  } catch (err) {
+    problem = err.message
+  }
+
+  if (problem !== null) {
+    await tell(`Could not dismiss: ${problem}`)
+    return
+  }
+
+  notifications = notifications.filter((entry) => entry?.worktree !== path || entry?.number !== number)
+  render()
+}
+
 // Closes tab `id` of `path`: ends its program when `kill` is true, disposes its terminal, and selects the next tab when it was the active one.
 function closeWorktreeTerminal(path, id, kill = true) {
   const terms = worktreeTerms.get(path)
@@ -6281,6 +6360,14 @@ function sessionKey(key, session) {
     return true
   }
 
+  if (key === DISMISS_KEY) {
+    const path = sessionWorktree(session)
+    if (path === null || worktreeNotification(path) === undefined) return false
+
+    dismissNotification(path)
+    return true
+  }
+
   if (key === SUBMIT_KEY) {
     if (sessionView.submit === null) return false
 
@@ -6331,6 +6418,13 @@ function worktreeKey(key, path) {
     if (!hasOpenPr(path)) return false
 
     refreshBranch(path)
+    return true
+  }
+
+  if (key === DISMISS_KEY) {
+    if (worktreeNotification(path) === undefined) return false
+
+    dismissNotification(path)
     return true
   }
   return worktreeAction(path, key)
@@ -6835,7 +6929,7 @@ function stepTextSize(step) {
 
 async function poll() {
   try {
-    const [{ sessions, problems }, , terminals] = await Promise.all([loadSessions(), loadRepos(), loadTerminals()])
+    const [{ sessions, problems }, , terminals] = await Promise.all([loadSessions(), loadRepos(), loadTerminals(), loadNotifications()])
     if (terminals !== null) syncTerminals(terminals)
     markSeen()
     for (const session of sessions) {

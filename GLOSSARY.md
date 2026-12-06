@@ -65,6 +65,10 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Branch refresh**: The Jam Board action that brings a worktree's PR branch to the PR head. It fast-forwards the branch, or resets it after a rebase or a force push. It refuses when it would lose uncommitted changes or local commits.
 
+**Watch**: The server's record of a PR with a live review session. It ends when the PR is merged or closed, or its worktree is removed.
+
+**Notification dot** (red dot): The mark on a repo tile, a PR row and a worktree card. It shows that a watched PR's head moved past its worktree's HEAD.
+
 **GitHub view** (GitHub page): A GitHub page shown inside Jam Board, on a GitHub item or a PR page.
 
 **Go menu** (navigation menu): The app menu that holds the board-wide keys. They work on every page, even while a GitHub view has the focus:

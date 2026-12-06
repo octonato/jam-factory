@@ -36,7 +36,7 @@ use super::notes::{PR_NOTE, write_note};
 use super::repos::{Repo, RepoList, find_main};
 
 /// The fields that `gh pr list` prints for each pull request.
-pub const LIST_FIELDS: &str = "number,title,author,baseRefName,headRefName,headRepositoryOwner,isCrossRepository,isDraft,additions,deletions,url,updatedAt,statusCheckRollup,reviewDecision,latestReviews,reviewRequests";
+pub const LIST_FIELDS: &str = "number,title,author,baseRefName,headRefName,headRepositoryOwner,isCrossRepository,isDraft,additions,deletions,url,updatedAt,statusCheckRollup,reviewDecision,latestReviews,reviewRequests,headRefOid";
 
 /// The fields that `gh pr view` prints for the pull request to check out.
 const HEAD_FIELDS: &str = "title,url,headRefName,headRepositoryOwner,isCrossRepository";
@@ -137,6 +137,7 @@ pub struct Pr {
     pub author: String,
     pub base: String,
     pub branch: String,
+    pub head: String,
     pub draft: bool,
     pub additions: u64,
     pub deletions: u64,
@@ -187,6 +188,8 @@ struct ListedPr {
     base_ref_name: String,
     #[serde(flatten)]
     head: Head,
+    #[serde(default)]
+    head_ref_oid: String,
     is_draft: bool,
     additions: u64,
     deletions: u64,
@@ -355,6 +358,7 @@ impl From<ListedPr> for Pr {
                 .map_or_else(|| GHOST.to_string(), |author| author.login),
             base: pr.base_ref_name,
             branch: pr.head.local_branch(),
+            head: pr.head_ref_oid,
             draft: pr.is_draft,
             additions: pr.additions,
             deletions: pr.deletions,
@@ -1013,6 +1017,7 @@ esac
                 author: "alice".to_string(),
                 base: "main".to_string(),
                 branch: "alice/pr-3".to_string(),
+                head: String::new(),
                 draft: true,
                 additions: 30,
                 deletions: 3,
@@ -1198,6 +1203,25 @@ esac
     }
 
     #[test]
+    fn the_head_is_the_head_ref_oid() {
+        let alice = json!({ "login": "alice" });
+        let json = json!([
+            with_fields(listed(1, alice.clone(), 2), json!({ "headRefOid": "bbb" })),
+            listed(2, alice, 1),
+        ]);
+
+        let prs = parse_prs(&json.to_string()).unwrap();
+
+        assert_eq!(prs[0].head, "bbb");
+        assert_eq!(prs[1].head, "");
+    }
+
+    #[test]
+    fn list_fields_ask_for_the_head() {
+        assert!(LIST_FIELDS.ends_with(",headRefOid"), "{LIST_FIELDS}");
+    }
+
+    #[test]
     fn wrong_shape_is_an_error() {
         for json in ["{}", r#"[{"number": 1}]"#, "not json"] {
             assert!(parse_prs(json).is_err(), "{json}");
@@ -1228,6 +1252,7 @@ esac
                     "author": "alice",
                     "base": "main",
                     "branch": "alice/pr-12",
+                    "head": "",
                     "draft": false,
                     "additions": 120,
                     "deletions": 12,

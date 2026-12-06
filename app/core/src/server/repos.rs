@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use jam_factory_store::git::GitMode;
 use jam_factory_store::root::{
-    RepoEntry, resolve_github_user, resolve_repo_entries, resolve_terminal_wrapper,
+    CONFIG_DIR, RepoEntry, resolve_github_user, resolve_repo_entries, resolve_terminal_wrapper,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -55,6 +55,11 @@ pub trait RepoList: Send + Sync {
     /// The command that runs every board terminal, `None` without one, or the reason it cannot be read.
     fn terminal_wrapper(&self) -> Result<Option<Vec<String>>, String> {
         Ok(None)
+    }
+
+    /// The file that keeps the watches, or `None` to keep them in memory only.
+    fn watches_file(&self) -> Option<PathBuf> {
+        None
     }
 }
 
@@ -110,6 +115,10 @@ impl RepoList for ConfigRepos {
 
     fn terminal_wrapper(&self) -> Result<Option<Vec<String>>, String> {
         resolve_terminal_wrapper(&self.home).map_err(|error| error.to_string())
+    }
+
+    fn watches_file(&self) -> Option<PathBuf> {
+        Some(self.home.join(CONFIG_DIR).join("watches.json"))
     }
 }
 
@@ -618,6 +627,18 @@ mod tests {
         assert!(error.contains("terminalWrapper"), "{error}");
 
         assert_eq!(FixedRepos(vec![]).terminal_wrapper(), Ok(None));
+    }
+
+    #[test]
+    fn config_repos_keeps_the_watches_in_the_config_dir() {
+        let home = PathBuf::from("/h");
+        let repos = ConfigRepos { home: home.clone() };
+
+        assert_eq!(
+            repos.watches_file(),
+            Some(home.join(".jam-factory").join("watches.json"))
+        );
+        assert_eq!(FixedRepos(vec![]).watches_file(), None);
     }
 
     #[test]

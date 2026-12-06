@@ -31,6 +31,7 @@ use super::repo_github;
 use super::repos::{RepoList, is_worktree, repos_json};
 use super::submit;
 use super::terminals::{self, Terminals};
+use super::watch::{self, Watches};
 use super::worktrees;
 use crate::store::Store;
 use crate::version::BUILD_VERSION;
@@ -39,11 +40,12 @@ const HTML: &str = "text/html; charset=utf-8";
 const JSON: &str = "application/json";
 const TEXT: &str = "text/plain; charset=utf-8";
 
-/// Answers `GET target` with `store`, `repos` and `terminals`.
+/// Answers `GET target` with `store`, `repos`, `terminals` and `watches`.
 pub fn get(
     store: &dyn Store,
     repos: &dyn RepoList,
     terminals: &Terminals,
+    watches: &Watches,
     target: &str,
 ) -> Response {
     let segments = segments(target);
@@ -53,6 +55,7 @@ pub fn get(
         ["", "api", "repos", "github", ..] => return repo_github::get(repos, target),
         ["", "api", "repos"] => Ok(json_response(&repos_json(repos))),
         ["", "api", "terminals"] => Ok(terminals::get(terminals)),
+        ["", "api", "notifications"] => Ok(watch::get(watches)),
         ["", "api", "version"] => Ok(json_response(&json!({ "version": BUILD_VERSION }))),
         ["", "api", "prs", ..] => return prs::get(repos, target),
         ["", "api", "github"] => return github::get(repos, target),
@@ -68,11 +71,12 @@ pub fn get(
     result.unwrap_or_else(|error| error_response(&error))
 }
 
-/// Answers `POST` with `store`, `repos` and `terminals`.
+/// Answers `POST` with `store`, `repos`, `terminals` and `watches`.
 pub fn post(
     store: &dyn Store,
     repos: &dyn RepoList,
     terminals: &Terminals,
+    watches: &Watches,
     request: &Request,
 ) -> Response {
     let segments = segments(&request.target);
@@ -88,7 +92,8 @@ pub fn post(
         ["", "api", "prs", ..] => prs::post(repos, request),
         ["", "api", "submit", ..] => submit::post(store, request),
         ["", "api", "terminals", ..] => terminals::post(terminals, request),
-        ["", "api", "worktrees", "refresh"] => refresh::post(repos, request),
+        ["", "api", "notifications", "dismiss"] => watch::post(watches, request),
+        ["", "api", "worktrees", "refresh"] => refresh::post(repos, watches, request),
         ["", "api", "worktrees", ..] => worktrees::post(repos, terminals, request),
         _ => Response::error(404),
     }

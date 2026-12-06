@@ -26,6 +26,7 @@ use super::api::{json_response, query_field, same_origin, segments};
 use super::http::{Request, Response};
 use super::prs::{Head, Runner, SystemRunner, pr_number};
 use super::repos::RepoList;
+use super::watch::Watches;
 use super::worktrees::linked_worktree;
 
 const TEXT: &str = "text/plain; charset=utf-8";
@@ -69,13 +70,18 @@ struct ViewedPr {
     head: Head,
 }
 
-/// Answers `POST /api/worktrees/refresh` with `repos`.
-pub fn post(repos: &dyn RepoList, request: &Request) -> Response {
-    post_with(repos, request, &SystemRunner { bin: None })
+/// Answers `POST /api/worktrees/refresh` with `repos`, and keeps the new HEAD in `watches`.
+pub fn post(repos: &dyn RepoList, watches: &Watches, request: &Request) -> Response {
+    post_with(repos, watches, request, &SystemRunner { bin: None })
 }
 
-/// Answers `POST /api/worktrees/refresh` with `repos`, running `git` and `gh` with `runner`.
-pub fn post_with(repos: &dyn RepoList, request: &Request, runner: &dyn Runner) -> Response {
+/// Answers `POST /api/worktrees/refresh` with `repos`, running `git` and `gh` with `runner`, and keeps the new HEAD in `watches`.
+pub fn post_with(
+    repos: &dyn RepoList,
+    watches: &Watches,
+    request: &Request,
+    runner: &dyn Runner,
+) -> Response {
     if !same_origin(request) {
         return Response::error(403);
     }
@@ -104,6 +110,8 @@ pub fn post_with(repos: &dyn RepoList, request: &Request, runner: &dyn Runner) -
 
     match refresh_branch(Path::new(&worktree.path), branch, pr, runner) {
         Ok(Refreshed { outcome, head }) => {
+            watches.refreshed(&worktree.path, pr, &head);
+
             json_response(&json!({ "outcome": outcome, "head": head }))
         }
         Err(Failure { status, message }) => text_response(status, &message),
@@ -298,6 +306,7 @@ mod tests {
 
     use super::*;
     use crate::server::repos::FixedRepos;
+    use crate::server::watch::Watch;
 
     const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -877,7 +886,12 @@ mod tests {
         let view = pr_json("OPEN", "feature", "alice", false);
         let runner = StubRunner::new(replies_with(&view, "aaa", "feature"));
 
-        let response = post_with(&FixedRepos(vec![main]), &request(&feature, "12"), &runner);
+        let response = post_with(
+            &FixedRepos(vec![main]),
+            &Watches::load(None),
+            &request(&feature, "12"),
+            &runner,
+        );
 
         assert_eq!(response.status, 200, "{}", text(&response));
         assert_eq!(
@@ -885,6 +899,89 @@ mod tests {
             json!({ "outcome": "current", "head": "aaa" })
         );
         assert_eq!(runner.calls()[0].0, feature);
+    }
+
+    #[test]
+    fn a_refresh_clears_the_worktree_notification() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, feature)) = checkouts(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let view = pr_json("OPEN", "feature", "alice", false);
+        let runner =
+            StubRunner::new([replies_with(&view, "bbb", "feature"), vec![ok(""), ok("")]].concat());
+
+        let worktree = feature.display().to_string();
+        let watches = Watches::load(None);
+        watches.update(|list| {
+            list.push(Watch {
+                repo: main.display().to_string(),
+                number: PR,
+                worktree: worktree.clone(),
+                branch: None,
+                head: Some("aaa".to_string()),
+                dismissed: None,
+                ended: false,
+            })
+        });
+        watches.set_local_head(&worktree, "bbb");
+
+        assert_eq!(watches.notifications().len(), 1);
+
+        let response = post_with(
+            &FixedRepos(vec![main]),
+            &watches,
+            &request(&feature, "12"),
+            &runner,
+        );
+
+        assert_eq!(response.status, 200, "{}", text(&response));
+        assert_eq!(watches.notifications(), vec![]);
+    }
+
+    #[test]
+    fn a_refresh_past_the_last_poll_shows_no_dot() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, feature)) = checkouts(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let view = pr_json("OPEN", "feature", "alice", false);
+        let runner =
+            StubRunner::new([replies_with(&view, "bbb", "feature"), vec![ok(""), ok("")]].concat());
+
+        let worktree = feature.display().to_string();
+        let watches = Watches::load(None);
+        watches.update(|list| {
+            list.push(Watch {
+                repo: main.display().to_string(),
+                number: PR,
+                worktree: worktree.clone(),
+                branch: None,
+                head: Some("bbb".to_string()),
+                dismissed: None,
+                ended: false,
+            })
+        });
+        watches.set_local_head(&worktree, "bbb");
+
+        assert_eq!(watches.notifications(), vec![]);
+
+        let response = post_with(
+            &FixedRepos(vec![main]),
+            &watches,
+            &request(&feature, "12"),
+            &runner,
+        );
+
+        assert_eq!(response.status, 200, "{}", text(&response));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&response.body).unwrap(),
+            json!({ "outcome": "fast-forward", "head": "aaa" })
+        );
+        assert_eq!(watches.notifications(), vec![]);
+        assert_eq!(watches.list()[0].head.as_deref(), Some("aaa"));
     }
 
     #[test]
@@ -896,7 +993,12 @@ mod tests {
         };
         let runner = StubRunner::new(vec![ok(" M a\n")]);
 
-        let response = post_with(&FixedRepos(vec![main]), &request(&feature, "12"), &runner);
+        let response = post_with(
+            &FixedRepos(vec![main]),
+            &Watches::load(None),
+            &request(&feature, "12"),
+            &runner,
+        );
 
         assert_eq!(response.status, 409);
         assert_eq!(
@@ -914,7 +1016,12 @@ mod tests {
             .headers
             .push(("Origin".to_string(), "https://evil.example".to_string()));
 
-        let response = post_with(&FixedRepos(Vec::new()), &foreign, &runner);
+        let response = post_with(
+            &FixedRepos(Vec::new()),
+            &Watches::load(None),
+            &foreign,
+            &runner,
+        );
 
         assert_eq!(response.status, 403);
         assert!(runner.calls().is_empty());
@@ -928,6 +1035,7 @@ mod tests {
             return;
         };
         let repos = FixedRepos(vec![main.clone()]);
+        let watches = Watches::load(None);
         let runner = StubRunner::new(Vec::new());
 
         let mut no_path = request(&feature, "12");
@@ -946,7 +1054,7 @@ mod tests {
         ];
 
         for request in requests {
-            let response = post_with(&repos, &request, &runner);
+            let response = post_with(&repos, &watches, &request, &runner);
 
             assert_eq!(response.status, 404, "{}", request.target);
         }
@@ -965,7 +1073,12 @@ mod tests {
 
         git(&feature, &["checkout", "-q", "--detach"]);
 
-        let response = post_with(&FixedRepos(vec![main]), &request(&feature, "12"), &runner);
+        let response = post_with(
+            &FixedRepos(vec![main]),
+            &Watches::load(None),
+            &request(&feature, "12"),
+            &runner,
+        );
 
         assert_eq!(response.status, 409);
         assert_eq!(text(&response), "The worktree has no branch");
