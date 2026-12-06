@@ -288,7 +288,7 @@ struct Author {
 /// The head branch of a pull request in the output of `gh pr list` and `gh pr view`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Head {
+pub(super) struct Head {
     head_ref_name: String,
     #[serde(default)]
     head_repository_owner: Option<Owner>,
@@ -312,7 +312,7 @@ struct Owner {
 
 impl Head {
     /// The local branch of the pull request: `{owner}/{headRefName}` for a cross-repo PR, else `headRefName`.
-    fn local_branch(&self) -> String {
+    pub(super) fn local_branch(&self) -> String {
         if !self.is_cross_repository {
             return self.head_ref_name.clone();
         }

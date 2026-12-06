@@ -291,6 +291,9 @@
     padding-right: 8px;
   }
 
+  .row .spinner, .row .spinner:hover { color: var(--ink-2); cursor: default; }
+  .row .spinner svg { animation: spin 1s linear infinite; }
+
   .icon {
     display: flex;
     padding: 4px;
@@ -1302,6 +1305,7 @@ const ACTION_ICONS = {
   'new-worktree': '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M8 5.5v5M5.5 8h5"/>',
   detach: '<path d="M7 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V9M9.5 2H14v4.5M14 2 7.5 8.5"/>',
   review: '<circle cx="7" cy="7" r="4.5"/><path d="M10.25 10.25 14 14"/>',
+  'refresh-branch': '<path d="M8 2v8.5M4.5 7 8 10.5 11.5 7M3 13.5h10"/>',
 }
 // The icons of the terminal mark and the session mark.
 const MARK_ICONS = {
@@ -1325,6 +1329,10 @@ const WORKTREE_ACTIONS = [
 const DETACH_ACTION = { action: 'detach', title: 'Open in a new window (⌘N)', icon: ACTION_ICONS.detach }
 // The worktree card icon that opens a new review tab.
 const REVIEW_ACTION = { action: 'review', title: 'Start a review (r)', icon: ACTION_ICONS.review }
+// The worktree card icon that refreshes the branch to the head of its open PR.
+const REFRESH_BRANCH_ACTION = { action: 'refresh-branch', title: 'Refresh the branch to the PR head (u)', icon: ACTION_ICONS['refresh-branch'] }
+// The turning icon that replaces the Refresh branch icon of the worktree card while the branch refreshes.
+const BRANCH_REFRESH_SPINNER = `<span class="icon spinner" title="Refreshing the branch"><svg viewBox="0 0 16 16" aria-hidden="true">${ACTION_ICONS['refresh-branch']}</svg></span>`
 const PR_ACTIONS = [
   { action: 'worktree', title: 'Open worktree page (c)', icon: ACTION_ICONS.worktree },
   { action: 'zed', title: 'Open in Zed (e)', icon: ACTION_ICONS.zed },
@@ -1366,6 +1374,8 @@ const NEW_WORKTREE_KEY = 'b'
 const REMOVE_WORKTREE_KEY = 'd'
 // The key that starts a review of a linked worktree with an open PR.
 const REVIEW_KEY = 'r'
+// The key that refreshes the branch of a linked worktree to the head of its open PR.
+const REFRESH_BRANCH_KEY = 'u'
 // The key that posts the comment of the round the viewer shows on its PR.
 const SUBMIT_KEY = 's'
 // The title of the worktree icon of a PR that no worktree holds.
@@ -1458,6 +1468,7 @@ const SHORTCUTS = [
       { keys: ['g'], text: 'Open lazygit in a tab' },
       { keys: ['t'], text: 'Open a shell in a tab' },
       { keys: ['r'], text: 'Start a review in a new tab' },
+      { keys: ['u'], text: 'Refresh the branch to the PR head' },
       { keys: ['⌘N'], text: 'Open the shown bar item in a new window' },
       { keys: ['⌥⌘[', '⌥⌘]'], text: 'Go to the previous or next bar item' },
       { keys: ['⌘T'], text: 'Go to the Terminal item' },
@@ -1499,6 +1510,7 @@ const SHORTCUTS = [
       { keys: ['g'], text: 'Open lazygit in a tab' },
       { keys: ['t'], text: 'Open a shell in a tab' },
       { keys: ['r'], text: 'Start a review in a new tab' },
+      { keys: ['u'], text: 'Refresh the branch to the PR head' },
     ],
   },
   {
@@ -1618,6 +1630,8 @@ let creatingWorktree = false
 let removingWorktree = false
 // The `${path}#${number}` keys of the PRs whose refresh runs.
 const prRefreshing = new Set()
+// The worktree paths whose branch refresh runs.
+const branchRefreshes = new Set()
 let pendingDiffs = []
 
 function escape(text) {
@@ -2319,17 +2333,21 @@ function worktreePr(repo, worktree) {
   return worktreePrs.prs?.find((pr) => pr.branch === worktree.branch)
 }
 
-// Returns the row of `pr` as the PRs page shows it, with the reviewed and draft chips, the review action and the worktree actions.
+// Returns the row of `pr` as the PRs page shows it, with the reviewed and draft chips, the review and branch refresh actions and the worktree actions.
+// A spinner replaces the branch refresh action while the branch of `worktree` refreshes.
 function worktreePrHtml(repo, worktree, pr) {
   const chips = []
   if (pr.reviewers.length > 0) chips.push('<span class="pr-chip reviewed">reviewed</span>')
   if (pr.draft) chips.push('<span class="pr-chip draft">draft</span>')
 
+  const refresh = branchRefreshes.has(worktree.path) ? BRANCH_REFRESH_SPINNER : actionButtons([REFRESH_BRANCH_ACTION])
+  const buttons = `${actionButtons([REVIEW_ACTION])}${refresh}${actionButtons(worktreeActions())}`
+
   return `
     <div class="row pr">${prBodyHtml(pr, prMarker(repo, pr, worktree))}
       <div class="foot">
         <div class="pr-chips">${chips.join('')}</div>
-        <div class="actions">${actionButtons([REVIEW_ACTION, ...worktreeActions()])}</div>
+        <div class="actions">${buttons}</div>
       </div>
     </div>`
 }
@@ -2822,12 +2840,14 @@ function failPrView(shown, err) {
 }
 
 // Opens the worktree in the tool of the clicked card button, in its own window, in a new review tab, or lazygit in a new tab, or the Terminal item with a lazygit tab when a session item shows.
+// Refreshes the branch for the Refresh branch button.
 function onWorktreeCardAction(event) {
   const button = event.target.closest('button[data-action]')
   if (!button) return
 
   const path = worktreeView.path
   if (button.dataset.action === 'detach') detachWorktree()
+  else if (button.dataset.action === 'refresh-branch') refreshBranch(path)
   else if (button.dataset.action === 'review' && worktreeView.item === null) startReview(path)
   else if (button.dataset.action === 'review') confirmDiscard(() => startReview(path))
   else if (button.dataset.action !== 'lazygit') openWorktreeTool(path, button.dataset.action)
@@ -5357,6 +5377,29 @@ function startReview(path) {
   openWorktreeTerminal(path, 'review')
 }
 
+// Posts the refresh of the branch of the worktree at `path` to the head of its open PR. Tells the user the error.
+// Does nothing while its refresh runs.
+async function refreshBranch(path) {
+  const found = findWorktree(path)
+  const pr = found === null ? undefined : worktreePr(found.repo, found.worktree)
+  if (pr === undefined || branchRefreshes.has(path)) return
+
+  branchRefreshes.add(path)
+  render()
+
+  let problem = null
+  try {
+    const res = await fetch(`api/worktrees/refresh?path=${encodeURIComponent(path)}&number=${pr.number}`, { method: 'POST' })
+    if (!res.ok) problem = (await res.text()).trim() || `${res.status} ${res.statusText}`
+  } catch (err) {
+    problem = err.message
+  }
+
+  branchRefreshes.delete(path)
+  render()
+  if (problem !== null) await tell(`Could not refresh ${found.worktree.branch}: ${problem}`)
+}
+
 // Closes tab `id` of `path`: ends its program when `kill` is true, disposes its terminal, and selects the next tab when it was the active one.
 function closeWorktreeTerminal(path, id, kill = true) {
   const terms = worktreeTerms.get(path)
@@ -6230,6 +6273,14 @@ function sessionKey(key, session) {
     return true
   }
 
+  if (key === REFRESH_BRANCH_KEY) {
+    const path = sessionWorktree(session)
+    if (path === null || !hasOpenPr(path)) return false
+
+    refreshBranch(path)
+    return true
+  }
+
   if (key === SUBMIT_KEY) {
     if (sessionView.submit === null) return false
 
@@ -6273,6 +6324,13 @@ function worktreeKey(key, path) {
     if (!hasOpenPr(path)) return false
 
     startReview(path)
+    return true
+  }
+
+  if (key === REFRESH_BRANCH_KEY) {
+    if (!hasOpenPr(path)) return false
+
+    refreshBranch(path)
     return true
   }
   return worktreeAction(path, key)

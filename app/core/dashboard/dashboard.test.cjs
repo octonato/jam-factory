@@ -1226,11 +1226,11 @@ test('the shortcuts dialog lists every key of the key tables', () => {
   const app = dashboard()
   const sections = plain(app.run('SHORTCUTS'))
   const keysOf = (title) => sections.find((section) => section.title === title).rows.flatMap((row) => row.keys)
-  const tables = plain(app.run('({ WORKTREE_KEYS, PR_KEYS, PR_PAGE_KEYS, keys: [NEW_WORKTREE_KEY, REMOVE_WORKTREE_KEY, REVIEW_KEY] })'))
+  const tables = plain(app.run('({ WORKTREE_KEYS, PR_KEYS, PR_PAGE_KEYS, keys: [NEW_WORKTREE_KEY, REMOVE_WORKTREE_KEY, REVIEW_KEY, REFRESH_BRANCH_KEY] })'))
 
   const expected = [
-    ['Worktree page', [...Object.keys(tables.WORKTREE_KEYS), tables.keys[1], tables.keys[2]]],
-    ['Session item', [...Object.keys(tables.WORKTREE_KEYS), tables.keys[1], tables.keys[2]]],
+    ['Worktree page', [...Object.keys(tables.WORKTREE_KEYS), tables.keys[1], tables.keys[2], tables.keys[3]]],
+    ['Session item', [...Object.keys(tables.WORKTREE_KEYS), tables.keys[1], tables.keys[2], tables.keys[3]]],
     ['PRs page', [...Object.keys(tables.PR_KEYS), tables.keys[0]]],
     ['PR page', Object.keys(tables.PR_PAGE_KEYS)],
   ]
@@ -5111,7 +5111,7 @@ test('the worktree card is the row of the open PR of its branch as the PRs page 
   assert.equal(worktreeCardText(app), '#12 Fix login alice · +10 −3 main ← alice/fix-login · ● akka/sdk/fix-login CI passing · approved reviewed')
   assert.match(card, /^\s*<div class="row pr">\s*<div class="body">/)
   assert.doesNotMatch(card, /session-card/)
-  assert.deepEqual([...card.matchAll(/data-action="([^"]+)"/g)].map((match) => match[1]), ['review', 'lazygit', 'iterm', 'zed', 'intellij', 'github'])
+  assert.deepEqual([...card.matchAll(/data-action="([^"]+)"/g)].map((match) => match[1]), ['review', 'refresh-branch', 'lazygit', 'iterm', 'zed', 'intellij', 'github'])
   assert.match(card, /<span class="ci passing">CI passing<\/span> · <span class="review approved" title="Reviewed by carol \(approved\), dan \(commented\)">approved<\/span>/)
   assert.doesNotMatch(card, /data-number=/)
   assert.deepEqual(prsCalls(app), ['api/prs?path=%2Fs%2Fakka%2Fsdk%2Fmain'])
@@ -5999,14 +5999,21 @@ test('a worktree page opened another way returns to the home page', async () => 
 })
 
 // Returns a dashboard on the worktree page of `path` after one poll, with fake terminal classes, the instances they create and the URLs it posts.
-// It answers `api/repos` with `prRepos()`, `api/sessions` with `sessions`, `api/prs?path=…` with `prsReply()`, `api/prs/cached?path=…` with 404, `api/terminals` with `terminalsReply()` and each post with 204.
-async function reviewApp(path = fixLogin.path, sessions = [], prsReply = prsJson(prList), terminalsReply = () => response('', false, { status: 404 })) {
+// It answers `api/repos` with `prRepos()`, `api/sessions` with `sessions`, `api/prs?path=…` with `prsReply()`, `api/prs/cached?path=…` with 404, `api/terminals` with `terminalsReply()` and each post with `postReply()`.
+// Its `tell` collects the messages in `app.context.messages`.
+async function reviewApp(
+  path = fixLogin.path,
+  sessions = [],
+  prsReply = prsJson(prList),
+  terminalsReply = () => response('', false, { status: 404 }),
+  postReply = () => response('', true, { status: 204 }),
+) {
   const posts = []
   const app = dashboard({
     fetcher: (url, options) => {
       if (options?.method === 'POST') {
         posts.push(url)
-        return response('', true, { status: 204 })
+        return postReply()
       }
       if (url === 'api/repos') return response(JSON.stringify(prRepos()))
       if (url === 'api/sessions') return sessionsReply(sessions.map(sessionEntry))
@@ -6016,6 +6023,8 @@ async function reviewApp(path = fixLogin.path, sessions = [], prsReply = prsJson
     },
   })
   const stubs = terminalStubs(app)
+  app.context.messages = []
+  app.run('tell = async (message) => { messages.push(message) }')
   app.context.location.hash = worktreeHashOf(path)
   await app.run('poll()')
   await settle()
@@ -6168,6 +6177,153 @@ test('the worktree card has no Review button without an open PR', async () => {
 
   const main = await reviewApp(sdkMain)
   assert.doesNotMatch(main.app.elements.get('page').innerHTML, /data-action="review"/)
+})
+
+// The URL of the branch refresh of `fixLogin` to the head of PR 12.
+const refreshUrl = `api/worktrees/refresh?path=${encodedFixLogin}&number=12`
+
+// Returns the HTML of the worktree card.
+const worktreeCard = (app) => app.elements.get('worktree-card').innerHTML
+
+test('the worktree card offers Refresh branch after Review with an open PR', async () => {
+  const { app } = await reviewApp()
+  assert.match(worktreeCard(app), /data-action="review"[^]*data-action="refresh-branch" title="Refresh the branch to the PR head \(u\)"/)
+
+  const pending = () => new Promise(() => {})
+  for (const [path, prsReply] of [[pathA, undefined], [fixLogin.path, pending]]) {
+    const other = await reviewApp(path, [], prsReply)
+
+    assert.match(worktreeCard(other.app), /data-action="lazygit"/, path)
+    assert.doesNotMatch(worktreeCard(other.app), /data-action="refresh-branch"/, path)
+  }
+
+  const main = await reviewApp(sdkMain)
+  assert.doesNotMatch(main.app.elements.get('page').innerHTML, /data-action="refresh-branch"/)
+})
+
+test('the Refresh branch button posts the refresh', async () => {
+  const { app, posts } = await reviewApp()
+
+  clickCard(app, 'refresh-branch')
+  await settle()
+  assert.deepEqual(posts, [refreshUrl])
+  assert.deepEqual(app.context.messages, [])
+})
+
+test('u refreshes the branch from the worktree page, the GitHub item and a session item', async () => {
+  const worktree = await reviewApp()
+
+  assert.ok(press(worktree.app, 'u'))
+  await settle()
+  assert.deepEqual(worktree.posts, [refreshUrl])
+  assert.equal(worktree.app.context.location.hash, worktreeHashOf(fixLogin.path))
+
+  const github = await reviewApp()
+  navigate(github.app, githubHashOf(fixLogin.path))
+
+  assert.ok(press(github.app, 'u'))
+  await settle()
+  assert.deepEqual(github.posts, [refreshUrl])
+  assert.equal(github.app.context.location.hash, githubHashOf(fixLogin.path))
+
+  const { app, posts } = await reviewApp(fixLogin.path, [sessionAt('s1', fixLogin.path)])
+  navigate(app, '#/o/r/main/s1')
+  await settle()
+
+  assert.ok(press(app, 'u'))
+  await settle()
+  assert.deepEqual(posts, [refreshUrl])
+  assert.equal(app.context.location.hash, '#/o/r/main/s1')
+})
+
+test('u does nothing without an open PR', async () => {
+  const pending = () => new Promise(() => {})
+
+  for (const [path, prsReply] of [[pathA, undefined], [sdkMain, undefined], [fixLogin.path, pending]]) {
+    const { app, posts } = await reviewApp(path, [], prsReply)
+
+    assert.equal(press(app, 'u'), false, path)
+    await settle()
+    assert.deepEqual(posts, [], path)
+  }
+
+  for (const [path, prsReply] of [[pathA, undefined], [fixLogin.path, pending]]) {
+    const { app, posts } = await reviewApp(path, [sessionAt('s1', path)], prsReply)
+    navigate(app, '#/o/r/main/s1')
+    await settle()
+
+    assert.equal(press(app, 'u'), false, path)
+    await settle()
+    assert.deepEqual(posts, [], path)
+  }
+})
+
+test('u in a terminal or with Cmd refreshes nothing', async () => {
+  const { app, posts } = await reviewApp()
+
+  assert.equal(press(app, 'u', {}, { closest: (selector) => (selector === '#term-view' ? {} : null) }), false)
+  assert.equal(press(app, 'u', { metaKey: true }), false)
+  await settle()
+  assert.deepEqual(posts, [])
+})
+
+test('a running refresh shows a spinner and takes no second press', async () => {
+  let reply
+  const { app, posts } = await reviewApp(fixLogin.path, [], undefined, undefined, () => new Promise((resolve) => { reply = resolve }))
+
+  assert.ok(press(app, 'u'))
+  await settle()
+  assert.match(worktreeCard(app), /<span class="icon spinner" title="Refreshing the branch">/)
+  assert.doesNotMatch(worktreeCard(app), /data-action="refresh-branch"/)
+
+  press(app, 'u')
+  clickCard(app, 'refresh-branch')
+  await settle()
+  assert.deepEqual(posts, [refreshUrl])
+
+  reply(response('{"outcome":"current","head":"aaa"}'))
+  await settle()
+  assert.match(worktreeCard(app), /data-action="refresh-branch"/)
+  assert.doesNotMatch(worktreeCard(app), /Refreshing the branch/)
+  assert.deepEqual(app.context.messages, [])
+})
+
+test('a running refresh leaves another worktree alone', async () => {
+  const docsPath = '/s/akka/sdk/docs'
+  const { app, posts } = await reviewApp(fixLogin.path, [], undefined, undefined, () => new Promise(() => {}))
+
+  assert.ok(press(app, 'u'))
+  await settle()
+  assert.match(worktreeCard(app), /title="Refreshing the branch"/)
+
+  navigate(app, worktreeHashOf(docsPath))
+  await settle()
+  assert.match(worktreeCard(app), /data-action="refresh-branch"/)
+  assert.doesNotMatch(worktreeCard(app), /Refreshing the branch/)
+
+  assert.ok(press(app, 'u'))
+  await settle()
+  assert.deepEqual(posts, [refreshUrl, `api/worktrees/refresh?path=${encodeURIComponent(docsPath)}&number=7`])
+})
+
+test('a refused refresh shows the reason', async () => {
+  const { app, posts } = await reviewApp(fixLogin.path, [], undefined, undefined, () => response('PR #12 is MERGED\n', false, { status: 409 }))
+
+  assert.ok(press(app, 'u'))
+  await settle()
+  assert.deepEqual(posts, [refreshUrl])
+  assert.deepEqual(app.context.messages, ['Could not refresh alice/fix-login: PR #12 is MERGED'])
+  assert.match(worktreeCard(app), /data-action="refresh-branch"/)
+})
+
+test('a failed post shows the error', async () => {
+  const { app, posts } = await reviewApp(fixLogin.path, [], undefined, undefined, () => Promise.reject(new Error('offline')))
+
+  assert.ok(press(app, 'u'))
+  await settle()
+  assert.deepEqual(posts, [refreshUrl])
+  assert.deepEqual(app.context.messages, ['Could not refresh alice/fix-login: offline'])
+  assert.match(worktreeCard(app), /data-action="refresh-branch"/)
 })
 
 // Returns a dashboard on `hash` with the URL query `search` after one poll, with fake terminal classes, the POST URLs, the `[command, args]` of each invoke, and the answers of the pending checkouts and PR views.

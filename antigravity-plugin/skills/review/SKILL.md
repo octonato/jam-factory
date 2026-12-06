@@ -94,7 +94,7 @@ Run these checks before you change any session file:
 2. Without a PR number or URL, run `gh pr view --json number` to find the current branch's PR. If the branch has no PR, tell me it has no live session and no PR. Tell me to open a PR, or to run `/jam:review --fix` to review and fix the branch in a vibe session. Stop.
 3. Run `gh pr view {pr} --json number,title,body,url,headRefName,headRefOid,baseRefName,state`. If `state` is not `OPEN`, tell me the PR is `{state}` and stop. From here on, `{pr}` is its `number`.
 4. With a PR number or URL, run `gh pr view --json number` on the current branch. If the branch has no PR, or its `number` is not `{pr}`, tell me to run `gh pr checkout {pr}` and stop. Do not compare branch names: `gh pr checkout` may name the local branch differently from `headRefName`. The factory never checks out or creates a branch.
-5. With a commit hash, check that it is a commit of the PR. The remote is `upstream` when `git remote` lists it, otherwise `origin`. Run `git fetch {remote} {base}`, with `{base}` the PR's `baseRefName`. The hash is a commit of the PR when `git merge-base --is-ancestor {hash} HEAD` succeeds and `git merge-base --is-ancestor {hash} {remote}/{base}` fails. Otherwise tell me `{hash}` is not a commit of the PR and stop. If `git rev-parse HEAD` differs from the PR's `headRefOid`, also tell me that HEAD is not the PR head, and that `git pull --ff-only` brings in the PR's new commits.
+5. With a commit hash, check that it is a commit of the PR. The remote is `upstream` when `git remote` lists it, otherwise `origin`. Run `git fetch {remote} {base}`, with `{base}` the PR's `baseRefName`. The hash is a commit of the PR when `git merge-base --is-ancestor {hash} HEAD` succeeds and `git merge-base --is-ancestor {hash} {remote}/{base}` fails. Otherwise tell me `{hash}` is not a commit of the PR and stop. If `git rev-parse HEAD` differs from the PR's `headRefOid`, also tell me that HEAD is not the PR head, and that refreshing the branch on Jam Board (`u` on the worktree page) brings in the PR's new commits.
 
 ## Routing
 
@@ -136,8 +136,8 @@ On a resume at stage `verify`, read `round-{round}/report.md` with `read_file`. 
 1. Run `git status --porcelain`. If it prints anything, list the files, set `stage: blocked` and `blocked: { "stage": "verify", "reason": "dirty worktree" }`, then stop.
 2. Sync with the PR. Run `gh pr view {pr} --json headRefOid,state`.
    - If `state` is not `OPEN`, set `stage: blocked` and `blocked: { "stage": "verify", "reason": "PR is {state}" }`. Stop.
-   - If `git rev-parse HEAD` differs from `headRefOid`, run `git pull --ff-only`. If it fails, set `stage: blocked` and `blocked: { "stage": "verify", "reason": "git pull failed: run gh pr checkout {pr} --force" }`. Stop.
-   - After the pull, run `git rev-parse HEAD` again. If it still differs from `headRefOid`, set `stage: blocked` and `blocked: { "stage": "verify", "reason": "HEAD is not the PR head: run gh pr checkout {pr} --force" }`. Stop.
+   - If `git rev-parse HEAD` differs from `headRefOid`, run `git pull --ff-only`. If it fails, set `stage: blocked` and `blocked: { "stage": "verify", "reason": "git pull failed: refresh the branch on Jam Board (u on the worktree page)" }`. Stop.
+   - After the pull, run `git rev-parse HEAD` again. If it still differs from `headRefOid`, set `stage: blocked` and `blocked: { "stage": "verify", "reason": "HEAD is not the PR head: refresh the branch on Jam Board (u on the worktree page)" }`. Stop.
 3. Pick the scope:
    - **A commit hash**: the scope is the range `{hash}^..HEAD`. **Checks** step 5 already checked that the hash is a commit of the PR.
    - **No commit hash, and `round` is `0`**: the scope is the whole PR.

@@ -63,6 +63,8 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Submit**: The Jam Board action that posts a review round's PR comment on GitHub as a comment review. It records the post in `round-N/submitted.md`.
 
+**Branch refresh**: The Jam Board action that brings a worktree's PR branch to the PR head. It fast-forwards the branch, or resets it after a rebase or a force push. It refuses when it would lose uncommitted changes or local commits.
+
 **GitHub view** (GitHub page): A GitHub page shown inside Jam Board, on a GitHub item or a PR page.
 
 **Go menu** (navigation menu): The app menu that holds the board-wide keys. They work on every page, even while a GitHub view has the focus:

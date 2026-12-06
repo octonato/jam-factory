@@ -27,6 +27,7 @@ pub mod notes;
 pub mod open;
 pub mod prs;
 pub mod pty;
+pub mod refresh;
 pub mod repo_github;
 pub mod repos;
 #[cfg(target_os = "macos")]

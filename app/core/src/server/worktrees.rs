@@ -375,7 +375,7 @@ fn remove(
 }
 
 /// The main checkout of `repos` that lists the linked worktree at `path`, with that worktree.
-fn linked_worktree(repos: &dyn RepoList, path: &Path) -> Option<(Repo, Worktree)> {
+pub(super) fn linked_worktree(repos: &dyn RepoList, path: &Path) -> Option<(Repo, Worktree)> {
     let paths = repos.paths().ok()?;
 
     list(&paths).into_iter().find_map(|mut repo| {

@@ -26,6 +26,7 @@ use super::http::{Request, Response};
 use super::issues;
 use super::open;
 use super::prs;
+use super::refresh;
 use super::repo_github;
 use super::repos::{RepoList, is_worktree, repos_json};
 use super::submit;
@@ -87,6 +88,7 @@ pub fn post(
         ["", "api", "prs", ..] => prs::post(repos, request),
         ["", "api", "submit", ..] => submit::post(store, request),
         ["", "api", "terminals", ..] => terminals::post(terminals, request),
+        ["", "api", "worktrees", "refresh"] => refresh::post(repos, request),
         ["", "api", "worktrees", ..] => worktrees::post(repos, terminals, request),
         _ => Response::error(404),
     }
