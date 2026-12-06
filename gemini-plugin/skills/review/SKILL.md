@@ -1,6 +1,6 @@
 ---
 name: review
-description: Review the current branch as a factory round that Jam Board shows. When the branch has a done build or vibe session, the round goes into that session and stops before triage. Otherwise it reviews the branch's open PR, or the PR you name, as a review session. The first round of a review session reviews the whole PR. A later round reviews the commits since the last round, or the whole PR after a rebase. Pass a commit hash to review from that commit. A review session writes the PR comment to round-N/submit.md and drops the findings already on the PR. It never posts the comment. Add --fix to triage the findings and commit their fixes, on any branch. With --fix and no PR argument, a branch with no live session gets a vibe session for the round instead. Add -a/--autonomously to never ask, or -i/--interactive to pick extra reviewers.
+description: Review the current branch as a factory round that Jam Board shows. When the branch has a done build or vibe session, the round goes into that session and stops before triage. Otherwise it reviews the branch's open PR, or the PR you name, as a review session. The first round of a review session reviews the whole PR. A later round reviews the commits since the last round, or the whole PR after a rebase. Add --full to review the whole PR on a later round of a review session. Pass a commit hash to review from that commit. A review session writes the PR comment to round-N/submit.md and drops the findings already on the PR. It never posts the comment. A later round asks the PR author about the last posted round's findings that are neither addressed nor answered. Add --fix to triage the findings and commit their fixes, on any branch. With --fix and no PR argument, a branch with no live session gets a vibe session for the round instead. Add -a/--autonomously to never ask, or -i/--interactive to pick extra reviewers.
 ---
 
 Review the current branch as a factory round. Change no code, unless I pass `--fix`.
@@ -47,6 +47,7 @@ Take the flags out of what I gave you:
 - `-a` or `--autonomously`: the mode is `autonomous`.
 - `-i` or `--interactive`: the mode is `interactive`.
 - `--fix`: after the review, triage the findings and commit their fixes.
+- `--full`: a later round of a review session reviews the whole PR.
 
 If I passed both mode flags, tell me they conflict and stop. The rest is the argument. It is one of:
 
@@ -55,20 +56,23 @@ If I passed both mode flags, tell me they conflict and stop. The rest is the arg
 - **A commit hash**: 7 to 40 hex characters. The PR is the current branch's PR. The hash is inclusive: the round reviews `{hash}^..HEAD`.
 - **Anything else**, such as a range, a description or another flag: tell me that `/jam:review` takes a PR number or URL, or a commit hash. Stop.
 
+If I passed `--full` and a commit hash, tell me they conflict and stop.
+
 ## Session round
 
 Look for the branch's build or vibe session first. If the current branch is empty, go to **Checks**. Otherwise call `list_sessions` with `org`, `repo`, `branch` and `category: session`. When it lists a session, use its `session` value as the session id, and read its `session.json` with `read_file`. When it lists none, or the session holds `archived: true`, go to **No session**.
 
-1. If I passed a PR number or URL, tell me the branch has the live session `{session id}`, and that `/jam:review` reviews it with no PR argument. Stop.
-2. If I passed `--fix`, `stage` is `triage` and `feedbackImport` is null, the last round waits for its fixes. If I passed a mode flag, set `mode` to it. Go to step 7.
-3. If `stage` is not `done`, or `feedbackImport` is not null, tell me to finish the session with `/jam:resume` first. Stop.
-4. With a commit hash, check that it is a commit of the branch. `{base}` is the `base` of `session.json`, or `{remote}/{base}` when the base is not local. The hash is a commit of the branch when `git merge-base --is-ancestor {hash} HEAD` succeeds and `git merge-base --is-ancestor {hash} {base}` fails. Otherwise tell me `{hash}` is not a commit of the branch and stop.
-5. If I passed a mode flag, set `mode` to it. Set `lastRound: false` and `stage: verify`. Tell me the session id, the mode and the round this run adds in one line.
-6. Read the extension root's `skills/take/SKILL.md`. Use its **Where things are** and **Rules** sections. Follow its **Verify** section, with two changes:
+1. If I passed `--full`, tell me that `--full` applies only to review sessions and stop.
+2. If I passed a PR number or URL, tell me the branch has the live session `{session id}`, and that `/jam:review` reviews it with no PR argument. Stop.
+3. If I passed `--fix`, `stage` is `triage` and `feedbackImport` is null, the last round waits for its fixes. If I passed a mode flag, set `mode` to it. Go to step 8.
+4. If `stage` is not `done`, or `feedbackImport` is not null, tell me to finish the session with `/jam:resume` first. Stop.
+5. With a commit hash, check that it is a commit of the branch. `{base}` is the `base` of `session.json`, or `{remote}/{base}` when the base is not local. The hash is a commit of the branch when `git merge-base --is-ancestor {hash} HEAD` succeeds and `git merge-base --is-ancestor {hash} {base}` fails. Otherwise tell me `{hash}` is not a commit of the branch and stop.
+6. If I passed a mode flag, set `mode` to it. Set `lastRound: false` and `stage: verify`. Tell me the session id, the mode and the round this run adds in one line.
+7. Read the extension root's `skills/take/SKILL.md`. Use its **Where things are** and **Rules** sections. Follow its **Verify** section, with two changes:
    - With a commit hash, the target of step 3 is `{hash}^..HEAD`.
-   - Step 8 sets `stage: triage`. With `--fix`, go to step 7. Otherwise go to step 8.
-7. With `--fix`, follow the **Triage**, **Implement** and **Done** sections of the extension root's `skills/take/SKILL.md`. Stop there.
-8. Show me:
+   - Step 8 sets `stage: triage`. With `--fix`, go to step 8. Otherwise go to step 9.
+8. With `--fix`, follow the **Triage**, **Implement** and **Done** sections of the extension root's `skills/take/SKILL.md`. Stop there.
+9. Show me:
    - `factory:{org}/{repo}/{branch}/{session id}/round-{round}/report.md`
    - the reviewers that ran
    - the number of `must-fix`, `should-fix` and `nit` findings
@@ -83,7 +87,7 @@ The branch holds no live build or vibe session.
 2. Call `list_sessions` with `org`, `repo`, `branch` and `category: review`. If it lists a live review, go to **Checks**. It resumes that review.
 3. Find the branch's PR with `gh pr view --json number,title,body,url,baseRefName,state`. The branch has a PR when the command succeeds and `state` is `OPEN`.
 4. Read the extension root's `skills/take/vibe.md` and follow **Start from the branch**. Pass it the mode flag, the PR and the commit hash, each when it exists.
-5. Go to **Session round** step 5, with the session it started.
+5. Go to **Session round** step 6, with the session it started.
 
 ## Checks
 
@@ -139,8 +143,8 @@ On a resume at stage `verify`, read `round-{round}/report.md` with `read_file`. 
    - After the pull, run `git rev-parse HEAD` again. If it still differs from `headRefOid`, set `stage: blocked` and `blocked: { "stage": "verify", "reason": "HEAD is not the PR head: refresh the branch on Jam Board (u on the worktree page)" }`. Stop.
 3. Pick the scope:
    - **A commit hash**: the scope is the range `{hash}^..HEAD`. **Checks** step 5 already checked that the hash is a commit of the PR.
-   - **No commit hash, and `round` is `0`**: the scope is the whole PR.
-   - **No commit hash, and `round` is above `0`**: the scope is the range `{reviewedHead}..HEAD` when `reviewedHead` is set, `git merge-base --is-ancestor {reviewedHead} HEAD` succeeds and `git rev-list --merges {reviewedHead}..HEAD` prints nothing. Otherwise the scope is the whole PR. Tell me why in one line: the session has no recorded head, the branch was rebased, or the branch has a merge since the last round. A merge, such as GitHub's **Update branch**, brings the base branch's changes into the range.
+   - **No commit hash, and `round` is `0`**: the scope is the whole PR. `--full` changes nothing.
+   - **No commit hash, and `round` is above `0`**: with `--full`, the scope is the whole PR. Tell me in one line that `--full` asked for it. Without `--full`, the scope is the range `{reviewedHead}..HEAD` when `reviewedHead` is set, `git merge-base --is-ancestor {reviewedHead} HEAD` succeeds and `git rev-list --merges {reviewedHead}..HEAD` prints nothing. Otherwise the scope is the whole PR. Tell me why in one line: the session has no recorded head, the branch was rebased, or the branch has a merge since the last round. A merge, such as GitHub's **Update branch**, brings the base branch's changes into the range.
 4. Check the scope's diff. For a range, run `git diff --shortstat {range}`. For the whole PR, run `gh pr diff {pr} --name-only`. If it prints nothing, tell me there is nothing new to review and stop. `round` stays as it is.
 5. Add one to `round` and set `stage: verify`. The run directory is `factory:{org}/{repo}/{branch}/{session id}/round-{round}/`.
 6. The target is the PR number for the whole PR, or the range. Write a problem statement from the linked issue and the PR's title and body, as Step 2 of the extension root's `skills/independent-reviewer/SKILL.md` describes. The problem statement comes from the PR for a range too.
@@ -154,8 +158,8 @@ On a resume at stage `verify`, read `round-{round}/report.md` with `read_file`. 
 Take the `started` time for `runs.jsonl`. The run directory is `factory:{org}/{repo}/{branch}/{session id}/round-{round}/`.
 
 1. Read the extension root's `skills/review/submit.md` and follow it. Pass it the run directory, and the `pr` of `session.json` as its `{pr}`. Step 3 of `submit.md` uses that PR number, for a range too.
-2. If `submit.md` picks no finding, the session still goes to `done`. The same holds when step 3, **Drop the findings already on the PR**, drops every finding. If `submit.md` stops on an error, append a `comment` line to `runs.jsonl` with `append_file`, `agent: "main"` and `outcome: "blocked"`. Set `stage: blocked` and `blocked: { "stage": "submit", "reason": "<the error>" }`. Stop.
-3. Append a `comment` line to `runs.jsonl` with `append_file`, `agent: "main"` and `outcome: "done"` on every successful Submit, including when there are no findings or all findings were dropped and no `submit.md` was written. The dashboard treats this line as the round's completion signal. It also accepts an existing `submit.md`.
+2. When `round-{round}/submit.md` holds no question and no finding, or does not exist, the session still goes to `done`. If `submit.md` stops on an error, append a `comment` line to `runs.jsonl` with `append_file`, `agent: "main"` and `outcome: "blocked"`. Set `stage: blocked` and `blocked: { "stage": "submit", "reason": "<the error>" }`. Stop.
+3. Append a `comment` line to `runs.jsonl` with `append_file`, `agent: "main"` and `outcome: "done"` on every successful Submit, including when the round has nothing to post and no `submit.md` was written. The dashboard treats this line as the round's completion signal. It also accepts an existing `submit.md`.
 4. Set `stage: done` and go to **Done**.
 
 ## Done
@@ -163,7 +167,7 @@ Take the `started` time for `runs.jsonl`. The run directory is `factory:{org}/{r
 Show me:
 
 - the PR URL, from `request.md`
-- `factory:{org}/{repo}/{branch}/{session id}/round-{round}/submit.md` and the number of findings in it, or that the round had no findings
+- `factory:{org}/{repo}/{branch}/{session id}/round-{round}/submit.md`, the number of questions and the number of findings in it, or that the round has nothing to post
 - the session, as `factory:{org}/{repo}/{branch}/{session id}/`
 
 Tell me to run `/jam:review` again after the coworker pushes new commits. Do not remind me to push, merge or open a PR.

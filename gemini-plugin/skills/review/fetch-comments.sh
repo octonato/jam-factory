@@ -13,10 +13,10 @@ pr="$2"
 cd "$repo_dir"
 
 gh api --paginate "repos/{owner}/{repo}/issues/$pr/comments" \
-  --jq '.[] | "## comment by \(.user.login)\n\(.html_url)\n\n\(.body)\n"'
+  --jq '.[] | "## comment by \(.user.login) at \(.created_at)\n\(.html_url)\n\n\(.body)\n"'
 
 gh api --paginate "repos/{owner}/{repo}/pulls/$pr/reviews" \
-  --jq '.[] | select(.body != "") | "## review by \(.user.login) (\(.state))\n\(.html_url)\n\n\(.body)\n"'
+  --jq '.[] | select(.body != "") | "## review by \(.user.login) (\(.state)) at \(.submitted_at)\n\(.html_url)\n\n\(.body)\n"'
 
 gh api --paginate "repos/{owner}/{repo}/pulls/$pr/comments" \
-  --jq '.[] | "## inline comment by \(.user.login) on \(.path):\(.line // .original_line)\n\(.html_url)\n\n\(.body)\n"'
+  --jq '.[] | "## inline comment by \(.user.login) on \(.path):\(.line // .original_line) at \(.created_at)\n\(.html_url)\n\n\(.body)\n"'

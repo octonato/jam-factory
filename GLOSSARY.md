@@ -63,6 +63,8 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Submit**: The Jam Board action that posts a review round's PR comment on GitHub as a comment review. It records the post in `round-N/submitted.md`.
 
+**Follow-up question**: A question in a review round's comment about a finding of the last posted round that the PR author neither addressed nor answered. The factory asks it once.
+
 **Branch refresh**: The Jam Board action that brings a worktree's PR branch to the PR head. It fast-forwards the branch, or resets it after a rebase or a force push. It refuses when it would lose uncommitted changes or local commits.
 
 **Watch**: The server's record of a PR with a live review session. It ends when the PR is merged or closed, or its worktree is removed.
