@@ -923,6 +923,10 @@ mod tests {
                 head: Some("aaa".to_string()),
                 dismissed: None,
                 ended: false,
+                submitted: None,
+                acknowledged_head: None,
+                comments: None,
+                acknowledged_comments: None,
             })
         });
         watches.set_local_head(&worktree, "bbb");
@@ -938,6 +942,53 @@ mod tests {
 
         assert_eq!(response.status, 200, "{}", text(&response));
         assert_eq!(watches.notifications(), vec![]);
+    }
+
+    #[test]
+    fn a_refresh_keeps_post_review_activity_outstanding() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, feature)) = checkouts(dir.path()) else {
+            return;
+        };
+        let view = pr_json("OPEN", "feature", "alice", false);
+        let runner =
+            StubRunner::new([replies_with(&view, "bbb", "feature"), vec![ok(""), ok("")]].concat());
+        let worktree = feature.display().to_string();
+        let watches = Watches::load(None);
+        watches.update(|list| {
+            list.push(Watch {
+                repo: main.display().to_string(),
+                number: PR,
+                worktree: worktree.clone(),
+                branch: None,
+                head: Some("aaa".to_string()),
+                dismissed: None,
+                ended: false,
+                submitted: Some(crate::server::watch::Submission {
+                    review: 7,
+                    posted: "2026-12-05T18:02:11Z".to_string(),
+                    head: Some("bbb".to_string()),
+                    comment_ids: None,
+                }),
+                acknowledged_head: Some("bbb".to_string()),
+                comments: None,
+                acknowledged_comments: None,
+            })
+        });
+        watches.set_local_head(&worktree, "bbb");
+        assert_eq!(watches.notifications().len(), 1);
+
+        let response = post_with(
+            &FixedRepos(vec![main]),
+            &watches,
+            &request(&feature, "12"),
+            &runner,
+        );
+
+        assert_eq!(response.status, 200, "{}", text(&response));
+        assert_eq!(watches.notifications().len(), 1);
+        assert_eq!(watches.list()[0].acknowledged_head.as_deref(), Some("bbb"));
+        assert_eq!(watches.reviewed().len(), 1);
     }
 
     #[test]
@@ -962,6 +1013,10 @@ mod tests {
                 head: Some("bbb".to_string()),
                 dismissed: None,
                 ended: false,
+                submitted: None,
+                acknowledged_head: None,
+                comments: None,
+                acknowledged_comments: None,
             })
         });
         watches.set_local_head(&worktree, "bbb");

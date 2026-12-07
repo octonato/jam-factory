@@ -16,7 +16,7 @@
 //! Route: `POST /api/submit/<org>/<repo>/<branch>/<id>?round=<N>`.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use jam_factory_store::sessions::SESSION_FILE;
@@ -28,6 +28,8 @@ use super::api::{
 };
 use super::http::{Request, Response};
 use super::prs::{Runner, SystemRunner};
+use super::repos::RepoList;
+use super::watch::{self, Comments, Submission, Watches};
 use crate::store::Store;
 
 const TEXT: &str = "text/plain; charset=utf-8";
@@ -55,8 +57,19 @@ struct Postable {
 }
 
 /// Answers `POST /api/submit/...` with `store`.
-pub fn post(store: &dyn Store, request: &Request) -> Response {
-    post_with(store, request, &SystemRunner { bin: None }, &SUBMIT_LOCK)
+pub fn post(
+    store: &dyn Store,
+    repos: &dyn RepoList,
+    watches: &Watches,
+    request: &Request,
+) -> Response {
+    post_inner(
+        store,
+        request,
+        &SystemRunner { bin: None },
+        &SUBMIT_LOCK,
+        Some((repos, watches)),
+    )
 }
 
 /// Answers `POST /api/submit/...` with `store`, running `gh` with `runner` and holding `lock` over the rounds posted.
@@ -65,6 +78,16 @@ pub fn post_with(
     request: &Request,
     runner: &dyn Runner,
     lock: &Mutex<Posted>,
+) -> Response {
+    post_inner(store, request, runner, lock, None)
+}
+
+fn post_inner(
+    store: &dyn Store,
+    request: &Request,
+    runner: &dyn Runner,
+    lock: &Mutex<Posted>,
+    watching: Option<(&dyn RepoList, &Watches)>,
 ) -> Response {
     if !same_origin(request) {
         return Response::error(403);
@@ -92,6 +115,14 @@ pub fn post_with(
         Err(response) => return response,
     };
 
+    let previous = watching.and_then(|(_, watches)| {
+        watches.list().into_iter().find(|watch| {
+            watch.number == postable.pr && Path::new(&watch.worktree) == postable.worktree
+        })
+    });
+    let previous_head = previous.as_ref().and_then(|watch| watch.head.clone());
+    let comments = watch::comment_baseline(&postable.worktree, postable.pr, runner)
+        .unwrap_or_else(|_| previous.and_then(|watch| watch.comments));
     let endpoint = format!("repos/{{owner}}/{{repo}}/pulls/{}/reviews", postable.pr);
     let body = format!("body={}", postable.body);
     let args = [
@@ -108,7 +139,18 @@ pub fn post_with(
     match runner.run(&postable.worktree, "gh", &args) {
         Ok(reply) => {
             posted.insert((session.clone(), round));
-            record(store, &session, round, &postable, &reply)
+            let response = record(store, &session, round, &postable, &reply, comments.as_ref());
+            if response.status == 200
+                && let Some((repos, watches)) = watching
+            {
+                watches.scan(store, repos, runner);
+                watches.just_submitted(
+                    &postable.worktree.display().to_string(),
+                    postable.pr,
+                    previous_head.as_deref(),
+                );
+            }
+            response
         }
         Err(error) => text_response(500, &error),
     }
@@ -211,6 +253,7 @@ fn record(
     round: u64,
     postable: &Postable,
     reply: &str,
+    comments: Option<&Comments>,
 ) -> Response {
     let reply: Value = match serde_json::from_str(reply) {
         Ok(reply) => reply,
@@ -235,7 +278,21 @@ fn record(
         return not_recorded(url, &format!("gh's reply has no {missing}"));
     };
 
-    let content = submitted_record(round, postable.pr, id, url, posted, &postable.body);
+    let head = reply
+        .get("commit_id")
+        .and_then(Value::as_str)
+        .filter(|head| !head.is_empty());
+    let comment_ids = comments
+        .filter(|comments| Some(&comments.at) == watch::timestamp(posted).as_ref())
+        .and_then(|comments| comments.ids.clone())
+        .unwrap_or_default();
+    let submission = Submission {
+        review: id,
+        posted: posted.to_string(),
+        head: head.map(str::to_string),
+        comment_ids: Some(comment_ids),
+    };
+    let content = submitted_record(round, postable.pr, &submission, url, &postable.body);
 
     match store.create_file(s, &round_file(round, SUBMITTED_FILE), &content) {
         Ok(_) => json_response(&json!({ "url": url, "posted": posted })),
@@ -244,20 +301,27 @@ fn record(
 }
 
 /// The content of `round-N/submitted.md`.
-fn submitted_record(
-    round: u64,
-    pr: u64,
-    review: u64,
-    url: &str,
-    posted: &str,
-    body: &str,
-) -> String {
+fn submitted_record(round: u64, pr: u64, submission: &Submission, url: &str, body: &str) -> String {
+    let review = submission.review;
+    let posted = &submission.posted;
+    let head = submission
+        .head
+        .as_ref()
+        .map(|head| format!("- head: {head}\n"))
+        .unwrap_or_default();
+    let comments = submission
+        .comment_ids
+        .as_ref()
+        .map(|ids| format!("- comment-ids: {}\n", json!(ids)))
+        .unwrap_or_default();
     format!(
         "# Submitted: round {round}\n\n\
          - pr: {pr}\n\
          - review: {review}\n\
          - url: {url}\n\
-         - posted: {posted}\n\n\
+         - posted: {posted}\n\
+         {head}\
+         {comments}\n\
          ## Body\n\n\
          {body}"
     )
@@ -338,6 +402,12 @@ mod tests {
     }
 
     impl StubRunner {
+        fn posting(replies: Vec<Result<String, String>>) -> StubRunner {
+            let mut polled = vec![Ok("[[]]".to_string()); 3];
+            polled.extend(replies);
+            Self::new(polled)
+        }
+
         fn new(replies: Vec<Result<String, String>>) -> StubRunner {
             StubRunner {
                 calls: Mutex::new(Vec::new()),
@@ -510,7 +580,7 @@ mod tests {
     #[test]
     fn posting_runs_gh_api_in_the_worktree_and_records_the_review() {
         let f = fixture();
-        let runner = StubRunner::new(vec![Ok(REPLY.to_string())]);
+        let runner = StubRunner::posting(vec![Ok(REPLY.to_string())]);
 
         let response = post_to(&f, TARGET, &runner);
 
@@ -532,7 +602,39 @@ mod tests {
         ]);
         assert_eq!(
             runner.calls(),
-            [(f.worktree.clone(), "gh".to_string(), args)]
+            [
+                (
+                    f.worktree.clone(),
+                    "gh".to_string(),
+                    strings(&[
+                        "api",
+                        "--paginate",
+                        "--slurp",
+                        "repos/{owner}/{repo}/issues/42/comments?per_page=100"
+                    ])
+                ),
+                (
+                    f.worktree.clone(),
+                    "gh".to_string(),
+                    strings(&[
+                        "api",
+                        "--paginate",
+                        "--slurp",
+                        "repos/{owner}/{repo}/pulls/42/comments?per_page=100"
+                    ])
+                ),
+                (
+                    f.worktree.clone(),
+                    "gh".to_string(),
+                    strings(&[
+                        "api",
+                        "--paginate",
+                        "--slurp",
+                        "repos/{owner}/{repo}/pulls/42/reviews?per_page=100"
+                    ])
+                ),
+                (f.worktree.clone(), "gh".to_string(), args),
+            ]
         );
 
         let record = "# Submitted: round 2\n\
@@ -541,6 +643,7 @@ mod tests {
                       - review: 7\n\
                       - url: https://github.com/o/r/pull/42#pullrequestreview-7\n\
                       - posted: 2026-12-05T18:02:11Z\n\
+                      - comment-ids: []\n\
                       \n\
                       ## Body\n\
                       \n\
@@ -549,6 +652,184 @@ mod tests {
                       **[must-fix]**\n\
                       A title";
         assert_eq!(f.store.file(SUBMITTED_PATH).as_deref(), Some(record));
+    }
+
+    #[test]
+    fn a_successful_submission_records_the_reviewed_head_and_acknowledges_immediately() {
+        let f = fixture();
+        let watches = Watches::load(Some(f._dir.path().join("watches.json")));
+        let worktree = f.worktree.display().to_string();
+        watches.update(|list| {
+            list.push(crate::server::watch::Watch {
+                repo: "/main".to_string(),
+                number: 42,
+                worktree: worktree.clone(),
+                branch: None,
+                head: Some("stale".to_string()),
+                dismissed: None,
+                ended: false,
+                submitted: None,
+                acknowledged_head: None,
+                comments: None,
+                acknowledged_comments: None,
+            })
+        });
+        watches.set_local_head(&worktree, "old");
+        assert_eq!(watches.notifications().len(), 1);
+        let mut reply: Value = serde_json::from_str(REPLY).unwrap();
+        reply["commit_id"] = json!("reviewed");
+        let runner = StubRunner::new(vec![
+            Ok(json!([[{"id":6,"created_at":"2026-12-05T18:02:11Z"}]]).to_string()),
+            Ok(json!([[{"id":5,"created_at":"2026-12-05T18:02:11Z"}]]).to_string()),
+            Ok(
+                json!([[{"id":4,"submitted_at":"2026-12-05T18:02:11Z","body":"Earlier review"}]])
+                    .to_string(),
+            ),
+            Ok(reply.to_string()),
+            Ok("reviewed".to_string()),
+            Ok("main".to_string()),
+        ]);
+        let response = post_inner(
+            &f.store,
+            &request(TARGET, &[]),
+            &runner,
+            &f.posted,
+            Some((&crate::server::repos::FixedRepos(Vec::new()), &watches)),
+        );
+
+        assert_eq!(response.status, 200, "{}", text(&response));
+        assert!(
+            f.store
+                .file(SUBMITTED_PATH)
+                .unwrap()
+                .contains("- head: reviewed\n")
+        );
+        assert_eq!(
+            watches.list()[0].acknowledged_head.as_deref(),
+            Some("reviewed")
+        );
+        assert_eq!(watches.list()[0].head.as_deref(), Some("reviewed"));
+        let ids = vec![
+            "discussion:6".to_string(),
+            "inline:5".to_string(),
+            "review:4".to_string(),
+        ];
+        assert_eq!(
+            watches.list()[0].submitted.as_ref().unwrap().comment_ids,
+            Some(ids.clone())
+        );
+        assert!(
+            f.store
+                .file(SUBMITTED_PATH)
+                .unwrap()
+                .contains(&format!("- comment-ids: {}\n", json!(ids)))
+        );
+        let mut acknowledged = ids;
+        acknowledged.push("review:7".to_string());
+        assert_eq!(
+            watches.list()[0]
+                .acknowledged_comments
+                .as_ref()
+                .unwrap()
+                .ids,
+            Some(acknowledged)
+        );
+        assert!(watches.notifications().is_empty());
+        assert_eq!(watches.reviewed().len(), 1);
+        let restarted = Watches::load(Some(f._dir.path().join("watches.json")));
+        assert_eq!(restarted.reviewed().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_comment_snapshot_keeps_known_ids_and_discards_partial_activity() {
+        let f = fixture();
+        let watches = Watches::load(None);
+        let worktree = f.worktree.display().to_string();
+        watches.update(|list| {
+            list.push(crate::server::watch::Watch {
+                repo: "/main".to_string(),
+                number: 42,
+                worktree: worktree.clone(),
+                branch: None,
+                head: Some("reviewed".to_string()),
+                dismissed: None,
+                ended: false,
+                submitted: None,
+                acknowledged_head: None,
+                comments: Some(Comments {
+                    at: watch::timestamp("2026-12-05T18:02:11Z").unwrap(),
+                    ids: Some(vec!["discussion:6".to_string()]),
+                }),
+                acknowledged_comments: None,
+            })
+        });
+        let runner = StubRunner::new(vec![
+            Ok(json!([[{"id":8,"created_at":"2026-12-05T18:02:11Z"}]]).to_string()),
+            Err("offline".to_string()),
+            Ok(REPLY.to_string()),
+            Ok("reviewed".to_string()),
+            Ok("main".to_string()),
+        ]);
+        let response = post_inner(
+            &f.store,
+            &request(TARGET, &[]),
+            &runner,
+            &f.posted,
+            Some((&crate::server::repos::FixedRepos(Vec::new()), &watches)),
+        );
+
+        assert_eq!(response.status, 200, "{}", text(&response));
+        assert_eq!(
+            watches.list()[0]
+                .acknowledged_comments
+                .as_ref()
+                .unwrap()
+                .ids,
+            Some(vec!["discussion:6".to_string(), "review:7".to_string()])
+        );
+        assert!(
+            f.store
+                .file(SUBMITTED_PATH)
+                .unwrap()
+                .contains("- comment-ids: [\"discussion:6\"]\n")
+        );
+    }
+
+    #[test]
+    fn a_failed_submission_does_not_acknowledge_outstanding_activity() {
+        let f = fixture();
+        let watches = Watches::load(None);
+        let worktree = f.worktree.display().to_string();
+        watches.update(|list| {
+            list.push(crate::server::watch::Watch {
+                repo: "/main".to_string(),
+                number: 42,
+                worktree: worktree.clone(),
+                branch: None,
+                head: Some("new".to_string()),
+                dismissed: None,
+                ended: false,
+                submitted: None,
+                acknowledged_head: None,
+                comments: None,
+                acknowledged_comments: None,
+            })
+        });
+        watches.set_local_head(&worktree, "old");
+        let before = watches.list();
+        let runner = StubRunner::posting(vec![Err("offline".to_string())]);
+        let response = post_inner(
+            &f.store,
+            &request(TARGET, &[]),
+            &runner,
+            &f.posted,
+            Some((&crate::server::repos::FixedRepos(Vec::new()), &watches)),
+        );
+
+        assert_eq!(response.status, 500);
+        assert_eq!(watches.list(), before);
+        assert_eq!(watches.notifications().len(), 1);
+        assert!(watches.reviewed().is_empty());
     }
 
     #[test]
@@ -585,7 +866,7 @@ mod tests {
             setup(&f);
 
             let before = f.store.file(SUBMITTED_PATH);
-            let runner = StubRunner::new(vec![Ok(REPLY.to_string())]);
+            let runner = StubRunner::posting(vec![Ok(REPLY.to_string())]);
 
             let response = post_to(&f, target, &runner);
 
@@ -603,7 +884,7 @@ mod tests {
     #[test]
     fn a_gh_failure_is_500_and_writes_no_record() {
         let f = fixture();
-        let runner = StubRunner::new(vec![Err("gh: HTTP 422".to_string())]);
+        let runner = StubRunner::posting(vec![Err("gh: HTTP 422".to_string())]);
 
         let response = post_to(&f, TARGET, &runner);
 
@@ -615,7 +896,7 @@ mod tests {
     #[test]
     fn a_reply_without_a_url_is_500_and_writes_no_record() {
         let f = fixture();
-        let runner = StubRunner::new(vec![Ok(r#"{"id":7}"#.to_string())]);
+        let runner = StubRunner::posting(vec![Ok(r#"{"id":7}"#.to_string())]);
 
         let response = post_to(&f, TARGET, &runner);
 
@@ -633,7 +914,7 @@ mod tests {
         let mut f = fixture();
         let exists = format!("{SUBMITTED_PATH} already exists");
         f.store.create_failure = Some(StoreError::Exists(exists));
-        let runner = StubRunner::new(vec![Ok(REPLY.to_string())]);
+        let runner = StubRunner::posting(vec![Ok(REPLY.to_string())]);
 
         let response = post_to(&f, TARGET, &runner);
 
@@ -653,7 +934,7 @@ mod tests {
         let mut f = fixture();
         let exists = format!("{SUBMITTED_PATH} already exists");
         f.store.create_failure = Some(StoreError::Exists(exists));
-        let runner = StubRunner::new(vec![Ok(REPLY.to_string()), Ok(REPLY.to_string())]);
+        let runner = StubRunner::posting(vec![Ok(REPLY.to_string()), Ok(REPLY.to_string())]);
 
         let first = post_to(&f, TARGET, &runner);
 
@@ -668,7 +949,7 @@ mod tests {
             "{}",
             text(&second)
         );
-        assert_eq!(runner.calls().len(), 1);
+        assert_eq!(runner.calls().len(), 4);
         assert_eq!(f.store.file(SUBMITTED_PATH), None);
     }
 
@@ -678,7 +959,7 @@ mod tests {
         let (started, starts) = mpsc::channel();
         let (release, released) = mpsc::channel();
         let runner = GatedRunner {
-            stub: StubRunner::new(vec![Ok(REPLY.to_string()), Ok(REPLY.to_string())]),
+            stub: StubRunner::posting(vec![Ok(REPLY.to_string()), Ok(REPLY.to_string())]),
             started,
             released: Mutex::new(released),
         };
@@ -698,7 +979,7 @@ mod tests {
         });
 
         assert!(!overlapped, "a second gh started while the first ran");
-        assert_eq!(runner.stub.calls().len(), 1);
+        assert_eq!(runner.stub.calls().len(), 4);
         assert_eq!(first.status, 200, "{}", text(&first));
         assert_eq!(second.status, 409, "{}", text(&second));
         assert!(
@@ -711,7 +992,7 @@ mod tests {
     #[test]
     fn a_foreign_origin_is_403() {
         let f = fixture();
-        let runner = StubRunner::new(vec![Ok(REPLY.to_string())]);
+        let runner = StubRunner::posting(vec![Ok(REPLY.to_string())]);
         let foreign = request(TARGET, &[("Origin", "http://evil.example")]);
 
         let response = post_with(&f.store, &foreign, &runner, &f.posted);
@@ -724,7 +1005,7 @@ mod tests {
     #[test]
     fn a_bad_round_or_session_is_404() {
         let f = fixture();
-        let runner = StubRunner::new(vec![Ok(REPLY.to_string())]);
+        let runner = StubRunner::posting(vec![Ok(REPLY.to_string())]);
 
         for target in [
             "/api/submit/o/stack/main/a?round=0",

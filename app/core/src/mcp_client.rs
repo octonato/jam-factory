@@ -159,6 +159,14 @@ impl Store for McpStore {
         field(&mut reply, "sessions")
     }
 
+    fn list_sessions_including_archived(&self) -> Result<Vec<SessionEntry>, StoreError> {
+        let mut arguments = Map::new();
+        arguments.insert("include_archived".to_string(), Value::Bool(true));
+        let mut reply = self.call("list_sessions", arguments)?;
+
+        field(&mut reply, "sessions")
+    }
+
     fn list_files(&self, s: &SessionRef) -> Result<Vec<String>, StoreError> {
         let mut reply = self.call("list_files", session_args(s))?;
 
@@ -589,6 +597,33 @@ mod tests {
 
         assert_eq!(find_mcp_binary(&home, Some(&path_var(&[&empty]))), None);
         assert_eq!(find_mcp_binary(&home, None), None);
+    }
+
+    #[test]
+    fn watch_enumeration_includes_archives_without_changing_normal_session_listing() {
+        let Some(binary) = server_binary() else {
+            eprintln!("skipped: jam-factory-mcp is not built");
+            return;
+        };
+        let home = tempfile::tempdir().unwrap();
+        let session = home
+            .path()
+            .join(root::CONFIG_DIR)
+            .join(root::DEFAULT_ROOT)
+            .join("o/r/sessions/feature/session-20261206-1554-11ac6c4");
+        fs::create_dir_all(&session).unwrap();
+        fs::write(
+            session.join("session.json"),
+            json!({"flow":"review","pr":12,"archived":true}).to_string(),
+        )
+        .unwrap();
+        let store = McpStore::spawn_with_home(binary, Some(home.path().to_path_buf())).unwrap();
+
+        assert!(store.list_sessions().unwrap().is_empty());
+        let all = store.list_sessions_including_archived().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].data.as_ref().unwrap()["archived"], true);
+        assert!(store.list_sessions().unwrap().is_empty());
     }
 
     #[test]

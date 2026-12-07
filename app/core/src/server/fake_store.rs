@@ -52,11 +52,25 @@ impl FakeStore {
 
 impl Store for FakeStore {
     fn list_sessions(&self) -> Result<Vec<SessionEntry>, StoreError> {
-        unreachable!("lists no sessions")
+        let data = self
+            .file("session.json")
+            .and_then(|text| serde_json::from_str(&text).ok());
+        Ok(data
+            .map(|data| SessionEntry {
+                org: "o".to_string(),
+                repo: "stack".to_string(),
+                branch: "main".to_string(),
+                session: "a".to_string(),
+                category: jam_factory_store::Category::Session,
+                data: Some(data),
+                error: None,
+            })
+            .into_iter()
+            .collect())
     }
 
     fn list_files(&self, _s: &SessionRef) -> Result<Vec<String>, StoreError> {
-        unreachable!("lists no files")
+        Ok(self.files.lock().unwrap().keys().cloned().collect())
     }
 
     fn read_file(&self, s: &SessionRef, path: &str) -> Result<FileRead, StoreError> {

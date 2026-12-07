@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Watches the PRs of live review sessions for new commits.
+//! Watches linked review PRs for new commits and comments, retaining submitted reviews.
 //! Routes: `GET /api/notifications` and `POST /api/notifications/dismiss?path=<worktree>&number=<N>`.
 
 use std::collections::{HashMap, HashSet};
@@ -24,8 +24,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use jam_factory_store::SessionEntry;
 use jam_factory_store::git::GitMode;
+use jam_factory_store::{SessionEntry, SessionRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -57,6 +57,41 @@ pub struct Watch {
     /// Whether the PR is merged or closed.
     #[serde(default)]
     pub ended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitted: Option<Submission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acknowledged_head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<Comments>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acknowledged_comments: Option<Comments>,
+}
+
+/// The latest review actually posted through the board, including its reviewed commit when known.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Submission {
+    pub review: u64,
+    pub posted: String,
+    pub head: Option<String>,
+    /// Comment IDs at `posted` already present before this review was submitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment_ids: Option<Vec<String>>,
+}
+
+/// A comment creation watermark. IDs distinguish comments created within the same second.
+/// Missing IDs in legacy records are resolved by the next complete poll.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Comments {
+    pub at: String,
+    pub ids: Option<Vec<String>>,
+}
+
+/// A live watched PR with a submitted review, whether or not new activity is outstanding.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Reviewed {
+    pub repo: String,
+    pub number: u64,
+    pub worktree: String,
 }
 
 /// A watched PR whose head moved past its worktree's HEAD.
@@ -110,8 +145,7 @@ impl Watches {
         self.state().watches.clone()
     }
 
-    /// The notification of each live watch whose head is known, differs from its worktree's known HEAD, is not held by its worktree and is not dismissed.
-    /// A watch with a branch notifies only while its worktree is on that branch.
+    /// Outstanding activity of watches on their associated worktree branch.
     pub fn notifications(&self) -> Vec<Notification> {
         let state = self.state();
 
@@ -121,23 +155,52 @@ impl Watches {
             .filter(|watch| !watch.ended)
             .filter_map(|watch| {
                 let head = watch.head.as_ref()?;
-                let local = state.heads.get(&watch.worktree)?;
-                let held = state.held.contains(&(watch.worktree.clone(), head.clone()));
+                if !on_branch(&state, watch) {
+                    return None;
+                }
 
-                let on_branch = watch
-                    .branch
+                let commits = if let Some(acknowledged) = watch
+                    .acknowledged_head
                     .as_ref()
-                    .is_none_or(|branch| state.branches.get(&watch.worktree) == Some(branch));
+                    .filter(|_| watch.submitted.is_some())
+                {
+                    acknowledged != head
+                } else {
+                    let local = state.heads.get(&watch.worktree)?;
+                    let held = state.held.contains(&(watch.worktree.clone(), head.clone()));
+                    head != local && !held && watch.dismissed.as_ref() != Some(head)
+                };
+                let comments = watch
+                    .acknowledged_comments
+                    .as_ref()
+                    .is_some_and(|acknowledged| {
+                        watch
+                            .comments
+                            .as_ref()
+                            .is_some_and(|comments| comments_after(comments, acknowledged))
+                    });
 
-                let notifies =
-                    on_branch && head != local && !held && watch.dismissed.as_ref() != Some(head);
-
-                notifies.then(|| Notification {
+                (commits || comments).then(|| Notification {
                     repo: watch.repo.clone(),
                     number: watch.number,
                     worktree: watch.worktree.clone(),
                     head: head.clone(),
                 })
+            })
+            .collect()
+    }
+
+    /// Successfully reviewed live PRs on their associated worktree branch.
+    pub fn reviewed(&self) -> Vec<Reviewed> {
+        let state = self.state();
+        state
+            .watches
+            .iter()
+            .filter(|watch| !watch.ended && watch.submitted.is_some() && on_branch(&state, watch))
+            .map(|watch| Reviewed {
+                repo: watch.repo.clone(),
+                number: watch.number,
+                worktree: watch.worktree.clone(),
             })
             .collect()
     }
@@ -153,11 +216,47 @@ impl Watches {
 
             if let Some(watch) = watch {
                 watch.dismissed = watch.head.clone();
+                watch.acknowledged_head = watch.head.clone();
+                // Keep a submission cutoff even when the last observed comment predates it.
+                let comments = watch
+                    .acknowledged_comments
+                    .clone()
+                    .into_iter()
+                    .chain(watch.comments.clone())
+                    .max_by(|a, b| a.at.cmp(&b.at));
+                watch.acknowledged_comments = comments.or_else(|| {
+                    Some(Comments {
+                        at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+                        ids: None,
+                    })
+                });
                 found = true;
             }
         });
 
         found
+    }
+
+    /// Reconciles a just-posted review immediately, including when its prior GitHub head was stale.
+    pub(super) fn just_submitted(&self, worktree: &str, number: u64, previous_head: Option<&str>) {
+        self.update(|watches| {
+            if let Some(watch) = watches
+                .iter_mut()
+                .find(|watch| !watch.ended && watch.worktree == worktree && watch.number == number)
+            {
+                let head = watch
+                    .submitted
+                    .as_ref()
+                    .and_then(|submission| submission.head.clone());
+                // This review was just posted, rather than recovered from history.
+                watch.acknowledged_head = head.clone();
+                if watch.head.as_deref() == previous_head
+                    && let Some(head) = head
+                {
+                    watch.head = Some(head);
+                }
+            }
+        });
     }
 
     /// Keeps `head` as the HEAD of `worktree`.
@@ -239,25 +338,52 @@ impl Watches {
         }
     }
 
-    /// Adds a watch for each live review session in a linked worktree without one, and returns true when it added one.
+    /// Registers live reviews and archived submissions, returning whether new watches or submissions need a poll.
     fn register(&self, store: &dyn Store, repos: &dyn RepoList) -> bool {
-        let Ok(sessions) = store.list_sessions() else {
+        let Ok(sessions) = store.list_sessions_including_archived() else {
             return false;
         };
 
+        let submitted: Vec<_> = sessions
+            .iter()
+            .filter_map(|entry| {
+                let (number, worktree) = review_pr(entry)?;
+                let submission = latest_submission(store, entry, number);
+                let archived = entry
+                    .data
+                    .as_ref()?
+                    .get("archived")
+                    .and_then(Value::as_bool)
+                    == Some(true);
+                (!archived || submission.is_some()).then_some((
+                    number,
+                    worktree,
+                    entry.branch.as_str(),
+                    submission,
+                ))
+            })
+            .collect();
         let watched = self.list();
 
-        let found: Vec<Watch> = sessions
+        let found: Vec<Watch> = submitted
             .iter()
-            .filter_map(review_pr)
-            .filter(|(number, worktree)| {
+            .map(|(number, worktree, branch, _)| (*number, *worktree, *branch))
+            .filter(|(number, worktree, _)| {
                 !watched
                     .iter()
                     .any(|watch| watch.number == *number && watch.worktree == *worktree)
             })
-            .filter(|(_, worktree)| Path::new(worktree).is_dir())
-            .filter_map(|(number, worktree)| {
+            .filter(|(_, worktree, _)| Path::new(worktree).is_dir())
+            .filter_map(|(number, worktree, branch)| {
                 let (main, linked) = linked_worktree(repos, Path::new(worktree))?;
+                if linked
+                    .branch
+                    .as_deref()
+                    .and_then(|branch| branch.rsplit('/').next())
+                    != Some(branch)
+                {
+                    return None;
+                }
 
                 Some(Watch {
                     repo: main.path,
@@ -267,6 +393,10 @@ impl Watches {
                     head: None,
                     dismissed: None,
                     ended: false,
+                    submitted: None,
+                    acknowledged_head: None,
+                    comments: None,
+                    acknowledged_comments: None,
                 })
             })
             .collect();
@@ -286,7 +416,27 @@ impl Watches {
             }
         });
 
-        added
+        let before = self.list();
+        self.update(|watches| {
+            for (number, worktree, branch, submission) in &submitted {
+                let Some(submission) = submission else {
+                    continue;
+                };
+                if let Some(watch) = watches.iter_mut().find(|watch| {
+                    watch.number == *number
+                        && watch.worktree == *worktree
+                        && !watch.ended
+                        && watch
+                            .branch
+                            .as_deref()
+                            .is_none_or(|known| known.rsplit('/').next() == Some(*branch))
+                }) {
+                    apply_submission(watch, submission);
+                }
+            }
+        });
+
+        added || self.list() != before
     }
 
     /// The (worktree, head) pair of `watch` when its head differs from the worktree's known HEAD and is an ancestor of it.
@@ -314,6 +464,7 @@ impl Watches {
 
         let mut heads = HashMap::new();
         let mut ended = Vec::new();
+        let mut activities = HashMap::new();
 
         let watches = self.list();
         let live = watches
@@ -324,6 +475,11 @@ impl Watches {
             match prs.iter().find(|pr| pr.number == watch.number) {
                 Some(pr) if !pr.head.is_empty() => {
                     heads.insert(watch.number, pr.head.clone());
+                    if (watch.submitted.is_some() || watch.dismissed.is_some())
+                        && let Ok(activity) = comments(Path::new(&main.path), watch.number, runner)
+                    {
+                        activities.insert(watch.number, activity);
+                    }
                 }
                 Some(_) => {}
                 None if is_closed(main, watch.number, runner) => ended.push(watch.number),
@@ -331,14 +487,76 @@ impl Watches {
             }
         }
 
-        self.update(|watches| {
-            for watch in watches.iter_mut().filter(|watch| watch.repo == main.path) {
+        self.update(|current| {
+            for watch in current.iter_mut().filter(|watch| watch.repo == main.path) {
+                // A review submitted during this poll establishes a newer observation.
+                let previous = watches.iter().find(|previous| {
+                    previous.number == watch.number && previous.worktree == watch.worktree
+                });
+                if previous.is_none_or(|previous| previous.submitted != watch.submitted) {
+                    continue;
+                }
                 if ended.contains(&watch.number) {
                     watch.ended = true;
                 }
 
                 if let Some(head) = heads.get(&watch.number) {
                     watch.head = Some(head.clone());
+                }
+                if let Some(activity) = activities.get(&watch.number) {
+                    // Legacy dismissed watches had no comment baseline. Establish one once.
+                    if watch.submitted.is_none()
+                        && watch.dismissed.is_some()
+                        && watch.acknowledged_comments.is_none()
+                    {
+                        watch.acknowledged_comments = activity.latest().or_else(|| {
+                            Some(Comments {
+                                at: chrono::Utc::now()
+                                    .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+                                ids: Some(Vec::new()),
+                            })
+                        });
+                    }
+                    if let Some(submission) = watch
+                        .submitted
+                        .as_mut()
+                        .filter(|submission| submission.head.is_none())
+                        && let Some(head) = activity.review_heads.get(&submission.review)
+                    {
+                        submission.head = Some(head.clone());
+                        // Recover the reviewed commit without replacing a later dismissal.
+                        if watch.acknowledged_head.is_none() {
+                            watch.acknowledged_head = Some(head.clone());
+                        }
+                    }
+                    if let Some(acknowledged) = watch
+                        .acknowledged_comments
+                        .as_mut()
+                        .filter(|ack| ack.ids.is_none())
+                    {
+                        let ids = if let Some(submission) = watch
+                            .submitted
+                            .as_ref()
+                            .filter(|submission| submission.posted == acknowledged.at)
+                        {
+                            // Legacy submissions have no snapshot. Only the posted review
+                            // is known to belong to their submission-time baseline.
+                            let mut ids = submission.comment_ids.clone().unwrap_or_default();
+                            ids.push(format!("review:{}", submission.review));
+                            ids
+                        } else {
+                            activity.at(&acknowledged.at)
+                        };
+                        acknowledged.ids = Some(ids);
+                    }
+                    if let Some(latest) = activity.latest()
+                        && watch
+                            .comments
+                            .as_ref()
+                            .is_none_or(|known| latest.at >= known.at)
+                    {
+                        watch.comments = Some(latest);
+                    }
                 }
             }
         });
@@ -374,7 +592,9 @@ impl Watches {
 
 /// Answers `GET /api/notifications` with the notifications of `watches`.
 pub fn get(watches: &Watches) -> Response {
-    json_response(&json!({ "notifications": watches.notifications() }))
+    json_response(
+        &json!({ "notifications": watches.notifications(), "reviewed": watches.reviewed() }),
+    )
 }
 
 /// Answers `POST /api/notifications/dismiss` by dismissing the watch of the PR in `number` in the worktree in `path`.
@@ -435,15 +655,201 @@ fn run(watches: &Watches, store: &dyn Store, repos: &dyn RepoList, stop: &Atomic
     }
 }
 
+/// Whether the worktree is still on the branch that established the watch.
+fn on_branch(state: &State, watch: &Watch) -> bool {
+    watch
+        .branch
+        .as_ref()
+        .is_none_or(|branch| state.branches.get(&watch.worktree) == Some(branch))
+}
+
+fn comments_after(comments: &Comments, acknowledged: &Comments) -> bool {
+    comments.at > acknowledged.at
+        || (comments.at == acknowledged.at
+            && acknowledged.ids.as_ref().is_some_and(|ids| {
+                comments
+                    .ids
+                    .as_ref()
+                    .is_some_and(|latest| latest.iter().any(|id| !ids.contains(id)))
+            }))
+}
+
+/// Canonical UTC timestamps compare chronologically, including fractional seconds and offsets.
+pub(super) fn timestamp(text: &str) -> Option<String> {
+    chrono::DateTime::parse_from_rfc3339(text).ok().map(|time| {
+        time.with_timezone(&chrono::Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+    })
+}
+
+fn record_field<'a>(record: &'a str, name: &str) -> Option<&'a str> {
+    // Body text is arbitrary Markdown, so only inspect the record's metadata.
+    record.split("\n## Body").next()?.lines().find_map(|line| {
+        line.strip_prefix("- ")?
+            .strip_prefix(name)?
+            .strip_prefix(": ")
+            .map(str::trim)
+    })
+}
+
+/// The latest actual posted round across all rounds of a session, regardless of its current stage.
+fn latest_submission(store: &dyn Store, entry: &SessionEntry, number: u64) -> Option<Submission> {
+    let session = SessionRef::new(&entry.org, &entry.repo, &entry.branch, &entry.session).ok()?;
+    store
+        .list_files(&session)
+        .ok()?
+        .iter()
+        .filter(|path| {
+            path.strip_prefix("round-")
+                .and_then(|path| path.split_once('/'))
+                .is_some_and(|(round, name)| {
+                    name == "submitted.md" && round.parse::<u64>().is_ok_and(|round| round > 0)
+                })
+        })
+        .filter_map(|path| {
+            let record = store.read_file(&session, path).ok()?.content;
+            if record_field(&record, "pr")?.parse::<u64>().ok()? != number {
+                return None;
+            }
+            Some(Submission {
+                review: record_field(&record, "review")?
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|id| *id > 0)?,
+                posted: timestamp(record_field(&record, "posted")?)?,
+                head: record_field(&record, "head")
+                    .filter(|head| !head.is_empty())
+                    .map(str::to_string),
+                comment_ids: record_field(&record, "comment-ids")
+                    .and_then(|ids| serde_json::from_str(ids).ok()),
+            })
+        })
+        .max_by(|a, b| (&a.posted, a.review).cmp(&(&b.posted, b.review)))
+}
+
+fn apply_submission(watch: &mut Watch, submission: &Submission) {
+    if watch.submitted.as_ref().is_some_and(|known| {
+        (&known.posted, known.review) >= (&submission.posted, submission.review)
+    }) {
+        return;
+    }
+
+    let mut ids = submission.comment_ids.clone().unwrap_or_default();
+    ids.push(format!("review:{}", submission.review));
+    ids.sort();
+    ids.dedup();
+    // The first historical submission can predate an already dismissed commit.
+    watch.acknowledged_head = if watch.submitted.is_none() {
+        watch.dismissed.clone().or_else(|| submission.head.clone())
+    } else {
+        submission.head.clone()
+    };
+    watch.acknowledged_comments = Some(Comments {
+        at: submission.posted.clone(),
+        ids: Some(ids),
+    });
+    if watch.head.is_none() {
+        watch.head = submission.head.clone();
+    }
+    watch.submitted = Some(submission.clone());
+}
+
+/// Complete comment creation activity, kept separate from unrelated PR metadata updates.
+#[derive(Default)]
+struct Activity {
+    comments: Vec<(String, String)>,
+    review_heads: HashMap<u64, String>,
+}
+
+impl Activity {
+    fn at(&self, at: &str) -> Vec<String> {
+        let mut ids: Vec<_> = self
+            .comments
+            .iter()
+            .filter(|(time, _)| time == at)
+            .map(|(_, id)| id.clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    fn latest(&self) -> Option<Comments> {
+        let at = &self.comments.iter().max_by_key(|(time, _)| time)?.0;
+        Some(Comments {
+            at: at.clone(),
+            ids: Some(self.at(at)),
+        })
+    }
+}
+
+/// Fetch all three REST collections atomically. A failed or malformed page discards this poll.
+fn comments(worktree: &Path, number: u64, runner: &dyn Runner) -> Result<Activity, String> {
+    let mut activity = Activity::default();
+    for (kind, collection, time_field) in [
+        (
+            "discussion",
+            format!("issues/{number}/comments"),
+            "created_at",
+        ),
+        ("inline", format!("pulls/{number}/comments"), "created_at"),
+        ("review", format!("pulls/{number}/reviews"), "submitted_at"),
+    ] {
+        let endpoint = format!("repos/{{owner}}/{{repo}}/{collection}?per_page=100");
+        let reply = runner.run(worktree, "gh", &["api", "--paginate", "--slurp", &endpoint])?;
+        let pages: Vec<Vec<Value>> =
+            serde_json::from_str(&reply).map_err(|error| error.to_string())?;
+        for comment in pages.into_iter().flatten() {
+            let id = comment
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or("comment has no id")?;
+            if kind == "review" {
+                // Pending reviews are not submitted comments.
+                if comment.get("submitted_at").is_none_or(Value::is_null) {
+                    continue;
+                }
+                if let Some(head) = comment
+                    .get("commit_id")
+                    .and_then(Value::as_str)
+                    .filter(|head| !head.is_empty())
+                {
+                    activity.review_heads.insert(id, head.to_string());
+                }
+                // An approval or dismissal without a body creates no review comment.
+                if comment
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .is_none_or(|body| body.trim().is_empty())
+                {
+                    continue;
+                }
+            }
+            let at = comment
+                .get(time_field)
+                .and_then(Value::as_str)
+                .and_then(timestamp)
+                .ok_or("comment has no creation time")?;
+            activity.comments.push((at, format!("{kind}:{id}")));
+        }
+    }
+    Ok(activity)
+}
+
+/// The last comment IDs known before posting. Partial polls never establish a baseline.
+pub(super) fn comment_baseline(
+    worktree: &Path,
+    number: u64,
+    runner: &dyn Runner,
+) -> Result<Option<Comments>, String> {
+    comments(worktree, number, runner).map(|activity| activity.latest())
+}
+
 /// The PR and the worktree of `entry` when it is a live review session with both.
 fn review_pr(entry: &SessionEntry) -> Option<(u64, &str)> {
     let data = entry.data.as_ref()?;
 
     if data.get("flow").and_then(Value::as_str) != Some("review") {
-        return None;
-    }
-
-    if data.get("archived").and_then(Value::as_bool) == Some(true) {
         return None;
     }
 
@@ -540,15 +946,45 @@ mod tests {
 
     impl Store for SessionsStore {
         fn list_sessions(&self) -> Result<Vec<SessionEntry>, StoreError> {
+            Ok(self
+                .0
+                .iter()
+                .filter(|entry| {
+                    entry
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.get("archived"))
+                        .and_then(Value::as_bool)
+                        != Some(true)
+                })
+                .cloned()
+                .collect())
+        }
+
+        fn list_sessions_including_archived(&self) -> Result<Vec<SessionEntry>, StoreError> {
             Ok(self.0.clone())
         }
 
-        fn list_files(&self, _s: &SessionRef) -> Result<Vec<String>, StoreError> {
-            unreachable!("lists no files")
+        fn list_files(&self, session: &SessionRef) -> Result<Vec<String>, StoreError> {
+            Ok(self
+                .0
+                .iter()
+                .find(|entry| entry.session == session.session())
+                .and_then(|entry| entry.data.as_ref()?.get("files")?.as_object())
+                .map(|files| files.keys().cloned().collect())
+                .unwrap_or_default())
         }
 
-        fn read_file(&self, _s: &SessionRef, _path: &str) -> Result<FileRead, StoreError> {
-            unreachable!("reads no file")
+        fn read_file(&self, session: &SessionRef, path: &str) -> Result<FileRead, StoreError> {
+            self.0
+                .iter()
+                .find(|entry| entry.session == session.session())
+                .and_then(|entry| entry.data.as_ref()?.get("files")?.get(path)?.as_str())
+                .map(|text| FileRead {
+                    content: text.to_string(),
+                    version: "v1".to_string(),
+                })
+                .ok_or_else(|| StoreError::NotFound(path.to_string()))
         }
 
         fn write_file(
@@ -695,6 +1131,10 @@ mod tests {
             head: head.map(str::to_string),
             dismissed: None,
             ended: false,
+            submitted: None,
+            acknowledged_head: None,
+            comments: None,
+            acknowledged_comments: None,
         }
     }
 
@@ -763,6 +1203,10 @@ mod tests {
             head: head.map(str::to_string),
             dismissed: dismissed.map(str::to_string),
             ended: false,
+            submitted: None,
+            acknowledged_head: None,
+            comments: None,
+            acknowledged_comments: None,
         }
     }
 
@@ -807,6 +1251,602 @@ mod tests {
             .iter()
             .map(|notification| notification.number)
             .collect()
+    }
+
+    #[test]
+    fn a_submitted_review_stays_green_until_new_activity_and_refresh_cannot_acknowledge_it() {
+        let mut data = serde_json::to_value(watch(Some("bbb"), None)).unwrap();
+        data["submitted"] = json!({
+            "review": 7, "posted": "2026-12-05T18:02:11Z", "head": "bbb"
+        });
+        data["acknowledged_head"] = json!("bbb");
+        let watches = watching(serde_json::from_value(data).unwrap());
+        watches.set_local_head("/m-fix", "aaa");
+
+        assert!(
+            watches.notifications().is_empty(),
+            "submission acknowledges the reviewed head"
+        );
+        watches.update(|list| list[0].head = Some("ccc".to_string()));
+        assert_eq!(notified(&watches), [42]);
+        watches.refreshed("/m-fix", 42, "ccc");
+        assert_eq!(
+            notified(&watches),
+            [42],
+            "refresh is not an acknowledgement"
+        );
+        assert!(watches.dismiss("/m-fix", 42));
+        assert!(watches.notifications().is_empty());
+    }
+
+    fn submission(review: u64, head: Option<&str>, posted: &str) -> Submission {
+        Submission {
+            review,
+            head: head.map(str::to_string),
+            posted: timestamp(posted).unwrap(),
+            comment_ids: None,
+        }
+    }
+
+    fn posted_record(review: u64, head: Option<&str>, posted: &str) -> String {
+        let head = head
+            .map(|head| format!("- head: {head}\n"))
+            .unwrap_or_default();
+        format!(
+            "# Submitted\n\n- pr: 12\n- review: {review}\n- posted: {posted}\n{head}\n## Body\n\ntext"
+        )
+    }
+
+    fn activity_replies(
+        head: &str,
+        discussion: Value,
+        inline: Value,
+        reviews: Value,
+    ) -> Vec<Reply> {
+        vec![
+            ok(&json!([listed(12, head)]).to_string()),
+            ok(&discussion.to_string()),
+            ok(&inline.to_string()),
+            ok(&reviews.to_string()),
+        ]
+    }
+
+    fn own_review() -> Value {
+        json!([[{"id": 7, "submitted_at": "2026-12-05T18:02:11Z", "commit_id": "bbb", "body": "Review findings"}]])
+    }
+
+    #[test]
+    fn a_later_same_second_comment_is_not_acknowledged_by_the_first_poll_or_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, feature)) = checkouts(dir.path()) else {
+            return;
+        };
+        let repos = FixedRepos(vec![main.clone()]);
+        let mut watched = watch_in(&main, &feature, Some("bbb"));
+        watched.branch = None;
+        let mut submitted = submission(7, Some("bbb"), "2026-12-05T18:02:11Z");
+        submitted.comment_ids = Some(vec!["discussion:6".to_string()]);
+        apply_submission(&mut watched, &submitted);
+        let file = dir.path().join("watches.json");
+        let watches = Watches::load(Some(file.clone()));
+        watches.update(|list| list.push(watched));
+        let poll = |watches: &Watches| {
+            watches.set_local_head(&feature.display().to_string(), "bbb");
+            watches.poll_github(
+                &repos,
+                &StubRunner::new(activity_replies(
+                    "bbb",
+                    json!([[{"id":6,"created_at":"2026-12-05T18:02:11Z"},
+                        {"id":8,"created_at":"2026-12-05T18:02:11Z"}]]),
+                    json!([[]]),
+                    own_review(),
+                )),
+                &PrCache::default(),
+            );
+            assert_eq!(notified(watches), [12]);
+            assert_eq!(
+                watches.list()[0]
+                    .acknowledged_comments
+                    .as_ref()
+                    .unwrap()
+                    .ids,
+                Some(vec!["discussion:6".to_string(), "review:7".to_string()])
+            );
+        };
+
+        // The later comment arrives before any poll sees the submitted review.
+        poll(&watches);
+        let restarted = Watches::load(Some(file));
+        poll(&restarted);
+    }
+
+    #[test]
+    fn recorded_submission_ids_survive_restart_before_the_first_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, feature)) = checkouts(dir.path()) else {
+            return;
+        };
+        let repos = FixedRepos(vec![main]);
+        let record = posted_record(7, Some("bbb"), "2026-12-05T18:02:11Z").replace(
+            "\n## Body",
+            "\n- comment-ids: [\"discussion:6\",\"inline:5\",\"review:4\"]\n## Body",
+        );
+        let store = SessionsStore(vec![entry(json!({
+            "flow":"review", "pr":12, "worktree":feature, "archived":true,
+            "files":{"round-1/submitted.md":record}
+        }))]);
+        let scan = || StubRunner::new(vec![ok("bbb"), ok("feature")]);
+        let discussion = json!([[{"id":6,"created_at":"2026-12-05T18:02:11Z"}]]);
+        let inline = json!([[{"id":5,"created_at":"2026-12-05T18:02:11Z"}]]);
+        let reviews = json!([[{"id":4,"submitted_at":"2026-12-05T18:02:11Z","body":"Earlier review"},
+            {"id":7,"submitted_at":"2026-12-05T18:02:11Z","body":"Submitted review"}]]);
+        // Reconstruct from the submitted record as well as the persisted watch. Both
+        // first polls must keep known comments green and report an unknown same-second ID.
+        for later_kind in 0..3 {
+            let file = dir.path().join(format!("watches-{later_kind}.json"));
+            let watches = Watches::load(Some(file.clone()));
+            assert!(watches.scan(&store, &repos, &scan()));
+            assert!(watches.notifications().is_empty());
+            let restarted = Watches::load(Some(file));
+            assert!(!restarted.scan(&store, &repos, &scan()));
+            let recovered = Watches::load(None);
+            assert!(recovered.scan(&store, &repos, &scan()));
+            let mut pages = [discussion.clone(), inline.clone(), reviews.clone()];
+            recovered.poll_github(
+                &repos,
+                &StubRunner::new(activity_replies(
+                    "bbb",
+                    pages[0].clone(),
+                    pages[1].clone(),
+                    pages[2].clone(),
+                )),
+                &PrCache::default(),
+            );
+            assert!(
+                recovered.notifications().is_empty(),
+                "known activity is acknowledged"
+            );
+            pages[later_kind][0]
+                .as_array_mut()
+                .unwrap()
+                .push(if later_kind == 2 {
+                    json!({"id":8,"submitted_at":"2026-12-05T18:02:11Z","body":"Later review"})
+                } else {
+                    json!({"id":8,"created_at":"2026-12-05T18:02:11Z"})
+                });
+            // This is the persisted watch's first complete activity poll.
+            restarted.poll_github(
+                &repos,
+                &StubRunner::new(activity_replies(
+                    "bbb",
+                    pages[0].clone(),
+                    pages[1].clone(),
+                    pages[2].clone(),
+                )),
+                &PrCache::default(),
+            );
+            assert_eq!(notified(&restarted), [12], "collection {later_kind}");
+        }
+    }
+
+    #[test]
+    fn legacy_watch_files_load_with_the_original_commit_notification_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("watches.json");
+        fs::write(&file, r#"{"watches":[{"repo":"/m","number":42,"worktree":"/m-fix","head":"bbb","dismissed":null}]}"#).unwrap();
+        let watches = Watches::load(Some(file));
+        watches.set_local_head("/m-fix", "aaa");
+
+        assert_eq!(notified(&watches), [42]);
+        assert!(watches.reviewed().is_empty());
+        assert!(watches.list()[0].submitted.is_none());
+    }
+
+    #[test]
+    fn archived_rounds_choose_the_latest_posted_review_and_dismissal_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, feature)) = checkouts(dir.path()) else {
+            return;
+        };
+        let repos = FixedRepos(vec![main.clone()]);
+        let old = entry(
+            json!({"flow":"review", "pr":12, "worktree":feature, "archived":true,
+            "files": {"round-9/submitted.md": posted_record(7, Some("aaa"), "2026-12-05T18:02:11Z")}}),
+        );
+        let mut latest = entry(
+            json!({"flow":"review", "pr":12, "worktree":feature, "archived":true,
+            "files": {
+                "round-1/submitted.md": posted_record(9, Some("bbb"), "2026-12-05T18:04:11Z"),
+                "round-2/submitted.md": posted_record(8, Some("aaa"), "2026-12-05T18:03:11Z"),
+                "round-3/submitted.md": "- pr: 12\n- posted: invalid"
+            }}),
+        );
+        latest.session = "session-20261206-1555-22bc7d5".to_string();
+        let mut unsubmitted = entry(
+            json!({"flow":"review", "pr":12, "worktree":feature, "stage":"done", "round":10}),
+        );
+        unsubmitted.session = "session-20261206-1556-33cd8e6".to_string();
+        let store = SessionsStore(vec![latest, unsubmitted, old]);
+        assert_eq!(
+            store.list_sessions().unwrap().len(),
+            1,
+            "normal session listing excludes archives"
+        );
+        let file = dir.path().join("watches.json");
+        let watches = Watches::load(Some(file.clone()));
+        let local = || StubRunner::new(vec![ok("ccc"), ok("feature")]);
+
+        assert!(watches.scan(&store, &repos, &local()));
+        assert_eq!(watches.list()[0].submitted.as_ref().unwrap().review, 9);
+        assert_eq!(watches.reviewed().len(), 1);
+        watches.update(|list| list[0].head = Some("ccc".to_string()));
+        assert_eq!(
+            notified(&watches),
+            [12],
+            "a refreshed local head is not acknowledgement"
+        );
+        assert!(watches.dismiss(&feature.display().to_string(), 12));
+        let dismissed = watches.list();
+
+        let reloaded = Watches::load(Some(file));
+        assert!(!reloaded.scan(&store, &repos, &local()));
+        assert_eq!(reloaded.list(), dismissed);
+        assert!(reloaded.notifications().is_empty());
+        assert_eq!(reloaded.reviewed().len(), 1);
+        reloaded.update(|list| list[0].head = Some("ddd".to_string()));
+        assert_eq!(notified(&reloaded), [12]);
+    }
+
+    #[test]
+    fn submission_commit_dismiss_comment_and_resubmission_keep_the_reviewed_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, feature)) = checkouts(dir.path()) else {
+            return;
+        };
+        let repos = FixedRepos(vec![main.clone()]);
+        let mut watched = watch_in(&main, &feature, Some("bbb"));
+        watched.branch = None;
+        apply_submission(
+            &mut watched,
+            &submission(7, Some("bbb"), "2026-12-05T18:02:11Z"),
+        );
+        let file = dir.path().join("watches.json");
+        let watches = Watches::load(Some(file.clone()));
+        watches.update(|list| list.push(watched));
+        watches.set_local_head(&feature.display().to_string(), "bbb");
+        let poll = |head, discussion, reviews| {
+            watches.poll_github(
+                &repos,
+                &StubRunner::new(activity_replies(head, discussion, json!([[]]), reviews)),
+                &PrCache::default(),
+            )
+        };
+
+        poll("bbb", json!([[]]), own_review());
+        assert!(
+            watches.notifications().is_empty(),
+            "the submitted review is acknowledged"
+        );
+        poll("ccc", json!([[]]), own_review());
+        assert_eq!(notified(&watches), [12]);
+        assert_eq!(watches.reviewed().len(), 1);
+        assert!(watches.dismiss(&feature.display().to_string(), 12));
+        assert!(watches.notifications().is_empty());
+        let discussion = json!([[{"id":1,"created_at":"2026-12-05T18:03:00Z"}]]);
+        poll("ccc", discussion.clone(), own_review());
+        assert_eq!(notified(&watches), [12]);
+        watches.refreshed(&feature.display().to_string(), 12, "ccc");
+        assert_eq!(
+            notified(&watches),
+            [12],
+            "comment-only activity survives refresh"
+        );
+        assert!(watches.dismiss(&feature.display().to_string(), 12));
+        assert!(watches.notifications().is_empty());
+        // IDs allow another comment in the same timestamp to notify after dismissal.
+        poll(
+            "ccc",
+            json!([[{"id":1,"created_at":"2026-12-05T18:03:00Z"},{"id":2,"created_at":"2026-12-05T18:03:00Z"}]]),
+            own_review(),
+        );
+        assert_eq!(notified(&watches), [12]);
+        watches.update(|list| {
+            apply_submission(
+                &mut list[0],
+                &submission(8, Some("ccc"), "2026-12-05T18:04:00Z"),
+            )
+        });
+        poll(
+            "ccc",
+            discussion,
+            json!([[{"id":8,"submitted_at":"2026-12-05T18:04:00Z","commit_id":"ccc","body":"Later findings"}]]),
+        );
+        assert!(watches.notifications().is_empty());
+        let restarted = Watches::load(Some(file));
+        assert!(restarted.notifications().is_empty());
+        assert_eq!(restarted.reviewed().len(), 1);
+        assert_eq!(
+            restarted.list()[0].acknowledged_head.as_deref(),
+            Some("ccc")
+        );
+        let response: Value = serde_json::from_slice(&get(&restarted).body).unwrap();
+        assert_eq!(response["reviewed"][0]["number"], 12);
+    }
+
+    #[test]
+    fn all_comment_collections_notify_on_the_current_head_and_request_all_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, feature)) = checkouts(dir.path()) else {
+            return;
+        };
+        let repos = FixedRepos(vec![main.clone()]);
+        for kind in 0..3 {
+            let mut watched = watch_in(&main, &feature, Some("bbb"));
+            watched.branch = None;
+            apply_submission(
+                &mut watched,
+                &submission(7, Some("bbb"), "2026-12-05T18:02:11Z"),
+            );
+            let watches = watching(watched);
+            watches.set_local_head(&feature.display().to_string(), "bbb");
+            let mut pages = [json!([[]]), json!([[]]), own_review()];
+            pages[kind] = if kind == 2 {
+                json!([[], [{"id":8,"submitted_at":"2026-12-05T18:03:00Z","commit_id":"bbb","body":"Please explain this change"}]])
+            } else {
+                json!([[], [{"id":8,"created_at":"2026-12-05T18:03:00Z"}]])
+            };
+            let runner = StubRunner::new(activity_replies(
+                "bbb",
+                pages[0].clone(),
+                pages[1].clone(),
+                pages[2].clone(),
+            ));
+            watches.poll_github(&repos, &runner, &PrCache::default());
+            assert_eq!(notified(&watches), [12], "collection {kind}");
+            for call in &runner.calls()[1..] {
+                assert_eq!(&call.2[..3], &["api", "--paginate", "--slurp"]);
+                assert!(call.2[3].ends_with("?per_page=100"));
+            }
+        }
+    }
+
+    #[test]
+    fn incomplete_comment_polls_preserve_state_and_metadata_changes_are_not_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, feature)) = checkouts(dir.path()) else {
+            return;
+        };
+        let repos = FixedRepos(vec![main.clone()]);
+        let mut watched = watch_in(&main, &feature, Some("bbb"));
+        watched.branch = None;
+        apply_submission(
+            &mut watched,
+            &submission(7, Some("bbb"), "2026-12-05T18:02:11Z"),
+        );
+        let watches = watching(watched);
+        watches.poll_github(
+            &repos,
+            &StubRunner::new(activity_replies(
+                "bbb",
+                json!([[]]),
+                json!([[]]),
+                own_review(),
+            )),
+            &PrCache::default(),
+        );
+        let before = watches.list();
+        for reply in [err("offline"), ok("not JSON"), ok(r#"[[{"id":8}]]"#)] {
+            let runner = StubRunner::new(vec![
+                ok(&json!([listed(12, "bbb")]).to_string()),
+                ok(r#"[[{"id":1,"created_at":"2026-12-05T18:03:00Z"}]]"#),
+                reply,
+            ]);
+            watches.poll_github(&repos, &runner, &PrCache::default());
+            assert_eq!(watches.list(), before, "partial activity is not accepted");
+        }
+        let mut updated = listed(12, "bbb");
+        updated["updatedAt"] = json!("2026-12-05T18:59:00Z");
+        let runner = StubRunner::new(vec![
+            ok(&json!([updated]).to_string()),
+            ok("[[]]"),
+            ok("[[]]"),
+            ok(&json!([[{"id":7,"submitted_at":"2026-12-05T18:02:11Z","commit_id":"bbb","body":"Findings"},
+                {"id":8,"submitted_at":"2026-12-05T18:59:00Z","commit_id":"bbb","body":"","state":"APPROVED"},
+                {"id":9,"submitted_at":null,"commit_id":"bbb","body":"Draft","state":"PENDING"}]]).to_string()),
+        ]);
+        watches.poll_github(&repos, &runner, &PrCache::default());
+        assert!(watches.notifications().is_empty());
+    }
+
+    #[test]
+    fn a_legacy_submission_resolves_its_reviewed_commit_without_acknowledging_the_current_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, feature)) = checkouts(dir.path()) else {
+            return;
+        };
+        let mut watched = watch_in(&main, &feature, Some("ccc"));
+        watched.branch = None;
+        apply_submission(&mut watched, &submission(7, None, "2026-12-05T18:02:11Z"));
+        let watches = watching(watched);
+        watches.set_local_head(&feature.display().to_string(), "ccc");
+        watches.poll_github(
+            &FixedRepos(vec![main]),
+            &StubRunner::new(activity_replies(
+                "ccc",
+                json!([[]]),
+                json!([[]]),
+                own_review(),
+            )),
+            &PrCache::default(),
+        );
+
+        assert_eq!(watches.list()[0].acknowledged_head.as_deref(), Some("bbb"));
+        assert_eq!(notified(&watches), [12]);
+    }
+
+    fn legacy_dismissal_survives_submission_recovery(reviewed_head: Option<&str>) {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, feature)) = checkouts(dir.path()) else {
+            return;
+        };
+        let repos = FixedRepos(vec![main.clone()]);
+        let file = dir.path().join("watches.json");
+        fs::write(
+            &file,
+            json!({"watches":[{
+                "repo":main, "number":12, "worktree":feature, "branch":"feature",
+                "head":"ccc", "dismissed":"ccc", "ended":false
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        let mut store = SessionsStore(vec![entry(json!({
+            "flow":"review", "pr":12, "worktree":feature, "archived":true,
+            "files":{"round-1/submitted.md":posted_record(7, reviewed_head, "2026-12-05T18:02:11Z")}
+        }))]);
+        let local = || StubRunner::new(vec![ok("ccc"), ok("feature"), err("not ancestor")]);
+        let poll = |watches: &Watches, head, reviews| {
+            watches.poll_github(
+                &repos,
+                &StubRunner::new(activity_replies(head, json!([[]]), json!([[]]), reviews)),
+                &PrCache::default(),
+            );
+        };
+        let watches = Watches::load(Some(file.clone()));
+
+        assert!(watches.scan(&store, &repos, &local()));
+        assert_eq!(watches.reviewed().len(), 1);
+        assert!(watches.notifications().is_empty());
+        assert_eq!(watches.list()[0].acknowledged_head.as_deref(), Some("ccc"));
+
+        // Restart before resolving the historical review's possibly missing commit.
+        let restarted = Watches::load(Some(file.clone()));
+        assert!(!restarted.scan(&store, &repos, &local()));
+        poll(&restarted, "ccc", own_review());
+        let recovered = restarted.list();
+        assert_eq!(
+            recovered[0].submitted.as_ref().unwrap().head.as_deref(),
+            Some("bbb")
+        );
+        assert_eq!(recovered[0].acknowledged_head.as_deref(), Some("ccc"));
+        assert!(restarted.notifications().is_empty());
+        assert!(!restarted.scan(&store, &repos, &local()));
+
+        let restarted = Watches::load(Some(file.clone()));
+        assert!(!restarted.scan(&store, &repos, &local()));
+        assert_eq!(restarted.list(), recovered);
+        assert_eq!(restarted.reviewed().len(), 1);
+        assert!(restarted.notifications().is_empty());
+        poll(&restarted, "ddd", own_review());
+        assert_eq!(notified(&restarted), [12]);
+
+        store.0[0].data.as_mut().unwrap()["files"]["round-2/submitted.md"] =
+            json!(posted_record(8, Some("ddd"), "2026-12-05T18:04:00Z"));
+        assert!(restarted.scan(&store, &repos, &local()));
+        poll(
+            &restarted,
+            "ddd",
+            json!([[{"id":8,"submitted_at":"2026-12-05T18:04:00Z","commit_id":"ddd","body":"Later findings"}]]),
+        );
+        assert_eq!(
+            restarted.list()[0].acknowledged_head.as_deref(),
+            Some("ddd")
+        );
+        assert!(restarted.notifications().is_empty());
+
+        let restarted = Watches::load(Some(file));
+        assert!(!restarted.scan(&store, &repos, &local()));
+        assert_eq!(restarted.reviewed().len(), 1);
+        assert!(restarted.notifications().is_empty());
+    }
+
+    #[test]
+    fn a_legacy_dismissal_survives_importing_a_submission_with_a_stored_head() {
+        legacy_dismissal_survives_submission_recovery(Some("bbb"));
+    }
+
+    #[test]
+    fn a_legacy_dismissal_survives_resolving_a_submission_without_a_stored_head() {
+        legacy_dismissal_survives_submission_recovery(None);
+    }
+
+    #[test]
+    fn a_first_new_submission_replaces_a_legacy_dismissal() {
+        for reviewed_head in [Some("ddd"), None] {
+            let mut watched = watch(Some("ddd"), Some("ccc"));
+            apply_submission(
+                &mut watched,
+                &submission(8, reviewed_head, "2026-12-05T18:04:00Z"),
+            );
+            let watches = watching(watched);
+            watches.just_submitted("/m-fix", 42, Some("ddd"));
+
+            assert_eq!(
+                watches.list()[0].acknowledged_head.as_deref(),
+                reviewed_head
+            );
+            watches.set_local_head("/m-fix", "ddd");
+            assert!(watches.notifications().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_legacy_dismissal_with_no_comments_tracks_the_first_later_comment() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, feature)) = checkouts(dir.path()) else {
+            return;
+        };
+        let repos = FixedRepos(vec![main.clone()]);
+        let mut watched = watch_in(&main, &feature, Some("bbb"));
+        watched.branch = None;
+        watched.dismissed = Some("bbb".to_string());
+        let watches = watching(watched);
+        watches.set_local_head(&feature.display().to_string(), "bbb");
+        watches.poll_github(
+            &repos,
+            &StubRunner::new(activity_replies(
+                "bbb",
+                json!([[]]),
+                json!([[]]),
+                json!([[]]),
+            )),
+            &PrCache::default(),
+        );
+        assert!(watches.list()[0].acknowledged_comments.is_some());
+        let later = (chrono::Utc::now() + chrono::Duration::seconds(1)).to_rfc3339();
+        watches.poll_github(
+            &repos,
+            &StubRunner::new(activity_replies(
+                "bbb",
+                json!([[{"id":1,"created_at":later}]]),
+                json!([[]]),
+                json!([[]]),
+            )),
+            &PrCache::default(),
+        );
+
+        assert_eq!(notified(&watches), [12]);
+        assert!(watches.reviewed().is_empty());
+    }
+
+    #[test]
+    fn an_archived_review_cannot_claim_a_worktree_that_changed_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, feature)) = checkouts(dir.path()) else {
+            return;
+        };
+        git(&feature, &["checkout", "-q", "-b", "other"]);
+        let store = SessionsStore(vec![entry(
+            json!({"flow":"review", "pr":12, "worktree":feature,"archived":true,
+            "files":{"round-1/submitted.md":posted_record(7, Some("bbb"), "2026-12-05T18:02:11Z")}}),
+        )]);
+        let watches = Watches::load(None);
+        assert!(!watches.scan(
+            &store,
+            &FixedRepos(vec![main]),
+            &StubRunner::new(Vec::new())
+        ));
+        assert!(watches.list().is_empty());
     }
 
     #[test]
@@ -903,11 +1943,10 @@ mod tests {
         watches.update(|list| list.push(watch(Some("bbb"), None)));
 
         assert!(watches.dismiss("/m-fix", 42));
-        assert_eq!(watches.list(), vec![watch(Some("bbb"), Some("bbb"))]);
-        assert_eq!(
-            Watches::load(Some(file)).list(),
-            vec![watch(Some("bbb"), Some("bbb"))]
-        );
+        let dismissed = watches.list();
+        assert_eq!(dismissed[0].dismissed.as_deref(), Some("bbb"));
+        assert!(dismissed[0].acknowledged_comments.is_some());
+        assert_eq!(Watches::load(Some(file)).list(), dismissed);
 
         assert!(!watches.dismiss("/other", 42));
         assert!(!watches.dismiss("/m-fix", 43));
@@ -938,7 +1977,7 @@ mod tests {
         watches.update(|list| list.push(watch(Some("bbb"), None)));
 
         assert!(watches.dismiss("/m-fix", 42));
-        assert_eq!(watches.list(), vec![watch(Some("bbb"), Some("bbb"))]);
+        assert_eq!(watches.list()[0].dismissed.as_deref(), Some("bbb"));
         assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
     }
 
@@ -1274,7 +2313,7 @@ mod tests {
         assert_eq!(response.status, 200);
         assert_eq!(
             serde_json::from_slice::<Value>(&response.body).unwrap(),
-            json!({ "notifications": [{ "repo": "/m", "number": 42, "worktree": "/m-fix", "head": "bbb" }] })
+            json!({ "notifications": [{ "repo": "/m", "number": 42, "worktree": "/m-fix", "head": "bbb" }], "reviewed": [] })
         );
     }
 
@@ -1343,6 +2382,8 @@ mod tests {
 
         let dismissed = Watch {
             dismissed: Some("bbb".to_string()),
+            acknowledged_head: Some("bbb".to_string()),
+            acknowledged_comments: watches.list()[0].acknowledged_comments.clone(),
             ..watch_in(&main, &feature, Some("bbb"))
         };
 

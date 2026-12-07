@@ -284,6 +284,7 @@
     cursor: help;
   }
 
+  .notify-dot.reviewed { background: var(--good); }
   .repo-tile .notify-dot { margin-left: 6px; vertical-align: middle; }
 
   .row .ci::before,
@@ -330,6 +331,7 @@
   .icon:hover { color: var(--accent); }
   .icon[data-action="archive"]:hover { color: var(--critical); }
   .icon[data-action="dismiss"], .icon[data-action="dismiss"]:hover { color: var(--critical); }
+  .icon.reviewed, .icon.reviewed:hover { color: var(--good); cursor: help; }
 
   .row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row .id { font-weight: 600; }
@@ -1346,8 +1348,10 @@ const REVIEW_ACTION = { action: 'review', title: 'Start a review (r)', icon: ACT
 const REFRESH_BRANCH_ACTION = { action: 'refresh-branch', title: 'Refresh the branch to the PR head (u)', icon: ACTION_ICONS['refresh-branch'] }
 // The turning icon that replaces the Refresh branch icon of the worktree card while the branch refreshes.
 const BRANCH_REFRESH_SPINNER = `<span class="icon spinner" title="Refreshing the branch"><svg viewBox="0 0 16 16" aria-hidden="true">${ACTION_ICONS['refresh-branch']}</svg></span>`
-// Returns the red dot that marks new commits on a watched PR, with the hover text `title`.
-const NOTIFY_DOT = (title) => `<span class="notify-dot" title="${escape(title)}"></span>`
+// Returns a red activity dot, or a green submitted-review dot, with the hover text `title`.
+const NOTIFY_DOT = (title, reviewed = false) => `<span class="notify-dot${reviewed ? ' reviewed' : ''}" title="${escape(title)}"></span>`
+// The hover text of a submitted review with no outstanding activity.
+const REVIEWED_TITLE = 'Review submitted. No new commits or comments.'
 const PR_ACTIONS = [
   { action: 'worktree', title: 'Open worktree page (c)', icon: ACTION_ICONS.worktree },
   { action: 'zed', title: 'Open in Zed (e)', icon: ACTION_ICONS.zed },
@@ -1486,7 +1490,7 @@ const SHORTCUTS = [
       { keys: ['t'], text: 'Open a shell in a tab' },
       { keys: ['r'], text: 'Start a review in a new tab' },
       { keys: ['u'], text: 'Refresh the branch to the PR head' },
-      { keys: ['x'], text: 'Dismiss the new-commits notification' },
+      { keys: ['x'], text: 'Dismiss the new commits or comments notification' },
       { keys: ['⌘N'], text: 'Open the shown bar item in a new window' },
       { keys: ['⌥⌘[', '⌥⌘]'], text: 'Go to the previous or next bar item' },
       { keys: ['⌘T'], text: 'Go to the Terminal item' },
@@ -1529,7 +1533,7 @@ const SHORTCUTS = [
       { keys: ['t'], text: 'Open a shell in a tab' },
       { keys: ['r'], text: 'Start a review in a new tab' },
       { keys: ['u'], text: 'Refresh the branch to the PR head' },
-      { keys: ['x'], text: 'Dismiss the new-commits notification' },
+      { keys: ['x'], text: 'Dismiss the new commits or comments notification' },
     ],
   },
   {
@@ -1651,8 +1655,10 @@ let removingWorktree = false
 const prRefreshing = new Set()
 // The worktree paths whose branch refresh runs.
 const branchRefreshes = new Set()
-// The notifications of the watched PRs with new commits, each as `{ repo, number, worktree, head }`.
+// The watched PRs with new commits or comments, each as `{ repo, number, worktree, head }`.
 let notifications = []
+// The watched PRs with submitted reviews, including archived sessions, each as `{ repo, number, worktree }`.
+let reviewedPrs = []
 let pendingDiffs = []
 
 function escape(text) {
@@ -2078,7 +2084,14 @@ async function loadTerminals() {
   }
 }
 
-// Stores the `api/notifications` reply in `notifications`. A failed or invalid reply keeps the last list.
+// Returns whether `entry` names a watched PR in the notification API.
+function validWatchedPr(entry) {
+  return typeof entry?.repo === 'string' && entry.repo.length > 0
+    && typeof entry.worktree === 'string' && entry.worktree.length > 0
+    && Number.isSafeInteger(entry.number) && entry.number > 0
+}
+
+// Stores both lists of the `api/notifications` reply. A failed or invalid reply keeps the last valid state.
 async function loadNotifications() {
   let reply
   try {
@@ -2086,12 +2099,22 @@ async function loadNotifications() {
   } catch {
     return
   }
-  if (Array.isArray(reply?.notifications)) notifications = reply.notifications
+  if (!Array.isArray(reply?.notifications) || !Array.isArray(reply?.reviewed)) return
+  if (!reply.notifications.every((entry) => validWatchedPr(entry) && typeof entry.head === 'string' && entry.head.length > 0)) return
+  if (!reply.reviewed.every(validWatchedPr)) return
+
+  notifications = reply.notifications
+  reviewedPrs = reply.reviewed
 }
 
 // Returns the notification of the worktree at `path`, or undefined.
 function worktreeNotification(path) {
   return notifications.find((entry) => entry?.worktree === path)
+}
+
+// Returns whether `pr` of `repo` has a submitted review in `worktree`.
+function hasSubmittedReview(repo, worktree, pr) {
+  return reviewedPrs.some((entry) => entry.repo === repo.path && entry.worktree === worktree.path && entry.number === pr.number)
 }
 
 // Returns the count of the notifications of the main checkout at `path`.
@@ -2377,20 +2400,24 @@ function worktreePr(repo, worktree) {
 
 // Returns the worktree card icon that dismisses `notification`.
 function dismissAction(notification) {
-  return { action: 'dismiss', title: `New commits on PR #${notification.number}. Dismiss (x)`, icon: ACTION_ICONS.dismiss }
+  return { action: 'dismiss', title: `New commits or comments on PR #${notification.number}. Dismiss (x)`, icon: ACTION_ICONS.dismiss }
 }
 
 // Returns the row of `pr` as the PRs page shows it, with the reviewed and draft chips, the review and branch refresh actions and the worktree actions.
-// The dismiss action comes first while `worktree` has a notification. A spinner replaces the branch refresh action while the branch of `worktree` refreshes.
+// The dismiss action comes first while `worktree` has a notification, else a green dot marks a submitted review.
+// A spinner replaces the branch refresh action while the branch of `worktree` refreshes.
 function worktreePrHtml(repo, worktree, pr) {
   const chips = []
   if (pr.reviewers.length > 0) chips.push('<span class="pr-chip reviewed">reviewed</span>')
   if (pr.draft) chips.push('<span class="pr-chip draft">draft</span>')
 
   const notification = worktreeNotification(worktree.path)
-  const dismiss = notification === undefined ? '' : actionButtons([dismissAction(notification)])
+  const reviewed = hasSubmittedReview(repo, worktree, pr)
+    ? `<span class="icon reviewed" title="${REVIEWED_TITLE}"><svg viewBox="0 0 16 16" aria-hidden="true">${ACTION_ICONS.dismiss}</svg></span>`
+    : ''
+  const dot = notification === undefined ? reviewed : actionButtons([dismissAction(notification)])
   const refresh = branchRefreshes.has(worktree.path) ? BRANCH_REFRESH_SPINNER : actionButtons([REFRESH_BRANCH_ACTION])
-  const buttons = `${dismiss}${actionButtons([REVIEW_ACTION])}${refresh}${actionButtons(worktreeActions())}`
+  const buttons = `${dot}${actionButtons([REVIEW_ACTION])}${refresh}${actionButtons(worktreeActions())}`
 
   return `
     <div class="row pr">${prBodyHtml(pr, prMarker(repo, pr, worktree))}
@@ -2677,7 +2704,7 @@ function repoTileHtml(repo) {
   const github = repoGithub.get(repo.path) ?? githubData(null)
   const path = escape(repo.path)
   const count = repoNotificationCount(repo.path)
-  const dot = count === 0 ? '' : NOTIFY_DOT(`New commits on ${countText(count, 'PR')} you review`)
+  const dot = count === 0 ? '' : NOTIFY_DOT(`New commits or comments on ${countText(count, 'PR')} you review`)
   const name = `
         <div class="name">
           <div class="title">${escape(stringOrNull(repo.name) ?? github.name ?? repo.repo)}${dot}</div>
@@ -3107,15 +3134,16 @@ function worktreeMarksHtml(worktree) {
   return marks.join('')
 }
 
-// Returns the row of `pr` in `repo`, outlined when `selected`: its body with the checkout or refresh state or worktree marker; chips, marks, the red dot and icons.
-// The red dot shows while the worktree of `pr` has a notification.
+// Returns the row of `pr` in `repo`, outlined when `selected`: its body with the checkout or refresh state or worktree marker; chips, marks, the review dot and icons.
+// A red activity dot takes precedence over a green submitted-review dot.
 function prRowHtml(repo, pr, selected) {
   const worktree = prWorktree(repo, pr)
   const key = prBusyKey(repo.path, pr)
   const busy = prBusy.has(key) || prRefreshing.has(key)
   const number = escape(pr.number)
   const notified = worktree !== undefined && worktreeNotification(worktree.path) !== undefined
-  const dot = notified ? NOTIFY_DOT('New commits since your review') : ''
+  const reviewed = worktree !== undefined && hasSubmittedReview(repo, worktree, pr)
+  const dot = notified ? NOTIFY_DOT('New commits or comments since your review') : reviewed ? NOTIFY_DOT(REVIEWED_TITLE, true) : ''
 
   return `
     <div class="row pr${selected ? ' selected' : ''}${busy ? ' busy' : ''}" data-number="${number}">${prBodyHtml(pr, prMarker(repo, pr, worktree))}
@@ -4486,7 +4514,7 @@ function onViewerHeadClick(event) {
   submitRound(session, sessionView.submit)
 }
 
-// Posts the comment of `round` of `session` on its PR once the user confirms, tells the user when it fails or posts without a record, then loads the files again.
+// Posts the comment of `round` of `session` on its PR once the user confirms, tells the user when it fails or posts without a record, then reloads the files and review status.
 async function submitRound(session, round) {
   if (submitting) return
   if (!(await ask(`Post round ${round}'s comment on PR #${session.pr}?`))) return
@@ -4508,7 +4536,7 @@ async function submitRound(session, round) {
   }
 
   submitting = false
-  poll()
+  await poll()
 }
 
 // Shows `path` in the pane, or a blank pane when it is null or missing. Leaves the pane alone while the editor is open.

@@ -21,6 +21,11 @@ pub trait Store: Send + Sync {
     /// Lists the sessions that are not archived.
     fn list_sessions(&self) -> Result<Vec<SessionEntry>, StoreError>;
 
+    /// Lists live and archived sessions for persistent review watches.
+    fn list_sessions_including_archived(&self) -> Result<Vec<SessionEntry>, StoreError> {
+        self.list_sessions()
+    }
+
     /// Lists the relative paths of the files in the session `s`.
     fn list_files(&self, s: &SessionRef) -> Result<Vec<String>, StoreError>;
 

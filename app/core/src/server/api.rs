@@ -90,7 +90,7 @@ pub fn post(
         }
         ["", "api", "open", ..] => open::post(store, repos, request),
         ["", "api", "prs", ..] => prs::post(repos, request),
-        ["", "api", "submit", ..] => submit::post(store, request),
+        ["", "api", "submit", ..] => submit::post(store, repos, watches, request),
         ["", "api", "terminals", ..] => terminals::post(terminals, request),
         ["", "api", "notifications", "dismiss"] => watch::post(watches, request),
         ["", "api", "worktrees", "refresh"] => refresh::post(repos, watches, request),

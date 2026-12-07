@@ -1219,7 +1219,7 @@ fn the_notifications_route_answers() {
     let reply = get(f.port(), "/api/notifications");
 
     assert_eq!(reply.status, 200);
-    assert_eq!(reply.json(), json!({ "notifications": [] }));
+    assert_eq!(reply.json(), json!({ "notifications": [], "reviewed": [] }));
 }
 
 #[test]
