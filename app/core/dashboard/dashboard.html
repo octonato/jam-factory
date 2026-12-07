@@ -239,8 +239,8 @@
 
   .row.pr,
   .row.wip { grid-template-columns: minmax(0, 1fr); cursor: pointer; }
-  .row.pr .body > :nth-child(even),
-  .row.wip .body > :nth-child(even) { justify-self: end; }
+  .row .body > .end { justify-self: end; }
+  .row .body > .path { grid-column: 1 / -1; }
   .row.pr.busy .actions { opacity: 0.4; }
 
   .row.pr .foot,
@@ -265,8 +265,10 @@
 
   .pr-chip.to-review { --chip: var(--warning); }
   .pr-chip.reviewed { --chip: var(--good); }
+  .pr-chip.notified { --chip: var(--warning); }
   .pr-chip.draft { --chip: var(--muted); }
   .pr-chip.wip { --chip: var(--accent); }
+  .pr-chip.notified { display: inline-flex; align-items: center; gap: 4px; }
 
   .pr-mark { display: flex; cursor: help; }
   .pr-mark.session-ongoing { color: var(--accent); }
@@ -274,18 +276,8 @@
   .pr-mark.session-blocked { color: var(--critical); }
   .pr-mark.session-done { color: var(--good); }
   .pr-mark.none { color: var(--muted); }
-
-  .notify-dot {
-    display: inline-block;
-    width: 0.55em;
-    height: 0.55em;
-    background: var(--critical);
-    border-radius: 50%;
-    cursor: help;
-  }
-
-  .notify-dot.reviewed { background: var(--good); }
-  .repo-tile .notify-dot { margin-left: 6px; vertical-align: middle; }
+  .pr-mark.notify { color: var(--warning); }
+  .repo-tile .pr-mark.notify { display: inline-flex; margin-left: 6px; vertical-align: middle; }
 
   .row .ci::before,
   .row .review::before { content: '● '; }
@@ -318,7 +310,8 @@
   }
 
   .icon svg,
-  .pr-mark svg {
+  .pr-mark svg,
+  .pr-chip svg {
     width: 1.1em;
     height: 1.1em;
     fill: none;
@@ -330,13 +323,12 @@
 
   .icon:hover { color: var(--accent); }
   .icon[data-action="archive"]:hover { color: var(--critical); }
-  .icon[data-action="dismiss"], .icon[data-action="dismiss"]:hover { color: var(--critical); }
-  .icon.reviewed, .icon.reviewed:hover { color: var(--good); cursor: help; }
+  .icon[data-action="dismiss"], .icon[data-action="dismiss"]:hover { color: var(--warning); }
 
   .row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row .id { font-weight: 600; }
   .row .label { color: var(--ink-2); font-size: 0.857rem; }
-  .row .marker { color: var(--accent); }
+  .row .marker { color: var(--good); }
   .row .added { color: var(--good); }
   .row .deleted { color: var(--critical); }
 
@@ -1320,12 +1312,12 @@ const ACTION_ICONS = {
   detach: '<path d="M7 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V9M9.5 2H14v4.5M14 2 7.5 8.5"/>',
   review: '<circle cx="7" cy="7" r="4.5"/><path d="M10.25 10.25 14 14"/>',
   'refresh-branch': '<path d="M8 2v8.5M4.5 7 8 10.5 11.5 7M3 13.5h10"/>',
-  dismiss: '<circle cx="8" cy="8" r="4" fill="currentColor" stroke="none"/>',
 }
-// The icons of the terminal mark and the session mark.
+// The icons of the terminal mark, the session mark and the notification bell.
 const MARK_ICONS = {
   terminal: '<rect x="2" y="2" width="12" height="12" rx="1.5"/><rect x="5.5" y="5.5" width="5" height="5" fill="currentColor" stroke="none"/>',
   session: '<path d="M3.5 1.75h6l3 3v9.5h-9zM9.5 1.75v3h3M5.75 8.25h4.5M5.75 11h4.5"/>',
+  bell: '<path d="M4 7a4 4 0 0 1 8 0v3.5l1.5 2h-11l1.5-2z"/><path d="M6.5 14.25a1.5 1.5 0 0 0 3 0"/>',
 }
 // The label of each state of a session mark.
 const SESSION_STATES = { ongoing: 'ongoing', waiting: 'needs you', blocked: 'blocked', done: 'done' }
@@ -1348,12 +1340,11 @@ const REVIEW_ACTION = { action: 'review', title: 'Start a review (r)', icon: ACT
 const REFRESH_BRANCH_ACTION = { action: 'refresh-branch', title: 'Refresh the branch to the PR head (u)', icon: ACTION_ICONS['refresh-branch'] }
 // The turning icon that replaces the Refresh branch icon of the worktree card while the branch refreshes.
 const BRANCH_REFRESH_SPINNER = `<span class="icon spinner" title="Refreshing the branch"><svg viewBox="0 0 16 16" aria-hidden="true">${ACTION_ICONS['refresh-branch']}</svg></span>`
-// Returns a red activity dot, or a green submitted-review dot, with the hover text `title`.
-const NOTIFY_DOT = (title, reviewed = false) => `<span class="notify-dot${reviewed ? ' reviewed' : ''}" title="${escape(title)}"></span>`
-// The hover text of a submitted review with no outstanding activity.
+// The hover text of the green reviewed chip.
 const REVIEWED_TITLE = 'Review submitted. No new commits or comments.'
+// The hover text of the orange reviewed chip and of the bell mark of a PR.
+const BELL_TITLE = 'New commits or comments since your review'
 const PR_ACTIONS = [
-  { action: 'worktree', title: 'Open worktree page (c)', icon: ACTION_ICONS.worktree },
   { action: 'zed', title: 'Open in Zed (e)', icon: ACTION_ICONS.zed },
   { action: 'intellij', title: 'Open in IntelliJ (i)', icon: ACTION_ICONS.intellij },
   { action: 'github', title: 'Open on GitHub (o)', icon: ACTION_ICONS.github },
@@ -1366,7 +1357,6 @@ const PR_PAGE_ACTIONS = [
   { action: 'refresh', title: 'Refresh PR (u)', icon: ACTION_ICONS.refresh },
 ]
 const WIP_ACTIONS = [
-  { action: 'worktree', title: 'Open worktree page (c)', icon: ACTION_ICONS.worktree },
   { action: 'zed', title: 'Open in Zed (e)', icon: ACTION_ICONS.zed },
   { action: 'intellij', title: 'Open in IntelliJ (i)', icon: ACTION_ICONS.intellij },
   { action: 'refresh', title: 'Refresh line counts (u)', icon: ACTION_ICONS.refresh },
@@ -1376,6 +1366,8 @@ const PRS_CARD_ACTIONS = [
 ]
 // The help for an empty `repos` list.
 const NO_REPOS = 'Add repos, an object keyed by org/repo, to ~/.jam-factory/config.json'
+// The path prefixes of the temp folders that hold agent worktrees.
+const TEMP_FOLDERS = ['/tmp/', '/private/tmp/', '/var/folders/', '/private/var/folders/']
 // The buttons of a repo tile.
 const TILE_ACTIONS = [
   { action: 'refresh', title: 'Refresh', icon: ACTION_ICONS.refresh },
@@ -1399,8 +1391,6 @@ const REFRESH_BRANCH_KEY = 'u'
 const DISMISS_KEY = 'x'
 // The key that posts the comment of the round the viewer shows on its PR.
 const SUBMIT_KEY = 's'
-// The title of the worktree icon of a PR that no worktree holds.
-const PR_CHECKOUT_TITLE = 'Check out and open worktree page (c)'
 // The `item` of the worktree page while the GitHub item shows.
 const GITHUB_ITEM = 'github'
 // The ids of the pop-ups that hide the GitHub view while they show: the jump pop-up, the GitHub pop-up, the modal and the shortcuts help.
@@ -1873,11 +1863,22 @@ async function loadSessions() {
   return { sessions, problems }
 }
 
-// Stores the `api/repos` reply in `reposState`, or the failure as its error.
+// Returns true when `path` starts with one of `TEMP_FOLDERS`.
+function isTempWorktree(path) {
+  return TEMP_FOLDERS.some((folder) => path.startsWith(folder))
+}
+
+// Returns `repo` without its worktrees in temp folders.
+function withoutTempWorktrees(repo) {
+  if (!Array.isArray(repo.worktrees)) return repo
+  return { ...repo, worktrees: repo.worktrees.filter((worktree) => !isTempWorktree(worktree.path)) }
+}
+
+// Stores the `api/repos` reply in `reposState`, without the worktrees in temp folders, or the failure as its error.
 async function loadRepos() {
   try {
     const { error, repos } = JSON.parse(await fetchText('api/repos'))
-    reposState = { error: stringOrNull(error), repos: Array.isArray(repos) ? repos : [] }
+    reposState = { error: stringOrNull(error), repos: Array.isArray(repos) ? repos.map(withoutTempWorktrees) : [] }
   } catch (err) {
     reposState = { error: err.message, repos: [] }
   }
@@ -2398,31 +2399,24 @@ function worktreePr(repo, worktree) {
   return worktreePrs.prs?.find((pr) => pr.branch === worktree.branch)
 }
 
-// Returns the worktree card icon that dismisses `notification`.
+// Returns the worktree card bell icon that dismisses `notification`.
 function dismissAction(notification) {
-  return { action: 'dismiss', title: `New commits or comments on PR #${notification.number}. Dismiss (x)`, icon: ACTION_ICONS.dismiss }
+  return { action: 'dismiss', title: `New commits or comments on PR #${notification.number}. Dismiss (x)`, icon: MARK_ICONS.bell }
 }
 
-// Returns the row of `pr` as the PRs page shows it, with the reviewed and draft chips, the review and branch refresh actions and the worktree actions.
-// The dismiss action comes first while `worktree` has a notification, else a green dot marks a submitted review.
+// Returns the row of `pr` as the PRs page shows it, with its chips, the review and branch refresh actions and the worktree actions.
+// The dismiss action comes first while `worktree` has a notification.
 // A spinner replaces the branch refresh action while the branch of `worktree` refreshes.
 function worktreePrHtml(repo, worktree, pr) {
-  const chips = []
-  if (pr.reviewers.length > 0) chips.push('<span class="pr-chip reviewed">reviewed</span>')
-  if (pr.draft) chips.push('<span class="pr-chip draft">draft</span>')
-
   const notification = worktreeNotification(worktree.path)
-  const reviewed = hasSubmittedReview(repo, worktree, pr)
-    ? `<span class="icon reviewed" title="${REVIEWED_TITLE}"><svg viewBox="0 0 16 16" aria-hidden="true">${ACTION_ICONS.dismiss}</svg></span>`
-    : ''
-  const dot = notification === undefined ? reviewed : actionButtons([dismissAction(notification)])
+  const dismiss = notification === undefined ? '' : actionButtons([dismissAction(notification)])
   const refresh = branchRefreshes.has(worktree.path) ? BRANCH_REFRESH_SPINNER : actionButtons([REFRESH_BRANCH_ACTION])
-  const buttons = `${dot}${actionButtons([REVIEW_ACTION])}${refresh}${actionButtons(worktreeActions())}`
+  const buttons = `${dismiss}${actionButtons([REVIEW_ACTION])}${refresh}${actionButtons(worktreeActions())}`
 
   return `
     <div class="row pr">${prBodyHtml(pr, prMarker(repo, pr, worktree))}
       <div class="foot">
-        <div class="pr-chips">${chips.join('')}</div>
+        <div class="pr-chips">${prChips(repo, pr, worktree)}</div>
         <div class="actions">${buttons}</div>
       </div>
     </div>`
@@ -2697,17 +2691,17 @@ function repoCountsHtml(repo, prs) {
 }
 
 // Returns the tile of `repo`: its config name, else its GitHub name, else its repo name, its `org/repo` key, and the error of a repo that has one.
-// The red dot follows the name while the repo has notifications.
+// The orange bell follows the name while the repo has notifications.
 // A repo without an error also shows its buttons, its version, its counts and the error of its GitHub data.
 // A spinner replaces the refresh button while the repo refreshes.
 function repoTileHtml(repo) {
   const github = repoGithub.get(repo.path) ?? githubData(null)
   const path = escape(repo.path)
   const count = repoNotificationCount(repo.path)
-  const dot = count === 0 ? '' : NOTIFY_DOT(`New commits or comments on ${countText(count, 'PR')} you review`)
+  const bell = count === 0 ? '' : markHtml('notify', `New commits or comments on ${countText(count, 'PR')} you review`, MARK_ICONS.bell)
   const name = `
         <div class="name">
-          <div class="title">${escape(stringOrNull(repo.name) ?? github.name ?? repo.repo)}${dot}</div>
+          <div class="title">${escape(stringOrNull(repo.name) ?? github.name ?? repo.repo)}${bell}</div>
           <div class="key">${escape(`${repo.org}/${repo.repo}`)}</div>
         </div>`
 
@@ -3023,30 +3017,26 @@ function shownKeys() {
   return [...shownWorktrees().map((worktree) => worktree.path), ...shownPrs().map((pr) => pr.number)]
 }
 
-// Returns the row of `worktree`, outlined when `selected`: its title, branch, line counts and short path; its chip, marks and icons.
+// Returns the row of `worktree`, outlined when `selected`: its title and line counts, its short path, its branch; its chip, marks and icons.
 function wipRowHtml(worktree, selected) {
   const stats = worktreeStatsOf(worktree.path)
   const counted = Number.isInteger(stats?.additions) && Number.isInteger(stats?.deletions)
-  const lines = counted ? ` · <span class="added">+${escape(stats.additions)}</span> <span class="deleted">−${escape(stats.deletions)}</span>` : ''
+  const lines = counted ? `<span class="added">+${escape(stats.additions)}</span> <span class="deleted">−${escape(stats.deletions)}</span>` : ''
   const path = escape(worktree.path)
 
   return `
     <div class="row wip${selected ? ' selected' : ''}" data-path="${path}">
       <div class="body">
         <span class="name">${escape(wipTitle(worktree))}</span>
-        <span class="label">${escape(worktree.branch ?? worktree.head ?? '')}${lines}</span>
-        <span class="label"><span class="marker">● ${escape(shortPath(worktree.path))}</span></span>
+        <span class="label end">${lines}</span>
+        <span class="label path"><span class="marker">${escape(shortPath(worktree.path))}</span></span>
+        <span class="label">${escape(worktree.branch ?? worktree.head ?? '')}</span>
       </div>
       <div class="foot">
         <div class="pr-chips"><span class="pr-chip wip">in progress</span>${worktreeMarksHtml(worktree)}</div>
         <div class="actions">${actionButtons(WIP_ACTIONS, ` data-path="${path}"`)}</div>
       </div>
     </div>`
-}
-
-// Returns the icons of a PR row, with the checkout title on the worktree icon when the PR is not `checkedOut`.
-function prActions(checkedOut) {
-  return PR_ACTIONS.map((entry) => (entry.action === 'worktree' && !checkedOut ? { ...entry, title: PR_CHECKOUT_TITLE } : entry))
 }
 
 // Returns the key of `pr` of the main checkout at `path` in `prBusy`.
@@ -3060,21 +3050,34 @@ function reviewersTitle(pr) {
   return `Reviewed by ${pr.reviewers.map((reviewer) => `${reviewer.login} (${reviewer.state})`).join(', ')}`
 }
 
-// Returns the chips of `pr`: reviewed or to review, then draft.
-function prChips(pr) {
+// Returns the chips of `pr` of `repo` in `worktree`: the reviewed chip, else the bell mark, else the to review chip, then the draft chip.
+// The reviewed chip turns orange with a bell while `worktree` has a notification.
+function prChips(repo, pr, worktree) {
+  const notified = worktree !== undefined && worktreeNotification(worktree.path) !== undefined
   const chips = []
-  if (pr.reviewers.length > 0) chips.push('<span class="pr-chip reviewed">reviewed</span>')
-  else if (pr.reviewRequested) chips.push('<span class="pr-chip to-review">to review</span>')
+
+  if (worktree !== undefined && hasSubmittedReview(repo, worktree, pr)) {
+    chips.push(notified
+      ? `<span class="pr-chip reviewed notified" title="${BELL_TITLE}">reviewed<svg viewBox="0 0 16 16" aria-hidden="true">${MARK_ICONS.bell}</svg></span>`
+      : `<span class="pr-chip reviewed" title="${REVIEWED_TITLE}">reviewed</span>`)
+  } else if (notified) {
+    chips.push(markHtml('notify', BELL_TITLE, MARK_ICONS.bell))
+  } else if (pr.reviewRequested) {
+    chips.push('<span class="pr-chip to-review">to review</span>')
+  }
+
   if (pr.draft) chips.push('<span class="pr-chip draft">draft</span>')
   return chips.join('')
 }
 
-// Returns the state of the checkout or refresh of `pr` in `repo` while one runs, else its worktree marker, else nothing.
+// Returns the path line of `pr` in `repo`: the state of its checkout or refresh while one runs, else the short path of `worktree`, else nothing.
 function prMarker(repo, pr, worktree) {
   const key = prBusyKey(repo.path, pr)
-  if (prBusy.has(key)) return '<span class="marker">checking out…</span>'
-  if (prRefreshing.has(key)) return '<span class="marker">refreshing…</span>'
-  if (worktree !== undefined) return `<span class="marker">● ${escape(shortPath(worktree.path))}</span>`
+  const line = (text) => `<span class="label path"><span class="marker">${text}</span></span>`
+
+  if (prBusy.has(key)) return line('checking out…')
+  if (prRefreshing.has(key)) return line('refreshing…')
+  if (worktree !== undefined) return line(escape(shortPath(worktree.path)))
   return ''
 }
 
@@ -3084,19 +3087,19 @@ function prBranchesHtml(pr) {
   return base === '' ? escape(pr.branch) : `${escape(base)} ← ${escape(pr.branch)}`
 }
 
-// Returns the body of the row of `pr`: number, title, author and line counts; branches, `marker`, CI and review states.
+// Returns the body of the row of `pr`: number, title, author and line counts; the path line `marker`; branches, CI and review states.
 function prBodyHtml(pr, marker) {
   const lines = `<span class="added">+${escape(pr.additions)}</span> <span class="deleted">−${escape(pr.deletions)}</span>`
   const ci = `<span class="ci ${escape(pr.ci)}">${escape(CI_LABELS[pr.ci] ?? pr.ci)}</span>`
   const review = `<span class="review ${escape(pr.review)}" title="${escape(reviewersTitle(pr))}">${escape(REVIEW_LABELS[pr.review] ?? pr.review)}</span>`
-  const where = marker === '' ? prBranchesHtml(pr) : `${prBranchesHtml(pr)} · ${marker}`
 
   return `
       <div class="body">
         <span class="name"><span class="id">#${escape(pr.number)}</span> ${escape(pr.title)}</span>
-        <span class="label">${escape(pr.author)} · ${lines}</span>
-        <span class="label">${where}</span>
-        <span class="label">${ci} · ${review}</span>
+        <span class="label end">${escape(pr.author)} · ${lines}</span>
+        ${marker}
+        <span class="label">${prBranchesHtml(pr)}</span>
+        <span class="label end">${ci} · ${review}</span>
       </div>`
 }
 
@@ -3134,22 +3137,18 @@ function worktreeMarksHtml(worktree) {
   return marks.join('')
 }
 
-// Returns the row of `pr` in `repo`, outlined when `selected`: its body with the checkout or refresh state or worktree marker; chips, marks, the review dot and icons.
-// A red activity dot takes precedence over a green submitted-review dot.
+// Returns the row of `pr` in `repo`, outlined when `selected`: its body with the checkout or refresh state or worktree marker; chips, marks and icons.
 function prRowHtml(repo, pr, selected) {
   const worktree = prWorktree(repo, pr)
   const key = prBusyKey(repo.path, pr)
   const busy = prBusy.has(key) || prRefreshing.has(key)
   const number = escape(pr.number)
-  const notified = worktree !== undefined && worktreeNotification(worktree.path) !== undefined
-  const reviewed = worktree !== undefined && hasSubmittedReview(repo, worktree, pr)
-  const dot = notified ? NOTIFY_DOT('New commits or comments since your review') : reviewed ? NOTIFY_DOT(REVIEWED_TITLE, true) : ''
 
   return `
     <div class="row pr${selected ? ' selected' : ''}${busy ? ' busy' : ''}" data-number="${number}">${prBodyHtml(pr, prMarker(repo, pr, worktree))}
       <div class="foot">
-        <div class="pr-chips">${prChips(pr)}${worktreeMarksHtml(worktree)}${dot}</div>
-        <div class="actions">${actionButtons(prActions(worktree !== undefined), ` data-number="${number}"`)}</div>
+        <div class="pr-chips">${prChips(repo, pr, worktree)}${worktreeMarksHtml(worktree)}</div>
+        <div class="actions">${actionButtons(PR_ACTIONS, ` data-number="${number}"`)}</div>
       </div>
     </div>`
 }
@@ -3257,9 +3256,8 @@ function shownPr(number) {
   return shownPrs().find((pr) => pr.number === number)
 }
 
-// Runs the action of the clicked icon, or selects the worktree or PR whose row was clicked.
-// A click on a PR no worktree holds also opens its PR page.
-// Cmd+click on a row in the app also opens its worktree page, or the PR page of a PR no worktree holds, in a new window.
+// Runs the action of the clicked icon, or selects the clicked row and opens its worktree page, or the PR page of a PR no worktree holds.
+// Cmd+click on a row opens that page in a new window in the app, and only selects the row in a browser.
 function onPrListClick(event) {
   const button = event.target.closest('button[data-action]')
   if (button?.dataset.path !== undefined) {
@@ -3282,10 +3280,10 @@ function onPrListClick(event) {
   renderPrsPage(prsView.path)
 
   if (event.metaKey) return openRowInWindow(wipRow, selectedItem)
-  if (wipRow) return
+  if (wipRow) return runWipAction(prsView.path, selectedItem, 'worktree')
 
   const pr = shownPr(selectedItem)
-  if (pr !== undefined && prWorktree(findRepo(prsView.path), pr) === undefined) runPrAction(prsView.path, pr, 'page')
+  if (pr !== undefined) runPrAction(prsView.path, pr, 'page')
 }
 
 // Opens the worktree or PR `key` of the shown PRs page in a new window. Does nothing outside the app.
@@ -3332,7 +3330,7 @@ function prPageCardHtml(repo, pr) {
   return `
     <div class="row pr">${prBodyHtml(pr, prMarker(repo, pr, undefined))}
       <div class="foot">
-        <div class="pr-chips">${prChips(pr)}</div>
+        <div class="pr-chips">${prChips(repo, pr, undefined)}</div>
         <div class="actions">${actionButtons(PR_PAGE_ACTIONS)}</div>
       </div>
     </div>`
@@ -5826,7 +5824,8 @@ async function removeWorktree(path) {
   confirmDiscard(() => { location.hash = '#/' })
 }
 
-// Resolves to the path of the worktree that holds `pr` of the main checkout at `path`, after a checkout and a repos reload when none holds it. Resolves to null after it tells the user the error.
+// Resolves to the path of the worktree that holds `pr` of the main checkout at `path`, after a checkout and a repos reload when none holds it.
+// Resolves to null after it tells the user the error, or the path of the agent worktree that holds `pr`.
 async function prCheckout(path, pr) {
   const repo = findRepo(path)
   const worktree = repo === undefined ? undefined : prWorktree(repo, pr)
@@ -5848,7 +5847,10 @@ async function prCheckout(path, pr) {
   prBusy.delete(key)
   render()
   if (problem !== null) await tell(`Could not check out PR #${pr.number}: ${problem}`)
-  return folder
+  if (folder === null || !isTempWorktree(folder)) return folder
+
+  await tell(`PR #${pr.number} is checked out in an agent worktree at ${folder}.`)
+  return null
 }
 
 // Checks out `pr` of the main checkout at `path` from its PR page, then opens a shell tab on the new worktree page while the PR page still shows.

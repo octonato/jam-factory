@@ -4515,6 +4515,9 @@ const cachedCalls = (app) => app.calls.filter((url) => url.startsWith('api/prs/c
 const prRows = (app) => [...app.elements.get('pr-list').innerHTML.matchAll(/<div class="(row pr[^"]*)" data-number="(\d+)">\s*<div class="body">([\s\S]*?)<\/div>\s*<div class="foot">\s*<div class="pr-chips">([\s\S]*?)<\/div>\s*<div class="actions">([\s\S]*?)<\/div>/g)]
   .map((match) => ({ class: match[1], number: Number(match[2]), text: textOf(match[3]), chips: textOf(match[4]), actions: match[5] }))
 
+// Returns the HTML of the row of PR `number` on the PRs page.
+const prRowOf = (app, number) => app.elements.get('pr-list').innerHTML.split('<div class="row ').find((row) => row.includes(`data-number="${number}"`))
+
 const prNumbers = (app) => prRows(app).map((row) => row.number)
 const prClasses = (app) => prRows(app).map((row) => row.class)
 const prListText = (app) => textOf(app.elements.get('pr-list').innerHTML)
@@ -4567,20 +4570,87 @@ test('a checked-out PR shows the marker and its worktree', async () => {
   repos.repos[0].worktrees.push(fixLogin)
   await app.run('poll()')
   await settle()
-  assert.deepEqual(prRows(app).map((row) => row.text), ['#12 Fix login alice · +10 −3 main ← alice/fix-login · ● akka/sdk/fix-login CI passing · approved', prTexts[1]])
+  assert.deepEqual(prRows(app).map((row) => row.text), ['#12 Fix login alice · +10 −3 akka/sdk/fix-login main ← alice/fix-login CI passing · approved', prTexts[1]])
+  assert.ok(prRowOf(app, 12).includes('<span class="label path"><span class="marker">akka/sdk/fix-login</span></span>'), prRowOf(app, 12))
+  assert.doesNotMatch(prRowOf(app, 12), /●/)
   assert.equal(prsCalls(app).length, 1)
   assert.equal(app.run('prWorktree(reposState.repos[0], prsState.prs[0]).path'), fixLogin.path)
   assert.equal(app.run('prWorktree(reposState.repos[0], prsState.prs[1])'), undefined)
 })
 
+test('a PR row shows the checkout and refresh states on the path line', async () => {
+  const repos = plain(prPageRepos)
+  repos.repos[0].worktrees.push(fixLogin)
+  const app = await prsApp(repos, prsJson(prList))
+
+  app.run('prBusy.add(prBusyKey(reposState.repos[0].path, prsState.prs.find((pr) => pr.number === 7)))')
+  app.run('render()')
+  const docs = prRowOf(app, 7)
+  assert.ok(docs.includes('<span class="label path"><span class="marker">checking out…</span></span>'), docs)
+  assert.ok(docs.indexOf('checking out…') < docs.indexOf('main ← docs'), docs)
+
+  app.run('prRefreshing.add(prBusyKey(reposState.repos[0].path, prsState.prs.find((pr) => pr.number === 12)))')
+  app.run('render()')
+  const login = prRowOf(app, 12)
+  assert.ok(login.includes('<span class="label path"><span class="marker">refreshing…</span></span>'), login)
+  assert.ok(login.indexOf('refreshing…') < login.indexOf('main ← alice/fix-login'), login)
+  assert.doesNotMatch(login, /akka\/sdk\/fix-login/)
+})
+
+test('the path marker is green', () => {
+  assert.match(html, /\.row \.marker \{ color: var\(--good\); \}/)
+})
+
+test('the path line spans both columns of a row and the right cells sit at its end', () => {
+  assert.match(html, /\.row \.body > \.path \{ grid-column: 1 \/ -1; \}/)
+  assert.match(html, /\.row \.body > \.end \{ justify-self: end; \}/)
+  assert.doesNotMatch(html, /nth-child\(even\)/)
+})
+
+// Returns the classes of the top-level spans in the body of the row of PR `number` on the PRs page.
+function prBodyClasses(app, number) {
+  const body = prRowOf(app, number).match(/<div class="body">([\s\S]*?)<\/div>/)[1]
+  const classes = []
+  let depth = 0
+
+  for (const [, close, name] of body.matchAll(/<(\/?)span(?: class="([^"]*)")?[^>]*>/g)) {
+    if (close === '/') {
+      depth -= 1
+    } else {
+      if (depth === 0) classes.push(name)
+      depth += 1
+    }
+  }
+  return classes
+}
+
+test('the author and CI cells of a PR row sit at its end, with or without a path line', async () => {
+  const repos = plain(prPageRepos)
+  repos.repos[0].worktrees.push(fixLogin)
+  const app = await prsApp(repos, prsJson(prList))
+
+  assert.deepEqual(prBodyClasses(app, 7), ['name', 'label end', 'label', 'label end'])
+  assert.deepEqual(prBodyClasses(app, 12), ['name', 'label end', 'label path', 'label', 'label end'])
+})
+
+test('a temp worktree on a PR branch leaves the PR row without a path line', async () => {
+  const repos = plain(prPageRepos)
+  repos.repos[0].worktrees.push({ path: '/private/tmp/claude-502/x', branch: 'alice/fix-login', head: null })
+  const app = await prsApp(repos, prsJson(prList))
+
+  assert.equal(app.run('prWorktree(reposState.repos[0], prsState.prs[0])'), undefined)
+  assert.equal(prRows(app).find((row) => row.number === 12).text, prTexts[0])
+})
+
 test('a PR row shows its chips, its CI and review states, and its reviewers on hover', async () => {
   const failing = { ...prList[0], number: 3, ci: 'failing', review: 'changes-requested', reviewers: [{ login: 'erin', state: 'changes requested' }], draft: true }
   const idle = { ...prList[1], number: 2, draft: false, reviewRequested: false, ci: 'pending' }
-  const app = await prsApp(prPageRepos, prsJson([...prList, failing, idle]))
+  const requested = { ...prList[0], number: 5, reviewRequested: true }
+  const app = await prsApp(prPageRepos, prsJson([...prList, failing, idle, requested]))
   const html = app.elements.get('pr-list').innerHTML
 
-  assert.deepEqual(prRows(app).map((row) => [row.number, row.chips]), [[2, ''], [12, 'reviewed'], [7, 'to review draft'], [3, 'reviewed draft']])
-  assert.match(html, /<span class="pr-chip reviewed">reviewed<\/span>/)
+  assert.deepEqual(prRows(app).map((row) => [row.number, row.chips]), [[2, ''], [12, ''], [5, 'to review'], [7, 'to review draft'], [3, 'draft']])
+  assert.doesNotMatch(html, /pr-chip reviewed/)
   assert.match(html, /<span class="pr-chip to-review">to review<\/span><span class="pr-chip draft">draft<\/span>/)
 
   assert.match(html, /<span class="ci passing">CI passing<\/span> · <span class="review approved" title="Reviewed by carol \(approved\), dan \(commented\)">approved<\/span>/)
@@ -4629,7 +4699,7 @@ test('a PR row shows the terminal mark and the session mark of its worktree in t
   assert.deepEqual(marks(12), ['term-attention: Terminal: needs you', 'session-blocked: Sessions blocked: s1 done, s2 implement, s3 triage, s4 blocked'])
 
   const prsHtml = app.run(`prRowHtml(reposState.repos[0], prsState.prs[0], false)`)
-  assert.match(prsHtml, /<div class="pr-chips"><span class="pr-chip reviewed">reviewed<\/span><span class="pr-mark term-attention"/)
+  assert.match(prsHtml, /<div class="pr-chips"><span class="pr-mark term-attention"/)
   assert.match(prsHtml, /<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="1.5"\/>/)
 })
 
@@ -4742,6 +4812,16 @@ test('tiles follow the config order and show name, key, version and counts', asy
   assert.match(sdk.html, /<div class="title">akka-javasdk<\/div>\s*<div class="key">akka\/sdk<\/div>/)
   assert.match(sdk.html, /<div class="version">v3\.4\.1<\/div>/)
   assert.deepEqual(app.calls.filter((url) => url.startsWith('api/repos/github/cached?')), [sdkMain, orMain].map((path) => `api/repos/github/cached?path=${encodeURIComponent(path)}`))
+})
+
+test('the repos list drops worktrees in temp folders', async () => {
+  const temps = ['/tmp/claude-502/a', '/private/tmp/claude-502/b', '/var/folders/xy/T/c', '/private/var/folders/xy/T/d']
+  const worktrees = [fixLogin, ...temps.map((path, index) => ({ path, branch: `agent-${index}`, head: null }))]
+  const { app } = await tilesApp({ repos: { error: null, repos: [{ ...selectRepos.repos[0], worktrees }] } })
+
+  assert.deepEqual(plain(app.run('reposState.repos[0].worktrees.map((w) => w.path)')), ['/s/akka/sdk/fix-login'])
+  assert.equal(repoTiles(app)[0].text, 'akka-javasdk akka/sdk v3.4.1 3 PRs 1 worktree 0 sessions 0 terminals')
+  assert.deepEqual(plain(app.run("jumpRows().filter((row) => row.kind === 'worktree').map((row) => row.path)")), ['/s/akka/sdk/fix-login'])
 })
 
 test('a tile shows the config repo name until the GitHub data loads', async () => {
@@ -5110,7 +5190,7 @@ test('the worktree card is the row of the open PR of its branch as the PRs page 
   const app = await prsApp(prRepos(), prsJson(prList), worktreeHashOf(fixLogin.path))
   const card = app.elements.get('worktree-card').innerHTML
 
-  assert.equal(worktreeCardText(app), '#12 Fix login alice · +10 −3 main ← alice/fix-login · ● akka/sdk/fix-login CI passing · approved reviewed')
+  assert.equal(worktreeCardText(app), '#12 Fix login alice · +10 −3 akka/sdk/fix-login main ← alice/fix-login CI passing · approved')
   assert.match(card, /^\s*<div class="row pr">\s*<div class="body">/)
   assert.doesNotMatch(card, /session-card/)
   assert.deepEqual([...card.matchAll(/data-action="([^"]+)"/g)].map((match) => match[1]), ['review', 'refresh-branch', 'lazygit', 'iterm', 'zed', 'intellij', 'github'])
@@ -5125,7 +5205,7 @@ test('the worktree card is the row of the open PR of its branch as the PRs page 
 
   navigate(app, worktreeHashOf('/s/akka/sdk/docs'))
   await settle()
-  assert.equal(worktreeCardText(app), '#7 Add <b>docs</b> bob · +5 −0 main ← docs · ● akka/sdk/docs no CI · no reviews draft')
+  assert.equal(worktreeCardText(app), '#7 Add <b>docs</b> bob · +5 −0 akka/sdk/docs main ← docs no CI · no reviews to review draft')
   assert.doesNotMatch(app.elements.get('worktree-card').innerHTML, /<b>/)
   assert.equal(prsCalls(app).length, 1)
 
@@ -5165,7 +5245,7 @@ test('the worktree card shows the cached PR until the fresh list lands', async (
 
 test('the row icons show their keys', async () => {
   const repos = plain(prPageRepos)
-  repos.repos[0].worktrees.push(fixLogin)
+  repos.repos[0].worktrees.push(fixLogin, selectRepos.repos[0].worktrees[0])
   const app = await prsApp(repos, prsJson(prList))
 
   // Returns the action, title and PR number of each icon of `row`.
@@ -5174,23 +5254,25 @@ test('the row icons show their keys', async () => {
 
   const [checkedOut, fresh] = prRows(app)
   assert.deepEqual(icons(checkedOut), [
-    'worktree: Open worktree page (c) #12',
     'zed: Open in Zed (e) #12',
     'intellij: Open in IntelliJ (i) #12',
     'github: Open on GitHub (o) #12',
     'refresh: Refresh PR (u) #12',
   ])
   assert.deepEqual(icons(fresh), [
-    'worktree: Check out and open worktree page (c) #7',
     'zed: Open in Zed (e) #7',
     'intellij: Open in IntelliJ (i) #7',
     'github: Open on GitHub (o) #7',
     'refresh: Refresh PR (u) #7',
   ])
 
+  const [wip] = wipRows(app)
+  assert.match(wip.actions, /^\s*<button type="button" class="icon" data-action="zed"/)
+  assert.doesNotMatch(app.elements.get('pr-list').innerHTML, /data-action="worktree"/)
+
   const panel = '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M6.5 2.5v11"/>'
   assert.equal(app.run('ACTION_ICONS.worktree'), panel)
-  assert.ok(checkedOut.actions.includes(panel))
+  assert.ok(!checkedOut.actions.includes(panel))
 })
 
 test('the PRs page states', async () => {
@@ -5402,7 +5484,7 @@ test('a click on a PR row opens its PR page and posts nothing', async () => {
   assert.equal(app.context.location.hash, prHash(sdkMain, 12))
 })
 
-test('a click on a checked-out PR row only selects it', async () => {
+test('a click on a checked-out PR row opens its worktree page', async () => {
   const repos = plain(prPageRepos)
   repos.repos[0].worktrees.push(fixLogin)
   const { app, posts } = await checkoutApp(repos)
@@ -5411,7 +5493,18 @@ test('a click on a checked-out PR row only selects it', async () => {
   await settle()
   assert.deepEqual(posts, [])
   assert.equal(app.run('selectedItem'), 12)
-  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.context.location.hash, worktreeHashOf(fixLogin.path))
+})
+
+test('a click on a checked-out PR row whose refresh runs posts nothing', async () => {
+  const repos = plain(prPageRepos)
+  repos.repos[0].worktrees.push(fixLogin)
+  const { app, posts } = await checkoutApp(repos)
+
+  app.run('prRefreshing.add(prBusyKey(reposState.repos[0].path, prsState.prs.find((pr) => pr.number === 12)))')
+  clickPr(app, 12)
+  await settle()
+  assert.deepEqual(posts, [])
 })
 
 // Returns the worktree rows of the PRs page, each with its class, its path, its body text, its chips text and its icons HTML.
@@ -5438,8 +5531,8 @@ test('worktrees without a PR show above the PRs with their first commit, branch,
   const html = app.elements.get('pr-list').innerHTML
 
   assert.deepEqual(wipRows(app).map((row) => [row.path, row.text, row.chips]), [
-    [pathA, 'feat: <b>alpha</b> work alpha · +4 −1 ● akka/sdk/alpha', 'in progress'],
-    [pathB, '--- beta · +0 −0 ● akka/sdk/beta', 'in progress'],
+    [pathA, 'feat: <b>alpha</b> work +4 −1 akka/sdk/alpha alpha', 'in progress'],
+    [pathB, '--- +0 −0 akka/sdk/beta beta', 'in progress'],
   ])
   assert.doesNotMatch(html, /<b>/)
   assert.ok(html.indexOf('row wip') < html.indexOf('row pr'), 'the worktrees come before the PRs')
@@ -5449,7 +5542,6 @@ test('worktrees without a PR show above the PRs with their first commit, branch,
   const icons = [...wipRows(app)[0].actions.matchAll(/data-action="([^"]*)" title="([^"]*)" data-path="([^"]*)"/g)]
     .map((match) => `${match[1]}: ${match[2]} ${match[3]}`)
   assert.deepEqual(icons, [
-    `worktree: Open worktree page (c) ${pathA}`,
     `zed: Open in Zed (e) ${pathA}`,
     `intellij: Open in IntelliJ (i) ${pathA}`,
     `refresh: Refresh line counts (u) ${pathA}`,
@@ -5463,19 +5555,51 @@ test('worktrees without a PR show above the PRs with their first commit, branch,
   await app.run('poll()')
   await settle()
   assert.equal(statsCalls(app).length, 2, 'a new worktree fetches the stats again')
-  assert.equal(wipRows(app)[2].text, '--- gamma ● akka/sdk/gamma')
-  assert.equal(wipRows(app)[0].text, 'feat: <b>alpha</b> work alpha · +4 −1 ● akka/sdk/alpha')
+  assert.equal(wipRows(app)[2].text, '--- akka/sdk/gamma gamma')
+  assert.equal(wipRows(app)[0].text, 'feat: <b>alpha</b> work +4 −1 akka/sdk/alpha alpha')
 })
 
 test('worktrees without stats show --- and no line counts, and show above No open PRs.', async () => {
   const app = await prsApp(selectRepos, prsJson([]))
 
-  assert.deepEqual(wipRows(app).map((row) => row.text), ['--- alpha ● akka/sdk/alpha', '--- beta ● akka/sdk/beta'])
+  assert.deepEqual(wipRows(app).map((row) => row.text), ['--- akka/sdk/alpha alpha', '--- akka/sdk/beta beta'])
   assert.match(prListText(app), /No open PRs\.$/)
 
   const failed = await prsApp(selectRepos, prsJson([], 'not logged in'))
-  assert.match(prListText(failed), /^not logged in --- alpha/)
+  assert.match(prListText(failed), /^not logged in --- akka\/sdk\/alpha alpha/)
   assert.doesNotMatch(prListText(failed), /No open PRs/)
+})
+
+// A worktree without a PR on the branch `bell`.
+const bell = { path: '/s/akka/sdk/bell', branch: 'bell', head: null }
+
+// The repos of `prPageRepos` with the worktree `bell`.
+const bellRepos = () => {
+  const repos = plain(prPageRepos)
+  repos.repos[0].worktrees.push(bell)
+  return repos
+}
+
+test('a worktree row shows its title and line counts, then its path line, then its branch', async () => {
+  const stats = statsJson([{ path: bell.path, title: 'Add the bell icon', additions: 3, deletions: 1 }])
+  const app = await prsApp(bellRepos(), prsJson(prList), prsHashOf(sdkMain), undefined, stats)
+
+  assert.deepEqual(wipRows(app).map((row) => row.text), ['Add the bell icon +3 −1 akka/sdk/bell bell'])
+  assert.match(app.elements.get('pr-list').innerHTML, new RegExp([
+    '<div class="body">',
+    '<span class="name">Add the bell icon</span>',
+    '<span class="label end"><span class="added">\\+3</span> <span class="deleted">−1</span></span>',
+    '<span class="label path"><span class="marker">akka/sdk/bell</span></span>',
+    '<span class="label">bell</span>',
+    '</div>',
+  ].join('\\s*')))
+})
+
+test('a worktree row without line counts keeps an empty right cell on its title line', async () => {
+  const app = await prsApp(bellRepos(), prsJson(prList))
+
+  assert.deepEqual(wipRows(app).map((row) => row.text), ['--- akka/sdk/bell bell'])
+  assert.match(app.elements.get('pr-list').innerHTML, /<div class="body">\s*<span class="name">---<\/span>\s*<span class="label end"><\/span>\s*<span class="label path">/)
 })
 
 test('the filter matches the title, branch and path of a worktree without a PR', async () => {
@@ -5532,7 +5656,8 @@ function clickWipIcon(app, path, action) {
 test('the keys and icons of a worktree without a PR open it', async () => {
   const { app, posts } = await checkoutApp(plain(selectRepos))
 
-  clickWip(app, pathB)
+  press(app, 'ArrowDown')
+  press(app, 'ArrowDown')
   assert.equal(app.run('selectedItem'), pathB)
   assert.deepEqual(wipRows(app).map((row) => row.class), ['row wip', 'row wip selected'])
 
@@ -5552,7 +5677,7 @@ test('the keys and icons of a worktree without a PR open it', async () => {
 
   navigate(app, prsHashOf(sdkMain))
   await settle()
-  clickWipIcon(app, pathA, 'worktree')
+  clickWip(app, pathA)
   assert.equal(app.context.location.hash, worktreeHashOf(pathA))
   assert.equal(app.run('selectedItem'), pathA)
   assert.ok(!posts.some((url) => url.startsWith('api/prs/checkout')))
@@ -5566,10 +5691,10 @@ test('u refetches the line counts of a worktree without a PR', async () => {
   press(app, 'ArrowDown')
   title = 'second'
   assert.ok(press(app, 'u'))
-  assert.equal(wipRows(app)[0].text, 'first alpha · +1 −0 ● akka/sdk/alpha', 'the shown stats stay while the fetch runs')
+  assert.equal(wipRows(app)[0].text, 'first +1 −0 akka/sdk/alpha alpha', 'the shown stats stay while the fetch runs')
   await settle()
   assert.equal(statsCalls(app).length, 2)
-  assert.equal(wipRows(app)[0].text, 'second alpha · +1 −0 ● akka/sdk/alpha')
+  assert.equal(wipRows(app)[0].text, 'second +1 −0 akka/sdk/alpha alpha')
 })
 
 test('Cmd+click on a worktree without a PR opens its worktree page in a new app window', async () => {
@@ -5581,6 +5706,15 @@ test('Cmd+click on a worktree without a PR opens its worktree page in a new app 
   assert.equal(app.run('selectedItem'), pathA)
   assert.deepEqual(opened, [worktreeHashOf(pathA)])
   assert.deepEqual(posts, [])
+})
+
+test('a click on a worktree row without a PR opens its worktree page', async () => {
+  const { app } = await checkoutApp(plain(selectRepos))
+
+  clickWip(app, pathA)
+  await settle()
+  assert.equal(app.run('selectedItem'), pathA)
+  assert.equal(app.context.location.hash, worktreeHashOf(pathA))
 })
 
 test('back keys on the PRs page go to the home page', async () => {
@@ -5693,7 +5827,7 @@ test('c on a new PR checks it out, reloads the repos, then goes to the worktree 
   assert.equal(app.context.location.hash, worktreeHashOf(fixLogin.path))
   assert.equal(app.run('prBusy.size'), 0)
   assert.deepEqual(prClasses(app), ['row pr selected', 'row pr'])
-  assert.match(prRows(app)[0].text, /● akka\/sdk\/fix-login/)
+  assert.match(prRows(app)[0].text, /−3 akka\/sdk\/fix-login main ← alice\/fix-login/)
 })
 
 test('a second key during a checkout sends nothing', async () => {
@@ -5758,6 +5892,33 @@ test('e and i check out, then open the editor and stay on the PRs page', async (
   }
 })
 
+// The agent worktree in a temp folder on the branch of PR 12.
+const agentWorktree = { path: '/private/tmp/claude-502/agent', branch: 'alice/fix-login', head: null }
+const agentMessage = 'PR #12 is checked out in an agent worktree at /private/tmp/claude-502/agent.'
+
+// Makes the `tell` of `app` collect the messages in `app.context.messages`.
+function collectMessages(app) {
+  app.context.messages = []
+  app.run('tell = async (message) => { messages.push(message) }')
+}
+
+test('c and e on a PR that an agent worktree holds tell its path and open nothing', async () => {
+  for (const key of ['c', 'e']) {
+    const stubs = await checkoutApp()
+    const { app, posts, sockets } = stubs
+    collectMessages(app)
+    press(app, 'ArrowDown')
+
+    assert.ok(press(app, key), `${key} is taken`)
+    await finishCheckout(stubs, agentWorktree)
+    assert.equal(app.context.location.hash, prsHashOf(sdkMain), key)
+    assert.deepEqual(app.context.messages, [agentMessage], key)
+    assert.deepEqual(posts, [checkoutUrl(12)], key)
+    assert.equal(sockets.length, 0, key)
+    assert.equal(app.run('prBusy.size'), 0, key)
+  }
+})
+
 test('o posts to the PR open route', async () => {
   const { app, posts, checkouts } = await checkoutApp()
   press(app, 'ArrowDown')
@@ -5783,13 +5944,9 @@ test('the row icons run the same actions', async () => {
   const stubs = await checkoutApp(repos)
   const { app, posts } = stubs
 
-  clickPrIcon(app, 12, 'worktree')
-  await settle()
-  assert.equal(app.context.location.hash, worktreeHashOf(fixLogin.path))
-  assert.deepEqual(posts, [])
+  for (const row of prRows(app)) assert.match(row.actions, /^\s*<button type="button" class="icon" data-action="zed"/)
+  assert.doesNotMatch(app.elements.get('pr-list').innerHTML, /data-action="worktree"/)
 
-  navigate(app, prsHashOf(sdkMain))
-  await settle()
   for (const action of ['zed', 'intellij', 'github']) {
     clickPrIcon(app, 12, action)
     await settle()
@@ -5800,17 +5957,16 @@ test('the row icons run the same actions', async () => {
     'api/prs/open?path=%2Fs%2Fakka%2Fsdk%2Fmain&number=12',
   ])
   assert.equal(app.context.location.hash, prsHashOf(sdkMain))
-  assert.equal(app.run('selectedItem'), 12, 'the worktree icon selects its PR')
 
   const docs = { path: '/s/akka/sdk/docs', branch: 'docs', head: null }
-  clickPrIcon(app, 7, 'worktree')
+  clickPrIcon(app, 7, 'zed')
   await settle()
   assert.deepEqual(posts.slice(3), [checkoutUrl(7)])
-  assert.deepEqual(prClasses(app), ['row pr selected', 'row pr busy'])
+  assert.deepEqual(prClasses(app), ['row pr', 'row pr busy'])
 
   await finishCheckout(stubs, docs)
-  assert.equal(app.context.location.hash, worktreeHashOf(docs.path))
-  assert.equal(app.run('selectedItem'), 7)
+  assert.deepEqual(posts.slice(4), [`api/open/zed?path=${encodeURIComponent(docs.path)}`])
+  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
 })
 
 test('Cmd+click on a checked-out PR opens its worktree page in a new app window', async () => {
@@ -6341,15 +6497,30 @@ const fixLoginReview = { repo: sdkMain, number: 12, worktree: fixLogin.path }
 // The URL of the dismiss of the notification of `fixLogin`.
 const dismissUrl = `api/notifications/dismiss?path=${encodedFixLogin}&number=12`
 
-test('a notification shows the dot on the worktree card', async () => {
-  const { app } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [fixLoginNotification])
-  assert.match(worktreeCard(app), /data-action="dismiss" title="New commits or comments on PR #12\. Dismiss \(x\)"[^]*data-action="review"/)
+// Matches the green reviewed chip.
+const greenChip = /<span class="pr-chip reviewed" title="Review submitted\. No new commits or comments\.">reviewed<\/span>/
+
+// Matches the orange reviewed chip with its bell.
+const orangeChip = /<span class="pr-chip reviewed notified" title="New commits or comments since your review">reviewed<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 7a4 4 0 0 1 8 0/
+
+// Matches the standalone bell mark of a PR row.
+const bellMark = /<span class="pr-mark notify" title="New commits or comments since your review"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 7a4 4 0 0 1 8 0/
+
+test('a notification shows the bell on the worktree card', async () => {
+  const { app } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [fixLoginNotification], [fixLoginReview])
+  assert.match(worktreeCard(app), /data-action="dismiss" title="New commits or comments on PR #12\. Dismiss \(x\)">\s*<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 7a4 4 0 0 1 8 0[^]*data-action="review"/)
+  assert.match(worktreeCard(app), orangeChip)
+
+  assert.ok(press(app, 'x'))
+  await settle()
+  assert.match(worktreeCard(app), greenChip)
+  assert.doesNotMatch(worktreeCard(app), /data-action="dismiss"|icon reviewed|notified/)
 
   const quiet = await reviewApp()
   assert.doesNotMatch(worktreeCard(quiet.app), /data-action="dismiss"/)
 })
 
-test('the dot title names the PR of the notification', async () => {
+test('the bell title names the PR of the notification', async () => {
   const other = { ...fixLoginNotification, number: 13 }
   const { app, posts } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [other])
   assert.match(worktreeCard(app), /data-action="dismiss" title="New commits or comments on PR #13\. Dismiss \(x\)"/)
@@ -6366,7 +6537,7 @@ test('the dismiss button and x post the dismiss', async () => {
   await settle()
   assert.deepEqual(button.posts, [dismissUrl])
   assert.doesNotMatch(worktreeCard(button.app), /data-action="dismiss"/)
-  assert.match(worktreeCard(button.app), /class="icon reviewed"/)
+  assert.match(worktreeCard(button.app), greenChip)
   assert.deepEqual(button.app.context.messages, [])
 
   const worktree = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [fixLoginNotification], [fixLoginReview])
@@ -6374,7 +6545,7 @@ test('the dismiss button and x post the dismiss', async () => {
   assert.ok(press(worktree.app, 'x'))
   await settle()
   assert.deepEqual(worktree.posts, [dismissUrl])
-  assert.match(worktreeCard(worktree.app), /class="icon reviewed"/)
+  assert.match(worktreeCard(worktree.app), greenChip)
 
   const github = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [fixLoginNotification])
   navigate(github.app, githubHashOf(fixLogin.path))
@@ -6395,8 +6566,8 @@ test('the dismiss button and x post the dismiss', async () => {
 
 test('submitted reviews show green on the card and PR row without a live session', async () => {
   const { app, posts } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [], [fixLoginReview])
-  assert.match(worktreeCard(app), /class="icon reviewed" title="Review submitted\. No new commits or comments\."/)
-  assert.doesNotMatch(worktreeCard(app), /data-action="dismiss"/)
+  assert.match(worktreeCard(app), greenChip)
+  assert.doesNotMatch(worktreeCard(app), /data-action="dismiss"|notify-dot|icon reviewed/)
   assert.equal(press(app, 'x'), false)
   assert.deepEqual(posts, [])
   assert.equal(app.run('state.sessions.length'), 0)
@@ -6404,56 +6575,94 @@ test('submitted reviews show green on the card and PR row without a live session
   navigate(app, prsHashOf(sdkMain))
   await settle()
   const row = (number) => app.run(`prRowHtml(reposState.repos[0], prsState.prs.find((pr) => pr.number === ${number}), false)`)
-  assert.match(row(12), /class="notify-dot reviewed" title="Review submitted\. No new commits or comments\."/)
-  assert.doesNotMatch(row(7), /notify-dot/)
-  assert.equal(app.elements.get('pr-list').innerHTML.match(/class="notify-dot reviewed"/g).length, 1)
+  assert.match(row(12), greenChip)
+  assert.doesNotMatch(row(12), /notify-dot|icon reviewed/)
+  assert.doesNotMatch(row(7), /pr-chip reviewed/)
+  assert.equal(app.elements.get('pr-list').innerHTML.match(/class="pr-chip reviewed"/g).length, 1)
 })
 
 test('archiving a session leaves its reviewed API status green', async () => {
   const sessions = [{ ...sessionAt('s1', fixLogin.path), flow: 'review', stage: 'done' }]
   const { app } = await reviewApp(fixLogin.path, sessions, undefined, undefined, undefined, [], [fixLoginReview])
-  assert.match(worktreeCard(app), /class="icon reviewed"/)
+  assert.match(worktreeCard(app), greenChip)
 
   sessions.length = 0
   await app.run('poll()')
   await settle()
 
   assert.equal(app.run('state.sessions.length'), 0)
-  assert.match(worktreeCard(app), /class="icon reviewed"/)
+  assert.match(worktreeCard(app), greenChip)
 })
 
 test('a live review and GitHub reviewers do not imply a submitted review', async () => {
   const { app } = await reviewApp(fixLogin.path, [{ ...sessionAt('s1', fixLogin.path), flow: 'review', stage: 'done' }])
-  assert.match(worktreeCard(app), /class="pr-chip reviewed"/)
-  assert.doesNotMatch(worktreeCard(app), /class="icon reviewed"/)
+  assert.doesNotMatch(worktreeCard(app), /pr-chip reviewed/)
 
   navigate(app, prsHashOf(sdkMain))
   await settle()
-  assert.doesNotMatch(app.elements.get('pr-list').innerHTML, /notify-dot/)
+  assert.doesNotMatch(app.elements.get('pr-list').innerHTML, /pr-chip reviewed/)
 })
 
 test('green status matches the repo, worktree and PR number', async () => {
   for (const fields of [{ number: 13 }, { repo: '/another/repo' }, { worktree: '/another/worktree' }]) {
     const { app } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [], [{ ...fixLoginReview, ...fields }])
-    assert.doesNotMatch(worktreeCard(app), /class="icon reviewed"/, JSON.stringify(fields))
+    assert.doesNotMatch(worktreeCard(app), /pr-chip reviewed/, JSON.stringify(fields))
   }
 })
 
 test('new activity takes precedence over a submitted review on both pages', async () => {
   const { app } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [fixLoginNotification], [fixLoginReview])
   assert.match(worktreeCard(app), /data-action="dismiss"/)
-  assert.doesNotMatch(worktreeCard(app), /class="icon reviewed"/)
+  assert.match(worktreeCard(app), orangeChip)
+  assert.doesNotMatch(worktreeCard(app), greenChip)
 
   navigate(app, prsHashOf(sdkMain))
   await settle()
-  assert.match(app.elements.get('pr-list').innerHTML, /class="notify-dot" title="New commits or comments since your review"/)
-  assert.doesNotMatch(app.elements.get('pr-list').innerHTML, /class="notify-dot reviewed"/)
+  assert.match(app.elements.get('pr-list').innerHTML, orangeChip)
+  assert.doesNotMatch(app.elements.get('pr-list').innerHTML, greenChip)
 
   await app.run(`dismissNotification(${JSON.stringify(fixLogin.path)})`)
-  assert.match(app.elements.get('pr-list').innerHTML, /class="notify-dot reviewed"/)
+  assert.match(app.elements.get('pr-list').innerHTML, greenChip)
 })
 
-test('a successful submission refreshes the API status and replaces red with green', async () => {
+test('new activity on a reviewed PR turns its chip orange with a bell', async () => {
+  const notifications = [fixLoginNotification]
+  const { app, posts } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, notifications, [fixLoginReview])
+  const shownRow = async () => {
+    navigate(app, prsHashOf(sdkMain))
+    await settle()
+    return prRowOf(app, 12)
+  }
+
+  const orange = await shownRow()
+  assert.match(orange, /class="pr-chip reviewed notified" title="New commits or comments since your review">reviewed<svg/)
+  assert.match(orange, /M4 7a4 4 0 0 1 8 0/)
+
+  navigate(app, worktreeHashOf(fixLogin.path))
+  await settle()
+  assert.ok(press(app, 'x'))
+  await settle()
+  assert.deepEqual(posts, [dismissUrl])
+
+  notifications.length = 0
+  await app.run('poll()')
+  await settle()
+
+  const green = await shownRow()
+  assert.match(green, greenChip)
+  assert.doesNotMatch(green, /notified|M4 7a4 4 0 0 1 8 0/)
+})
+
+test('a notification without a submitted review shows a bell mark on the PR row', async () => {
+  const { app } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [fixLoginNotification], [])
+  navigate(app, prsHashOf(sdkMain))
+  await settle()
+
+  assert.match(prRowOf(app, 12), bellMark)
+  assert.doesNotMatch(prRowOf(app, 12), /pr-chip reviewed/)
+})
+
+test('a successful submission refreshes the API status and replaces the bell with the green chip', async () => {
   const notifications = [fixLoginNotification]
   const reviewed = []
   const postReply = () => {
@@ -6464,6 +6673,7 @@ test('a successful submission refreshes the API status and replaces red with gre
   const { app, posts } = await reviewApp(fixLogin.path, [], undefined, undefined, postReply, notifications, reviewed)
   const loads = app.calls.filter((url) => url === 'api/notifications').length
   app.context.review = { ...reviewSession, pr: 12 }
+  assert.match(worktreeCard(app), bellMark)
 
   const submitted = app.run('submitRound(review, 1)')
   closeModal(app, 'ok')
@@ -6472,8 +6682,8 @@ test('a successful submission refreshes the API status and replaces red with gre
 
   assert.deepEqual(posts, [submitUrl])
   assert.equal(app.calls.filter((url) => url === 'api/notifications').length, loads + 1)
-  assert.match(worktreeCard(app), /class="icon reviewed"/)
-  assert.doesNotMatch(worktreeCard(app), /data-action="dismiss"/)
+  assert.match(worktreeCard(app), greenChip)
+  assert.doesNotMatch(worktreeCard(app), /data-action="dismiss"|pr-mark notify/)
 })
 
 test('a failed submission preserves outstanding activity', async () => {
@@ -6485,7 +6695,8 @@ test('a failed submission preserves outstanding activity', async () => {
   await settle()
 
   assert.match(worktreeCard(app), /data-action="dismiss"/)
-  assert.doesNotMatch(worktreeCard(app), /class="icon reviewed"/)
+  assert.match(worktreeCard(app), orangeChip)
+  assert.doesNotMatch(worktreeCard(app), greenChip)
   assert.deepEqual(app.context.messages, ["Could not post round 1's comment: offline"])
 })
 
@@ -6515,15 +6726,15 @@ test('a failed dismiss tells why', async () => {
   assert.match(worktreeCard(app), /data-action="dismiss"/)
 })
 
-test('the PR row shows the dot', async () => {
-  const { app } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [fixLoginNotification])
+test('the PR row shows the bell', async () => {
+  const { app } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [fixLoginNotification], [fixLoginReview])
   navigate(app, prsHashOf(sdkMain))
   await settle()
   const row = (number) => app.run(`prRowHtml(reposState.repos[0], prsState.prs.find((pr) => pr.number === ${number}), false)`)
 
-  assert.match(row(12), /class="notify-dot" title="New commits or comments since your review"/)
-  assert.doesNotMatch(row(7), /notify-dot/)
-  assert.equal(app.elements.get('pr-list').innerHTML.match(/class="notify-dot"/g).length, 1)
+  assert.match(row(12), orangeChip)
+  assert.doesNotMatch(row(7), /notified|pr-mark notify/)
+  assert.equal(app.elements.get('pr-list').innerHTML.match(/M4 7a4 4 0 0 1 8 0/g).length, 1)
 })
 
 test('the repo tile counts the notifying PRs', async () => {
@@ -6531,14 +6742,15 @@ test('the repo tile counts the notifying PRs', async () => {
   const tiles = async (notifications) => repoTiles((await tilesApp({ notifications, reviewed: [fixLoginReview] })).app)
 
   const [one, other] = await tiles([notification(12, pathA)])
-  assert.match(one.html, /<div class="title">akka-javasdk<span class="notify-dot" title="New commits or comments on 1 PR you review"><\/span><\/div>/)
-  assert.doesNotMatch(other.html, /notify-dot/)
+  assert.match(one.html, /<div class="title">akka-javasdk<span class="pr-mark notify" title="New commits or comments on 1 PR you review"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 7a4 4 0 0 1 8 0[^"]*"\/><path d="M6\.5 14\.25a1\.5 1\.5 0 0 0 3 0"\/><\/svg><\/span><\/div>/)
+  assert.doesNotMatch(one.html, /notify-dot/)
+  assert.doesNotMatch(other.html, /pr-mark notify/)
 
   const [two] = await tiles([notification(12, pathA), notification(7, pathB)])
-  assert.match(two.html, /<span class="notify-dot" title="New commits or comments on 2 PRs you review">/)
+  assert.match(two.html, /<span class="pr-mark notify" title="New commits or comments on 2 PRs you review">/)
 
   const [none] = await tiles([])
-  assert.doesNotMatch(none.html, /notify-dot/)
+  assert.doesNotMatch(none.html, /pr-mark notify/)
 })
 
 test('a failed notifications load keeps the last list', async () => {
@@ -6559,7 +6771,7 @@ test('a failed notifications load keeps the last list', async () => {
   assert.deepEqual(failed, ['api/notifications'])
   assert.match(worktreeCard(app), /data-action="dismiss"/)
   await app.run(`dismissNotification(${JSON.stringify(fixLogin.path)})`)
-  assert.match(worktreeCard(app), /class="icon reviewed"/)
+  assert.match(worktreeCard(app), greenChip)
 })
 
 test('malformed notification replies retain both lists until a valid reply arrives', async () => {
@@ -6598,10 +6810,10 @@ test('malformed notification replies retain both lists until a valid reply arriv
     : fetch(url, options)
   await app.run('poll()')
   await settle()
-  assert.doesNotMatch(worktreeCard(app), /data-action="dismiss"|class="icon reviewed"/)
+  assert.doesNotMatch(worktreeCard(app), /data-action="dismiss"|pr-chip reviewed/)
 })
 
-test('an invalid poll cannot remove a green dot', async () => {
+test('an invalid poll cannot remove a green chip', async () => {
   const { app } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [], [fixLoginReview])
   const fetch = app.context.fetch
   app.context.fetch = (url, options) => url === 'api/notifications'
@@ -6609,7 +6821,14 @@ test('an invalid poll cannot remove a green dot', async () => {
     : fetch(url, options)
   await app.run('poll()')
   await settle()
-  assert.match(worktreeCard(app), /class="icon reviewed"/)
+  assert.match(worktreeCard(app), greenChip)
+})
+
+test('the bell is orange', () => {
+  assert.match(html, /\.pr-chip\.notified \{ --chip: var\(--warning\); \}/)
+  assert.match(html, /\.pr-mark\.notify \{ color: var\(--warning\); \}/)
+  assert.match(html, /\.icon\[data-action="dismiss"\], \.icon\[data-action="dismiss"\]:hover \{ color: var\(--warning\); \}/)
+  assert.doesNotMatch(html, /notify-dot|\.icon\.reviewed/)
 })
 
 test('the shortcuts list x', () => {
@@ -6693,7 +6912,7 @@ test('a PR page shows the PR card and only the GitHub item', async () => {
 
   assert.deepEqual(pageIds(app), ['pr-page-card', 'pr-page-bar', 'github-view'])
   assert.match(app.elements.get('page').innerHTML, /<div class="session-page github-item">/)
-  assert.equal(prPageCardText(app), `${prTexts[0]} reviewed`)
+  assert.equal(prPageCardText(app), prTexts[0])
   assert.match(app.elements.get('pr-page-card').innerHTML, /^\s*<div class="row pr">\s*<div class="body">/)
   assert.deepEqual(prPageActions(app), ['checkout', 'github', 'refresh'])
 
@@ -6832,7 +7051,7 @@ test('u on a PR page refreshes the PR card', async () => {
 
   views.shift()(response(JSON.stringify({ error: null, pr: { ...prList[0], title: 'Fix login v2' } })))
   await settle()
-  assert.equal(prPageCardText(app), '#12 Fix login v2 alice · +10 −3 main ← alice/fix-login CI passing · approved reviewed')
+  assert.equal(prPageCardText(app), '#12 Fix login v2 alice · +10 −3 main ← alice/fix-login CI passing · approved')
 
   clickPrPageCard(app, 'refresh')
   assert.deepEqual(viewCalls(app), [viewUrl(12), viewUrl(12)])
@@ -6924,6 +7143,20 @@ test('the check-out button on a PR page does the same', async () => {
 
   await finishCheckout(stubs)
   assertShellTab(stubs)
+})
+
+test('the check-out button on a PR page that an agent worktree holds tells its path and opens nothing', async () => {
+  const stubs = await prPageApp()
+  const { app, posts, sockets } = stubs
+  collectMessages(app)
+
+  clickPrPageCard(app, 'checkout')
+  await finishCheckout(stubs, agentWorktree)
+  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
+  assert.deepEqual(app.context.messages, [agentMessage])
+  assert.deepEqual(posts, [checkoutUrl(12)])
+  assert.equal(sockets.length, 0)
+  assert.doesNotMatch(prPageCardText(app), /checking out…/)
 })
 
 test("the repos reload of the page's own check out does not show the GitHub item", async () => {

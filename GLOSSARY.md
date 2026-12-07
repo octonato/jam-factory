@@ -69,7 +69,9 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Watch**: The server's record of a PR being reviewed in a linked worktree, including its submitted reviews and acknowledged commit and comment activity. Submitted reviews still count after their sessions are archived. The watch ends when the PR is merged or closed, or its worktree is removed.
 
-**Notification dot**: The mark on a PR row and a worktree card: green for a submitted Jam Board review, including an archived review, and red when new commits or comments need attention. Dismissing red acknowledges the activity and restores green when the PR has a submitted review. Repo tiles show only the aggregate red state.
+**Reviewed chip**: The chip on a PR row and a worktree card when a Jam Board review of the PR posted its comment from the PR's worktree, including an archived review. It turns orange with a bell when new commits or comments need attention. Dismissing the bell acknowledges the activity.
+
+**Notification bell**: The orange bell that marks new commits or comments on a PR you review. It shows in the reviewed chip, on a PR row without one, on the dismiss button of the worktree card, and on a repo tile for any of its PRs.
 
 **GitHub view** (GitHub page): A GitHub page shown inside Jam Board, on a GitHub item or a PR page.
 
