@@ -43,7 +43,7 @@ pub struct Poller {
     /// The open PRs of each main checkout, keyed by its path.
     prs: HashMap<String, Vec<Pr>>,
     marks: Marks,
-    /// When the last PR listing with `gh` started, or `None` before the first one.
+    /// When the last PR listing with `gh` started, or the first good cycle, or `None` before it.
     listed_at: Option<Instant>,
     /// The paths of the main checkouts whose last PR listing with `gh` failed.
     failed_listings: HashSet<String>,
@@ -82,7 +82,7 @@ impl Poller {
         let list = force_prs
             || self
                 .listed_at
-                .is_none_or(|at| now.duration_since(at) >= PRS_EVERY);
+                .is_some_and(|at| now.duration_since(at) >= PRS_EVERY);
 
         for repo in self
             .repos
@@ -99,7 +99,7 @@ impl Poller {
             }
         }
 
-        if list && read_repos {
+        if read_repos && (list || self.listed_at.is_none()) {
             self.listed_at = Some(now);
         }
 
@@ -364,15 +364,50 @@ mod tests {
         api
     }
 
+    /// The calls of a cycle that finds no cached PRs and lists them.
+    fn uncached_calls() -> Vec<String> {
+        vec![
+            "repos".to_string(),
+            format!("cached {MAIN}"),
+            format!("list {MAIN}"),
+            "marks".to_string(),
+        ]
+    }
+
     #[test]
-    fn the_first_cycle_lists_prs_and_later_cycles_use_the_cache() {
+    fn the_first_cycle_reads_the_cache_and_lists_prs_after_five_minutes() {
+        let api = populated();
+        api.set(|server| server.cached = Some(vec![pr(1, "alice", "f")]));
+        let mut poller = Poller::new(USER.to_string());
+        let start = Instant::now();
+
+        let first = poller.cycle(&api, start, false);
+
+        assert_eq!(api.take_calls(), cycle_calls(false));
+        assert_eq!(first.error, None);
+        assert_eq!(
+            summary(&board(&first).reviews),
+            vec![("/w/f".to_string(), Some(1), true)]
+        );
+
+        poller.cycle(&api, start + PRS_EVERY - POLL_EVERY, false);
+
+        assert_eq!(api.take_calls(), cycle_calls(false));
+
+        poller.cycle(&api, start + PRS_EVERY, false);
+
+        assert_eq!(api.take_calls(), cycle_calls(true));
+    }
+
+    #[test]
+    fn the_first_cycle_lists_prs_when_the_cache_is_empty() {
         let api = populated();
         let mut poller = Poller::new(USER.to_string());
         let start = Instant::now();
 
         let first = poller.cycle(&api, start, false);
 
-        assert_eq!(api.take_calls(), cycle_calls(true));
+        assert_eq!(api.take_calls(), uncached_calls());
         assert_eq!(first.error, None);
         assert_eq!(
             summary(&board(&first).mine),
@@ -444,7 +479,7 @@ mod tests {
 
         let failed = poller.cycle(&api, start, false);
 
-        assert_eq!(api.take_calls(), cycle_calls(true));
+        assert_eq!(api.take_calls(), uncached_calls());
         assert_eq!(failed.error.as_deref(), Some("o/r: not logged in"));
 
         for after in [
