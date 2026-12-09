@@ -98,4 +98,8 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Action mark**: The orange dot on a Jam Board TUI row that needs action. On my PR, someone else reviewed or commented. On a PR I review, the author pushed commits or someone commented.
 
+**Rex mark**: The green `▶` on a Jam Board TUI row whose worktree has a Rex session.
+
+**PR status**: The `Status` column of a Jam Board TUI row: `draft`, `approved`, `review requested`, `to review` or `merged`.
+
 **Own-PR watch**: The server's record of my open PR in a linked worktree. It notes reviews and comments by other people since my last dismissal.

@@ -21,12 +21,12 @@ use std::time::Duration;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::de::DeserializeOwned;
 
-use crate::model::{Marks, PrsReply, ReposReply};
+use crate::model::{Marks, PrsReply, ReposReply, StatsReply};
 
-/// The read timeout of every call but a PR listing.
+/// The read timeout of every call but a PR listing and a stats read.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The read timeout of a PR listing.
+/// The read timeout of a PR listing and of a stats read.
 const LIST_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The most headers a reply may have.
@@ -42,6 +42,9 @@ pub trait Api: Send + Sync {
 
     /// The action marks of both panes.
     fn marks(&self) -> Result<Marks, String>;
+
+    /// The stats of the linked worktrees of the main checkout `main`.
+    fn stats(&self, main: &str) -> Result<StatsReply, String>;
 
     /// Opens `worktree` in `tool`.
     fn open(&self, tool: &str, worktree: &str) -> Result<(), String>;
@@ -120,6 +123,12 @@ impl Api for Client {
         self.get("/api/notifications", TIMEOUT)
     }
 
+    fn stats(&self, main: &str) -> Result<StatsReply, String> {
+        let path = encode(main);
+
+        self.get(&format!("/api/worktrees/stats?path={path}"), LIST_TIMEOUT)
+    }
+
     fn open(&self, tool: &str, worktree: &str) -> Result<(), String> {
         let target = format!("/api/open/{}?path={}", encode(tool), encode(worktree));
 
@@ -180,7 +189,7 @@ mod tests {
     use percent_encoding::percent_decode_str;
 
     use super::*;
-    use crate::model::{Ci, Mark, Pr, Repo, Review, Worktree};
+    use crate::model::{Ci, Mark, Pr, Repo, Review, Worktree, WorktreeStats};
 
     const WAIT: Duration = Duration::from_secs(5);
 
@@ -325,7 +334,7 @@ mod tests {
 
     #[test]
     fn prs_parse_ci_and_review() {
-        let body = r#"{"error":null,"prs":[{"number":12,"title":"Fix it","author":"alice","base":"main","branch":"o/f","head":"bbb","draft":true,"additions":3,"deletions":1,"url":"https://github.com/o/r/pull/12","ci":"failing","review":"changes-requested","reviewers":[{"login":"bob","state":"CHANGES_REQUESTED"}],"reviewRequested":false}]}"#;
+        let body = r#"{"error":null,"prs":[{"number":12,"title":"Fix it","author":"alice","base":"main","branch":"o/f","head":"bbb","draft":true,"additions":3,"deletions":1,"url":"https://github.com/o/r/pull/12","ci":"failing","review":"changes-requested","reviewers":[{"login":"bob","state":"CHANGES_REQUESTED"}],"reviewRequested":true}]}"#;
         let stub = Stub::serve(vec![ok(body)]);
 
         let reply = stub.client().prs("/m", false).unwrap();
@@ -341,6 +350,9 @@ mod tests {
                 draft: true,
                 ci: Ci::Failing,
                 review: Review::ChangesRequested,
+                additions: 3,
+                deletions: 1,
+                review_requested: true,
             }])
         );
         assert!(
@@ -370,6 +382,31 @@ mod tests {
                 Some(review)
             );
         }
+    }
+
+    #[test]
+    fn stats_parse_the_reply() {
+        let body = r#"{"worktrees":[{"path":"/w/a","title":"feat: a","additions":3,"deletions":1,"merged":true}]}"#;
+        let stub = Stub::serve(vec![ok(body)]);
+
+        let reply = stub.client().stats("/m");
+
+        assert_eq!(
+            reply,
+            Ok(StatsReply {
+                worktrees: vec![WorktreeStats {
+                    path: "/w/a".to_string(),
+                    title: Some("feat: a".to_string()),
+                    additions: Some(3),
+                    deletions: Some(1),
+                    merged: true,
+                }],
+            })
+        );
+        assert!(
+            stub.request()
+                .starts_with("GET /api/worktrees/stats?path=%2Fm HTTP/1.1\r\n")
+        );
     }
 
     #[test]

@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Opens the Rex session of a worktree in the Rex app, with the local `rex` CLI.
+//! Lists the Rex session labels and opens the Rex session of a worktree in the Rex app, with the local `rex` CLI.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use serde::Deserialize;
@@ -30,6 +31,9 @@ const LOST: &str = "lost";
 
 /// The platform of a Rex app on a Mac.
 const MACOS: &str = "macos";
+
+/// The `rex` flag that stops it from starting a missing local server.
+const NO_AUTOSTART: &str = "--autostart=false";
 
 /// A Rex ID, given as a string or a number.
 #[derive(Deserialize, Debug, Clone, PartialEq)]
@@ -107,6 +111,19 @@ pub fn label(author: &str, org: &str, repo: &str, branch: &str) -> String {
 /// The last `/` segment of `branch`.
 pub fn last_segment(branch: &str) -> &str {
     branch.rsplit('/').next().unwrap_or(branch)
+}
+
+/// The labels of the Rex sessions. Sessions without a label are skipped. A missing Rex server is not started.
+pub fn session_labels(runner: &dyn Runner) -> Result<HashSet<String>, String> {
+    let reply: Sessions = call_with(runner, "session.list", json!({}), &[NO_AUTOSTART])?;
+
+    let labels = reply
+        .sessions
+        .into_iter()
+        .filter_map(|session| session.label)
+        .collect();
+
+    Ok(labels)
 }
 
 /// Switches the Rex app to the session `label`. Creates the session first, with one shell in `worktree` and the window `window`, when none exists.
@@ -191,15 +208,22 @@ fn app_client(runner: &dyn Runner) -> Result<Option<Id>, String> {
 
 /// The JSON reply of the Rex API `method`, called with `args`.
 fn call<T: DeserializeOwned>(runner: &dyn Runner, method: &str, args: Value) -> Result<T, String> {
-    let args = [
-        "api".to_string(),
-        "call".to_string(),
-        method.to_string(),
-        args.to_string(),
-    ];
+    call_with(runner, method, args, &[])
+}
+
+/// The JSON reply of the Rex API `method`, called with `args` and the `rex` flags `flags`.
+fn call_with<T: DeserializeOwned>(
+    runner: &dyn Runner,
+    method: &str,
+    args: Value,
+    flags: &[&str],
+) -> Result<T, String> {
+    let mut command = vec!["api".to_string(), "call".to_string(), method.to_string()];
+    command.extend(flags.iter().map(|flag| flag.to_string()));
+    command.push(args.to_string());
 
     let reply = runner
-        .run("rex", &args)
+        .run("rex", &command)
         .map_err(|error| format!("rex api call {method} failed: {error}"))?;
 
     serde_json::from_str(&reply)
@@ -399,6 +423,67 @@ mod tests {
             );
             assert_eq!(runner.calls(), vec![list_sessions(), list_clients()]);
         }
+    }
+
+    #[test]
+    fn session_labels_lists_the_labels() {
+        let sessions = r#"{"sessions":[{"session_id":"s1","label":"me@o/r/a"},{"session_id":2}]}"#;
+        let runner = StubRunner::new(&[("session.list", sessions)]);
+
+        assert_eq!(
+            session_labels(&runner),
+            Ok(HashSet::from(["me@o/r/a".to_string()]))
+        );
+        assert_eq!(
+            runner.calls(),
+            vec![words(&[
+                "rex",
+                "api",
+                "call",
+                "session.list",
+                "--autostart=false",
+                "{}"
+            ])]
+        );
+    }
+
+    #[test]
+    fn open_session_keeps_the_autostart() {
+        let sessions = r#"{"sessions":[]}"#;
+        let runner = StubRunner::new(&[
+            ("session.list", sessions),
+            ("session.create", r#"{"session_id":9}"#),
+            (
+                "client.list",
+                clients(&[("c1", "connected", "macos")]).as_str(),
+            ),
+        ]);
+
+        assert_eq!(open_session(&runner, LABEL, "feat", "/w/feat"), Ok(()));
+
+        let calls = runner.calls();
+
+        assert_eq!(calls.len(), 4, "{calls:?}");
+        assert!(
+            calls
+                .iter()
+                .all(|call| !call.iter().any(|arg| arg.starts_with("--autostart"))),
+            "{calls:?}"
+        );
+    }
+
+    #[test]
+    fn session_labels_fail_on_a_bad_reply() {
+        let runner = StubRunner::new(&[("session.list", "not json")]);
+
+        let result = session_labels(&runner);
+
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|error| error.starts_with("Bad reply to rex api call session.list: ")),
+            "{result:?}"
+        );
     }
 
     #[test]

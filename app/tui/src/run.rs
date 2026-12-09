@@ -41,8 +41,8 @@ const KEY_WAIT: Duration = Duration::from_millis(250);
 
 /// A request to the poll thread for a cycle now.
 struct Refresh {
-    /// Whether the cycle lists the PRs with `gh`.
-    force_prs: bool,
+    /// Whether the cycle lists the PRs with `gh` and reads the worktree stats.
+    force: bool,
 }
 
 /// Runs the TUI for the GitHub user `user`, using the server at `port`, until the user quits.
@@ -104,12 +104,11 @@ fn event_loop(
 
     thread::spawn({
         let api = Arc::clone(&api);
-        let user = user.clone();
 
         move || poll(api.as_ref(), user, &refreshes, &snapshot_sender)
     });
 
-    let mut app = App::new(user);
+    let mut app = App::default();
 
     loop {
         terminal
@@ -146,19 +145,19 @@ fn event_loop(
 /// Sends a snapshot to `snapshots` every `POLL_EVERY`, or at once on a request from `refreshes`.
 fn poll(api: &dyn Api, user: String, refreshes: &Receiver<Refresh>, snapshots: &Sender<Snapshot>) {
     let mut poller = Poller::new(user);
-    let mut force_prs = false;
+    let mut force = false;
 
     loop {
-        let snapshot = poller.cycle(api, Instant::now(), force_prs);
+        let snapshot = poller.cycle(api, &SystemRunner, Instant::now(), force);
 
         if snapshots.send(snapshot).is_err() {
             return;
         }
 
-        force_prs = match refreshes.recv_timeout(POLL_EVERY) {
+        force = match refreshes.recv_timeout(POLL_EVERY) {
             Ok(first) => refreshes
                 .try_iter()
-                .fold(first.force_prs, |force, next| force || next.force_prs),
+                .fold(first.force, |force, next| force || next.force),
             Err(RecvTimeoutError::Timeout) => false,
             Err(RecvTimeoutError::Disconnected) => return,
         };
@@ -166,8 +165,8 @@ fn poll(api: &dyn Api, user: String, refreshes: &Receiver<Refresh>, snapshots: &
 }
 
 /// Asks the poll thread for a cycle now.
-fn request(refresh: &Sender<Refresh>, force_prs: bool) {
-    let _ = refresh.send(Refresh { force_prs });
+fn request(refresh: &Sender<Refresh>, force: bool) {
+    let _ = refresh.send(Refresh { force });
 }
 
 /// Shows the board of `snapshot`, when it has one, and its error.
@@ -222,7 +221,7 @@ mod tests {
 
     #[test]
     fn a_snapshot_without_a_board_keeps_the_board_loading() {
-        let mut app = App::new("me".to_string());
+        let mut app = App::default();
 
         apply(
             &mut app,
@@ -249,7 +248,7 @@ mod tests {
 
     #[test]
     fn each_snapshot_replaces_the_poll_error() {
-        let mut app = App::new("me".to_string());
+        let mut app = App::default();
 
         for error in [Some("down"), Some("boom"), None] {
             apply(
@@ -266,7 +265,7 @@ mod tests {
 
     #[test]
     fn an_action_error_survives_a_later_good_snapshot() {
-        let mut app = App::new("me".to_string());
+        let mut app = App::default();
         app.set_action_error("Cannot run zed".to_string());
 
         apply(

@@ -55,7 +55,7 @@ mod tests {
 
     use super::*;
     use crate::board::Row;
-    use crate::model::{Marks, PrsReply, ReposReply};
+    use crate::model::{Marks, PrsReply, ReposReply, StatsReply};
 
     /// A runner that records its calls. It returns the stdout of the first reply whose key matches an arg.
     #[derive(Default)]
@@ -98,6 +98,10 @@ mod tests {
 
         fn marks(&self) -> Result<Marks, String> {
             unreachable!("actions never read the marks")
+        }
+
+        fn stats(&self, _main: &str) -> Result<StatsReply, String> {
+            unreachable!("actions never read the stats")
         }
 
         fn open(&self, tool: &str, worktree: &str) -> Result<(), String> {
@@ -176,14 +180,17 @@ mod tests {
         };
         let action = Action::Rex {
             author: "alice".to_string(),
-            row: Row {
+            row: Box::new(Row {
                 worktree: "/w/feat".to_string(),
                 org: "o".to_string(),
                 repo: "r".to_string(),
                 branch: "alice/feat".to_string(),
                 pr: None,
+                author: "alice".to_string(),
+                stats: None,
                 marked: false,
-            },
+                rex: false,
+            }),
         };
 
         assert_eq!(run(&action, &api, &runner), Ok(()));

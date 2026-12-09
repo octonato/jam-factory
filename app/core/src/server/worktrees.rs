@@ -33,13 +33,14 @@ use super::terminals::Terminals;
 
 const TEXT: &str = "text/plain; charset=utf-8";
 
-/// The title and the line counts of a linked worktree since it forked from the branch of its main checkout.
+/// The title and the line counts of a linked worktree since it forked from the branch of its main checkout, and whether its work is merged.
 #[derive(Serialize)]
 struct WorktreeStats {
     path: String,
     title: Option<String>,
     additions: Option<u64>,
     deletions: Option<u64>,
+    merged: bool,
 }
 
 /// Answers `GET /api/worktrees/stats` and `GET /api/worktrees/merged` with `repos`.
@@ -74,12 +75,18 @@ fn all_stats(main: &Repo, runner: &dyn Runner) -> Vec<WorktreeStats> {
 
     main.worktrees
         .iter()
-        .map(|worktree| stats(&worktree.path, base.as_deref(), runner))
+        .map(|worktree| stats(main, worktree, base.as_deref(), runner))
         .collect()
 }
 
-/// The stats of the worktree at `path` against its fork point from `base`, with no title and no counts when git fails.
-fn stats(path: &str, base: Option<&str>, runner: &dyn Runner) -> WorktreeStats {
+/// The stats of `worktree` of `main` against its fork point from `base`, with no title and no counts when git fails.
+fn stats(
+    main: &Repo,
+    worktree: &Worktree,
+    base: Option<&str>,
+    runner: &dyn Runner,
+) -> WorktreeStats {
+    let path = &worktree.path;
     let dir = Path::new(path);
 
     let fork = base.and_then(|base| {
@@ -95,6 +102,7 @@ fn stats(path: &str, base: Option<&str>, runner: &dyn Runner) -> WorktreeStats {
             title: None,
             additions: None,
             deletions: None,
+            merged: false,
         };
     };
 
@@ -118,6 +126,7 @@ fn stats(path: &str, base: Option<&str>, runner: &dyn Runner) -> WorktreeStats {
         title,
         additions: counts.map(|(additions, _)| additions),
         deletions: counts.map(|(_, deletions)| deletions),
+        merged: holds_work(main, worktree, runner),
     }
 }
 
@@ -402,6 +411,27 @@ fn is_merged(main: &Repo, worktree: &Worktree, runner: &dyn Runner) -> bool {
         .any(|target| holds(dir, target, tip, runner))
 }
 
+/// Whether the HEAD or the upstream of the main checkout `main` holds the work of `worktree`, with its tip off the first-parent history of that target.
+fn holds_work(main: &Repo, worktree: &Worktree, runner: &dyn Runner) -> bool {
+    let Some(tip) = worktree.branch.as_ref().or(worktree.head.as_ref()) else {
+        return false;
+    };
+
+    let dir = Path::new(&main.path);
+
+    let Ok(sha) = runner.git(dir, GitMode::Safe, &["rev-parse", "--verify", tip]) else {
+        return false;
+    };
+    let sha = sha.trim();
+
+    ["HEAD", "@{upstream}"].iter().any(|target| {
+        holds(dir, target, tip, runner)
+            && runner
+                .git(dir, GitMode::Safe, &["rev-list", "--first-parent", target])
+                .is_ok_and(|history| !history.lines().any(|line| line == sha))
+    })
+}
+
 /// Whether `target` holds `tip` in the repository at `dir`, as an ancestor or as a squashed patch.
 fn holds(dir: &Path, target: &str, tip: &str, runner: &dyn Runner) -> bool {
     let ancestor = ["merge-base", "--is-ancestor", tip, target];
@@ -415,6 +445,7 @@ fn holds(dir: &Path, target: &str, tip: &str, runner: &dyn Runner) -> bool {
 
 /// Whether `target` holds a commit with the same patch as all of `tip` since their fork point.
 /// A `tip` that changes no file is not squashed.
+/// The squash commit takes the commit date of `tip`, and repeat calls write the same commit.
 fn squashed(dir: &Path, target: &str, tip: &str, runner: &dyn Runner) -> Result<bool, String> {
     let git = |args: &[&str]| runner.git(dir, GitMode::Safe, args);
 
@@ -430,7 +461,10 @@ fn squashed(dir: &Path, target: &str, tip: &str, runner: &dyn Runner) -> Result<
         return Ok(false);
     }
 
-    let squash = git(&[
+    let date = git(&["log", "-1", "--format=%cd", "--date=raw", tip, "--"])?;
+    let date = date.trim();
+
+    let commit_tree = [
         "-c",
         "user.name=Jam Board",
         "-c",
@@ -442,7 +476,12 @@ fn squashed(dir: &Path, target: &str, tip: &str, runner: &dyn Runner) -> Result<
         fork,
         "-m",
         "squash",
-    ])?;
+    ];
+    let args = [GitMode::Safe.options().as_slice(), &commit_tree].concat();
+    let dates = [("GIT_AUTHOR_DATE", date), ("GIT_COMMITTER_DATE", date)];
+    let env = [GitMode::Safe.env(), &dates].concat();
+
+    let squash = runner.run_with(dir, "git", &args, &env)?;
 
     let cherry = git(&["cherry", target, squash.trim()])?;
 
@@ -474,6 +513,8 @@ mod tests {
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
     use std::sync::Mutex;
+    use std::thread;
+    use std::time::Duration;
 
     use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
     use serde_json::Value;
@@ -1012,6 +1053,23 @@ mod tests {
         get(repos, &format!("/api/worktrees/stats?path={path}"))
     }
 
+    /// The `merged` field of the stats entry of `folder` in the stats of the main checkout `main` of `repos`.
+    fn merged_stat(repos: &UserRepos, main: &Path, folder: &Path) -> Value {
+        let response = stats_reply(repos, main);
+
+        assert_eq!(response.status, 200, "{}", text(&response));
+
+        let reply: Value = serde_json::from_slice(&response.body).unwrap();
+
+        reply["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["path"] == folder.to_string_lossy().as_ref())
+            .map(|entry| entry["merged"].clone())
+            .unwrap()
+    }
+
     #[test]
     fn line_counts_sum_the_numstat_and_skip_binary_files() {
         assert_eq!(line_counts(""), (0, 0));
@@ -1057,12 +1115,168 @@ mod tests {
         assert_eq!(reply["worktrees"].as_array().unwrap().len(), 2);
         assert_eq!(
             of(&fix),
-            json!({ "path": fix, "title": "feat: first", "additions": 3, "deletions": 1 })
+            json!({ "path": fix, "title": "feat: first", "additions": 3, "deletions": 1, "merged": false })
         );
         assert_eq!(
             of(&empty),
-            json!({ "path": empty, "title": null, "additions": 0, "deletions": 0 })
+            json!({ "path": empty, "title": null, "additions": 0, "deletions": 0, "merged": false })
         );
+    }
+
+    #[test]
+    fn stats_merged_is_false_for_a_fresh_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let repos = repos(&main, None);
+        let fresh = add_worktree(&main, "fresh");
+
+        commit(&main, "later main work");
+
+        assert_eq!(merged_stat(&repos, &main, &fresh), json!(false));
+    }
+
+    #[test]
+    fn stats_merged_is_true_for_a_squash_merged_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let repos = repos(&main, None);
+        let fix = add_worktree(&main, "fix");
+
+        commit_file(&fix, "a.txt", "work\n", "work");
+        squash_merge(&main, "fix");
+
+        assert_eq!(merged_stat(&repos, &main, &fix), json!(true));
+    }
+
+    #[test]
+    fn stats_merged_is_true_for_a_branch_merged_with_a_merge_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let repos = repos(&main, None);
+        let fix = add_worktree(&main, "fix");
+
+        commit_file(&fix, "a.txt", "work\n", "work");
+        commit(&main, "main work");
+        git(
+            &main,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                "merge fix",
+                "fix",
+            ],
+        );
+
+        assert_eq!(merged_stat(&repos, &main, &fix), json!(true));
+    }
+
+    #[test]
+    fn stats_merged_is_false_for_an_unmerged_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let repos = repos(&main, None);
+        let fix = add_worktree(&main, "fix");
+
+        commit_file(&fix, "a.txt", "work\n", "work");
+
+        assert_eq!(merged_stat(&repos, &main, &fix), json!(false));
+    }
+
+    #[test]
+    fn stats_merged_is_false_for_a_fresh_worktree_when_the_upstream_is_ahead() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let repos = repos(&main, None);
+        let pusher = track_remote(&main);
+        let fresh = add_worktree(&main, "fresh");
+
+        commit(&pusher, "remote work");
+        git(&pusher, &["push", "-q", "origin", "main"]);
+        git(&main, &["fetch", "-q", "origin"]);
+
+        assert_eq!(merged_stat(&repos, &main, &fresh), json!(false));
+    }
+
+    #[test]
+    fn stats_merged_is_true_for_a_branch_squash_merged_into_the_upstream_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let repos = repos(&main, None);
+        let pusher = track_remote(&main);
+        let fix = add_worktree(&main, "fix");
+
+        commit_file(&fix, "a.txt", "work\n", "work");
+        git(&fix, &["push", "-q", "origin", "fix"]);
+
+        git(&pusher, &["fetch", "-q", "origin"]);
+        squash_merge(&pusher, "origin/fix");
+        git(&pusher, &["push", "-q", "origin", "main"]);
+
+        git(&main, &["fetch", "-q", "origin"]);
+
+        assert_eq!(merged_stat(&repos, &main, &fix), json!(true));
+    }
+
+    /// The count of loose objects in the repository at `dir`.
+    fn loose_objects(dir: &Path) -> u64 {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .arg("count-objects")
+            .output()
+            .unwrap();
+
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .and_then(|count| count.parse().ok())
+            .unwrap()
+    }
+
+    #[test]
+    fn stats_write_no_new_object_on_a_later_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let repos = repos(&main, None);
+        let fix = add_worktree(&main, "fix");
+
+        commit_file(&fix, "a.txt", "work\n", "work");
+
+        assert_eq!(merged_stat(&repos, &main, &fix), json!(false));
+        let before = loose_objects(&main);
+
+        thread::sleep(Duration::from_millis(1100));
+
+        assert_eq!(merged_stat(&repos, &main, &fix), json!(false));
+        assert_eq!(loose_objects(&main), before);
     }
 
     #[test]

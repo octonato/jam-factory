@@ -59,6 +59,11 @@ pub struct Pr {
     pub draft: bool,
     pub ci: Ci,
     pub review: Review,
+    pub additions: u64,
+    pub deletions: u64,
+    /// Whether the PR has an open review request.
+    #[serde(default)]
+    pub review_requested: bool,
 }
 
 /// The combined state of the checks of a PR.
@@ -80,6 +85,24 @@ pub enum Review {
     ReviewRequired,
     Approved,
     ChangesRequested,
+}
+
+/// The reply of `GET /api/worktrees/stats`: the stats of the linked worktrees of a main checkout.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct StatsReply {
+    pub worktrees: Vec<WorktreeStats>,
+}
+
+/// The title and the line counts of a linked worktree since its fork point, and whether its work is merged.
+#[derive(Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct WorktreeStats {
+    pub path: String,
+    /// The subject of the first commit since the fork point.
+    pub title: Option<String>,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+    #[serde(default)]
+    pub merged: bool,
 }
 
 /// The reply of `GET /api/notifications`: the action marks of the reviewed PRs and of my own PRs.

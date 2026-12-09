@@ -19,9 +19,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crate::board::{Board, Row};
 
 /// A pane of the TUI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Pane {
     /// The My work pane.
+    #[default]
     Mine,
     /// The Reviews pane.
     Reviews,
@@ -38,7 +39,7 @@ pub enum Action {
     /// Runs lazygit in `worktree`.
     Lazygit { worktree: String },
     /// Opens the Rex session of `row`, labelled with `author`.
-    Rex { author: String, row: Row },
+    Rex { author: String, row: Box<Row> },
     /// Opens `worktree` in Jam Board Desktop.
     Board { worktree: String },
     /// Dismisses the mark of the PR `number` in `worktree`.
@@ -56,9 +57,9 @@ struct Selection {
     worktree: String,
 }
 
-/// The state of the TUI. Boards and keys change it.
+/// The state of the TUI, with no board by default. Boards and keys change it.
+#[derive(Default)]
 pub struct App {
-    user: String,
     board: Option<Board>,
     focus: Pane,
     mine: Option<Selection>,
@@ -69,20 +70,6 @@ pub struct App {
 }
 
 impl App {
-    /// The state of the TUI for the GitHub user `user`, with no board yet.
-    pub fn new(user: String) -> App {
-        App {
-            user,
-            board: None,
-            focus: Pane::Mine,
-            mine: None,
-            reviews: None,
-            confirming_quit: false,
-            poll_error: None,
-            action_error: None,
-        }
-    }
-
     /// Shows `board`, keeping the selection of each pane on its worktree.
     pub fn set_board(&mut self, board: Board) {
         self.mine = reselect(self.mine.take(), &board.mine);
@@ -187,22 +174,14 @@ impl App {
             KeyCode::Char('g') => Some(Action::Lazygit { worktree }),
             KeyCode::Char('j') => Some(Action::Board { worktree }),
             KeyCode::Char('t') => Some(Action::Rex {
-                author: self.author(row),
-                row: row.clone(),
+                author: row.author.clone(),
+                row: Box::new(row.clone()),
             }),
             KeyCode::Esc if row.marked => row.pr.as_ref().map(|pr| Action::Dismiss {
                 worktree,
                 number: pr.number,
             }),
             _ => None,
-        }
-    }
-
-    /// The Rex author of `row`: the PR author in the Reviews pane, else the user.
-    fn author(&self, row: &Row) -> String {
-        match (self.focus, &row.pr) {
-            (Pane::Reviews, Some(pr)) => pr.author.clone(),
-            _ => self.user.clone(),
         }
     }
 
@@ -302,6 +281,9 @@ mod tests {
             draft: false,
             ci: Ci::None,
             review: Review::None,
+            additions: 0,
+            deletions: 0,
+            review_requested: false,
         }
     }
 
@@ -309,15 +291,23 @@ mod tests {
         format!("/w/{name}")
     }
 
-    /// The unmarked row of the worktree `name` of `o/r` on the branch `name`, with `pr`.
+    /// The unmarked row of the worktree `name` of `o/r` on the branch `name`, with `pr`, authored by its PR author or the user.
     fn row(name: &str, pr: Option<Pr>) -> Row {
+        let author = pr
+            .as_ref()
+            .map_or(USER, |pr| pr.author.as_str())
+            .to_string();
+
         Row {
             worktree: worktree(name),
             org: "o".to_string(),
             repo: "r".to_string(),
             branch: name.to_string(),
             pr,
+            author,
+            stats: None,
             marked: false,
+            rex: false,
         }
     }
 
@@ -334,7 +324,7 @@ mod tests {
     }
 
     fn app(board: Board) -> App {
-        let mut app = App::new(USER.to_string());
+        let mut app = App::default();
         app.set_board(board);
         app
     }
@@ -454,7 +444,7 @@ mod tests {
 
     #[test]
     fn an_empty_pane_has_no_selection_and_row_keys_do_nothing() {
-        let mut app = App::new(USER.to_string());
+        let mut app = App::default();
 
         assert_eq!(app.board(), None);
         assert_eq!(app.selected(Pane::Mine), None);
@@ -511,7 +501,7 @@ mod tests {
             app.key(press(Char('t'))),
             Some(Action::Rex {
                 author: USER.to_string(),
-                row: mine,
+                row: Box::new(mine),
             })
         );
 
@@ -547,7 +537,7 @@ mod tests {
             app.key(press(Char('t'))),
             Some(Action::Rex {
                 author: "alice".to_string(),
-                row: review,
+                row: Box::new(review),
             })
         );
     }
@@ -646,7 +636,7 @@ mod tests {
 
     #[test]
     fn ctrl_c_quits_from_the_dialog_and_the_board() {
-        let mut app = App::new(USER.to_string());
+        let mut app = App::default();
 
         assert_eq!(app.key(ctrl_c()), Some(Action::Quit));
 

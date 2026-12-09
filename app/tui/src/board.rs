@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The rows of both panes. Built from the repos, their open PRs and the marks.
+//! The rows of both panes. Built from the repos, their open PRs, the worktree stats, the marks and the Rex session labels.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::model::{Mark, Marks, Pr, Repo, Worktree};
+use crate::model::{Mark, Marks, Pr, Repo, Review, Worktree, WorktreeStats};
+use crate::rex;
 
 /// A linked worktree with the open PR its branch holds, if any.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,7 +29,71 @@ pub struct Row {
     /// The worktree's branch, or its short sha when HEAD is detached.
     pub branch: String,
     pub pr: Option<Pr>,
+    /// The PR author in the Reviews pane, else the user.
+    pub author: String,
+    /// The worktree's stats, or `None` before the first good read.
+    pub stats: Option<WorktreeStats>,
     pub marked: bool,
+    /// Whether a Rex session exists for the row.
+    pub rex: bool,
+}
+
+/// The PR status of a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// The open PR is a draft.
+    Draft,
+    /// The open PR is approved.
+    Approved,
+    /// The open PR has an open review request.
+    ReviewRequested,
+    /// Any other open PR.
+    ToReview,
+    /// No open PR, and the worktree's work is merged.
+    Merged,
+}
+
+impl Row {
+    /// The PR status of the row, or `None` without an open PR and without merged work.
+    pub fn status(&self) -> Option<Status> {
+        let Some(pr) = &self.pr else {
+            let merged = self.stats.as_ref().is_some_and(|stats| stats.merged);
+
+            return merged.then_some(Status::Merged);
+        };
+
+        let status = if pr.draft {
+            Status::Draft
+        } else if pr.review == Review::Approved {
+            Status::Approved
+        } else if pr.review_requested {
+            Status::ReviewRequested
+        } else {
+            Status::ToReview
+        };
+
+        Some(status)
+    }
+
+    /// The PR title, else the stats title.
+    pub fn title(&self) -> Option<&str> {
+        match &self.pr {
+            Some(pr) => Some(&pr.title),
+            None => self.stats.as_ref()?.title.as_deref(),
+        }
+    }
+
+    /// The added and deleted lines of the PR, else of the stats when both are known.
+    pub fn lines(&self) -> Option<(u64, u64)> {
+        match &self.pr {
+            Some(pr) => Some((pr.additions, pr.deletions)),
+            None => {
+                let stats = self.stats.as_ref()?;
+
+                Some((stats.additions?, stats.deletions?))
+            }
+        }
+    }
 }
 
 /// The rows of the My work pane and of the Reviews pane.
@@ -38,8 +103,15 @@ pub struct Board {
     pub reviews: Vec<Row>,
 }
 
-/// Builds the board from the linked worktrees of `repos`, their PRs in `prs` and the `marks`.
-pub fn build(repos: &[Repo], prs: &HashMap<String, Vec<Pr>>, marks: &Marks, user: &str) -> Board {
+/// Builds the board from the linked worktrees of `repos`, their PRs in `prs`, their `stats` keyed by worktree path, the `marks` and the Rex session labels in `rex`.
+pub fn build(
+    repos: &[Repo],
+    prs: &HashMap<String, Vec<Pr>>,
+    stats: &HashMap<String, WorktreeStats>,
+    marks: &Marks,
+    rex: &HashSet<String>,
+    user: &str,
+) -> Board {
     let mut board = Board::default();
 
     for repo in repos.iter().filter(|repo| repo.error.is_none()) {
@@ -49,7 +121,7 @@ pub fn build(repos: &[Repo], prs: &HashMap<String, Vec<Pr>>, marks: &Marks, user
             .worktrees
             .iter()
             .filter(|worktree| worktree.path != repo.path)
-            .map(|worktree| row(repo, worktree, open))
+            .map(|worktree| row(repo, worktree, open, stats, rex, user))
             .collect();
 
         rows.sort_by(|a, b| a.branch.cmp(&b.branch));
@@ -69,8 +141,15 @@ pub fn build(repos: &[Repo], prs: &HashMap<String, Vec<Pr>>, marks: &Marks, user
     board
 }
 
-/// The unmarked row for `worktree` in `repo`. It holds the first PR in `open` on the worktree's branch.
-fn row(repo: &Repo, worktree: &Worktree, open: &[Pr]) -> Row {
+/// The unmarked row for `worktree` in `repo`, with the first PR in `open` on the worktree's branch, the worktree's entry of `stats`, and whether `rex` holds the row's label.
+fn row(
+    repo: &Repo,
+    worktree: &Worktree,
+    open: &[Pr],
+    stats: &HashMap<String, WorktreeStats>,
+    rex: &HashSet<String>,
+    user: &str,
+) -> Row {
     let pr = worktree
         .branch
         .as_ref()
@@ -83,13 +162,22 @@ fn row(repo: &Repo, worktree: &Worktree, open: &[Pr]) -> Row {
         .or_else(|| worktree.head.clone())
         .unwrap_or_default();
 
+    let author = pr
+        .as_ref()
+        .map_or(user, |pr| pr.author.as_str())
+        .to_string();
+    let label = rex::label(&author, &repo.org, &repo.repo, &branch);
+
     Row {
         worktree: worktree.path.clone(),
         org: repo.org.clone(),
         repo: repo.repo.clone(),
         branch,
         pr,
+        author,
+        stats: stats.get(&worktree.path).cloned(),
         marked: false,
+        rex: rex.contains(&label),
     }
 }
 
@@ -153,6 +241,20 @@ mod tests {
             draft: false,
             ci: Ci::None,
             review: Review::None,
+            additions: 0,
+            deletions: 0,
+            review_requested: false,
+        }
+    }
+
+    /// The unmerged stats of the worktree `path`, with the title `feat: {path}`, 3 added lines and 1 deleted line.
+    fn stats(path: &str) -> WorktreeStats {
+        WorktreeStats {
+            path: path.to_string(),
+            title: Some(format!("feat: {path}")),
+            additions: Some(3),
+            deletions: Some(1),
+            merged: false,
         }
     }
 
@@ -170,15 +272,23 @@ mod tests {
         }
     }
 
-    /// The unmarked row of `worktree` of `o/r` on `branch`, with `pr`.
+    /// The unmarked row of `worktree` of `o/r` on `branch`, with `pr`, no stats and no Rex session.
     fn row(worktree: &str, branch: &str, pr: Option<Pr>) -> Row {
+        let author = pr
+            .as_ref()
+            .map_or(USER, |pr| pr.author.as_str())
+            .to_string();
+
         Row {
             worktree: worktree.to_string(),
             org: "o".to_string(),
             repo: "r".to_string(),
             branch: branch.to_string(),
             pr,
+            author,
+            stats: None,
             marked: false,
+            rex: false,
         }
     }
 
@@ -192,7 +302,14 @@ mod tests {
         let repos = [repo("o", "r", vec![on("/w/a", "a"), on("/w/b", "b")])];
         let prs = prs(vec![(main("o", "r"), vec![pr(1, USER, "b")])]);
 
-        let board = build(&repos, &prs, &Marks::default(), USER);
+        let board = build(
+            &repos,
+            &prs,
+            &HashMap::new(),
+            &Marks::default(),
+            &HashSet::new(),
+            USER,
+        );
 
         assert_eq!(
             board,
@@ -211,7 +328,14 @@ mod tests {
         let repos = [repo("o", "r", vec![on("/w/f", "alice/f")])];
         let prs = prs(vec![(main("o", "r"), vec![pr(2, "alice", "alice/f")])]);
 
-        let board = build(&repos, &prs, &Marks::default(), USER);
+        let board = build(
+            &repos,
+            &prs,
+            &HashMap::new(),
+            &Marks::default(),
+            &HashSet::new(),
+            USER,
+        );
 
         assert_eq!(
             board,
@@ -227,7 +351,14 @@ mod tests {
         let repos = [repo("o", "r", vec![detached("/w/d", "1234567")])];
         let prs = prs(vec![(main("o", "r"), vec![pr(3, "alice", "1234567")])]);
 
-        let board = build(&repos, &prs, &Marks::default(), USER);
+        let board = build(
+            &repos,
+            &prs,
+            &HashMap::new(),
+            &Marks::default(),
+            &HashSet::new(),
+            USER,
+        );
 
         assert_eq!(
             board,
@@ -246,7 +377,14 @@ mod tests {
             vec![on(&main("o", "r"), "main"), on("/w/f", "f")],
         )];
 
-        let board = build(&repos, &HashMap::new(), &Marks::default(), USER);
+        let board = build(
+            &repos,
+            &HashMap::new(),
+            &HashMap::new(),
+            &Marks::default(),
+            &HashSet::new(),
+            USER,
+        );
 
         assert_eq!(paths(&board.mine), vec!["/w/f"]);
         assert!(board.reviews.is_empty());
@@ -264,7 +402,14 @@ mod tests {
             (main("o", "b"), vec![pr(2, USER, "f")]),
         ]);
 
-        let board = build(&repos, &prs, &Marks::default(), USER);
+        let board = build(
+            &repos,
+            &prs,
+            &HashMap::new(),
+            &Marks::default(),
+            &HashSet::new(),
+            USER,
+        );
 
         let numbers = |rows: &[Row]| -> Vec<(String, Option<u64>)> {
             rows.iter()
@@ -309,7 +454,14 @@ mod tests {
             (main("o", "a"), vec![pr(3, "carol", "x"), pr(4, USER, "a")]),
         ]);
 
-        let board = build(&repos, &prs, &Marks::default(), USER);
+        let board = build(
+            &repos,
+            &prs,
+            &HashMap::new(),
+            &Marks::default(),
+            &HashSet::new(),
+            USER,
+        );
 
         assert_eq!(
             paths(&board.mine),
@@ -353,7 +505,7 @@ mod tests {
             ],
         };
 
-        let board = build(&repos, &prs, &marks, USER);
+        let board = build(&repos, &prs, &HashMap::new(), &marks, &HashSet::new(), USER);
 
         let marked = |rows: &[Row]| -> Vec<(String, bool)> {
             rows.iter()
@@ -390,9 +542,176 @@ mod tests {
             (main("o", "r"), vec![pr(2, "alice", "f")]),
         ]);
 
-        let board = build(&repos, &prs, &Marks::default(), USER);
+        let board = build(
+            &repos,
+            &prs,
+            &HashMap::new(),
+            &Marks::default(),
+            &HashSet::new(),
+            USER,
+        );
 
         assert!(board.mine.is_empty());
         assert_eq!(paths(&board.reviews), vec!["/w/f"]);
+    }
+
+    #[test]
+    fn status_follows_the_spec_order() {
+        let status = |pr: Option<Pr>, stats: Option<WorktreeStats>| {
+            Row {
+                stats,
+                ..row("/w/a", "a", pr)
+            }
+            .status()
+        };
+        let open = || pr(1, USER, "a");
+        let merged = || {
+            Some(WorktreeStats {
+                merged: true,
+                ..stats("/w/a")
+            })
+        };
+
+        let draft_and_approved = Pr {
+            draft: true,
+            review: Review::Approved,
+            ..open()
+        };
+        let approved_and_requested = Pr {
+            review: Review::Approved,
+            review_requested: true,
+            ..open()
+        };
+        let requested = Pr {
+            review_requested: true,
+            ..open()
+        };
+        let changes_requested = Pr {
+            review: Review::ChangesRequested,
+            ..open()
+        };
+
+        assert_eq!(status(Some(draft_and_approved), None), Some(Status::Draft));
+        assert_eq!(
+            status(Some(approved_and_requested), None),
+            Some(Status::Approved)
+        );
+        assert_eq!(status(Some(requested), None), Some(Status::ReviewRequested));
+        assert_eq!(
+            status(Some(changes_requested), None),
+            Some(Status::ToReview)
+        );
+        assert_eq!(status(None, merged()), Some(Status::Merged));
+        assert_eq!(status(None, Some(stats("/w/a"))), None);
+        assert_eq!(status(None, None), None);
+        assert_eq!(status(Some(open()), merged()), Some(Status::ToReview));
+    }
+
+    #[test]
+    fn title_and_lines_fall_back_to_the_stats() {
+        let with_pr = Row {
+            stats: Some(stats("/w/a")),
+            ..row(
+                "/w/a",
+                "a",
+                Some(Pr {
+                    additions: 120,
+                    deletions: 12,
+                    ..pr(1, USER, "a")
+                }),
+            )
+        };
+
+        assert_eq!(with_pr.title(), Some("PR 1"));
+        assert_eq!(with_pr.lines(), Some((120, 12)));
+
+        let without_pr = Row {
+            stats: Some(stats("/w/a")),
+            ..row("/w/a", "a", None)
+        };
+
+        assert_eq!(without_pr.title(), Some("feat: /w/a"));
+        assert_eq!(without_pr.lines(), Some((3, 1)));
+
+        let unknown_lines = Row {
+            stats: Some(WorktreeStats {
+                additions: None,
+                ..stats("/w/a")
+            }),
+            ..row("/w/a", "a", None)
+        };
+
+        assert_eq!(unknown_lines.lines(), None);
+
+        let without_stats = row("/w/a", "a", None);
+
+        assert_eq!(without_stats.title(), None);
+        assert_eq!(without_stats.lines(), None);
+    }
+
+    #[test]
+    fn rows_carry_author_stats_and_rex() {
+        let repos = [repo(
+            "o",
+            "r",
+            vec![
+                on("/w/a", "a"),
+                on("/w/b", "b"),
+                on("/w/f", "alice/f"),
+                on("/w/g", "bob/g"),
+            ],
+        )];
+        let prs = prs(vec![(
+            main("o", "r"),
+            vec![pr(1, "alice", "alice/f"), pr(2, "bob", "bob/g")],
+        )]);
+        let worktree_stats: HashMap<String, WorktreeStats> = ["/w/a", "/w/f"]
+            .into_iter()
+            .map(|path| (path.to_string(), stats(path)))
+            .collect();
+        let rex: HashSet<String> = ["me@o/r/a", "alice@o/r/f", "me@o/r/g"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+
+        let board = build(&repos, &prs, &worktree_stats, &Marks::default(), &rex, USER);
+
+        let summary = |rows: &[Row]| -> Vec<(String, String, Option<WorktreeStats>, bool)> {
+            rows.iter()
+                .map(|row| {
+                    (
+                        row.worktree.clone(),
+                        row.author.clone(),
+                        row.stats.clone(),
+                        row.rex,
+                    )
+                })
+                .collect()
+        };
+
+        assert_eq!(
+            summary(&board.mine),
+            vec![
+                (
+                    "/w/a".to_string(),
+                    USER.to_string(),
+                    Some(stats("/w/a")),
+                    true
+                ),
+                ("/w/b".to_string(), USER.to_string(), None, false),
+            ]
+        );
+        assert_eq!(
+            summary(&board.reviews),
+            vec![
+                (
+                    "/w/f".to_string(),
+                    "alice".to_string(),
+                    Some(stats("/w/f")),
+                    true
+                ),
+                ("/w/g".to_string(), "bob".to_string(), None, false),
+            ]
+        );
     }
 }
