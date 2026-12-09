@@ -26,7 +26,7 @@ use crate::model::{Marks, PrsReply, ReposReply, StatsReply};
 /// The read timeout of every call but a PR listing and a stats read.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The read timeout of a PR listing and of a stats read.
+/// The read timeout of a PR listing, a stats read and a worktree removal.
 const LIST_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The most headers a reply may have.
@@ -51,6 +51,9 @@ pub trait Api: Send + Sync {
 
     /// Dismisses the action mark of the PR `number` in `worktree`.
     fn dismiss(&self, worktree: &str, number: u64) -> Result<(), String>;
+
+    /// Removes the linked `worktree` and its branch. Without `force`, the server refuses an unmerged worktree.
+    fn remove(&self, worktree: &str, force: bool) -> Result<(), String>;
 }
 
 /// An `Api` that calls the server on `127.0.0.1:{port}`, with one connection per call.
@@ -71,9 +74,9 @@ impl Client {
         serde_json::from_slice(&body).map_err(|error| format!("Bad reply to GET {target}: {error}"))
     }
 
-    /// Sends `POST target` with an empty body.
-    fn post(&self, target: &str) -> Result<(), String> {
-        self.call("POST", target, TIMEOUT).map(|_| ())
+    /// Sends `POST target` with an empty body, and reads the reply within `timeout`.
+    fn post(&self, target: &str, timeout: Duration) -> Result<(), String> {
+        self.call("POST", target, timeout).map(|_| ())
     }
 
     /// The body of the 2xx reply to `method target`, read within `timeout`.
@@ -132,15 +135,24 @@ impl Api for Client {
     fn open(&self, tool: &str, worktree: &str) -> Result<(), String> {
         let target = format!("/api/open/{}?path={}", encode(tool), encode(worktree));
 
-        self.post(&target)
+        self.post(&target, TIMEOUT)
     }
 
     fn dismiss(&self, worktree: &str, number: u64) -> Result<(), String> {
         let path = encode(worktree);
+        let target = format!("/api/notifications/dismiss?path={path}&number={number}");
 
-        self.post(&format!(
-            "/api/notifications/dismiss?path={path}&number={number}"
-        ))
+        self.post(&target, TIMEOUT)
+    }
+
+    fn remove(&self, worktree: &str, force: bool) -> Result<(), String> {
+        let path = encode(worktree);
+        let force = if force { "&force=true" } else { "" };
+
+        self.post(
+            &format!("/api/worktrees/remove?path={path}{force}"),
+            LIST_TIMEOUT,
+        )
     }
 }
 
@@ -474,6 +486,38 @@ mod tests {
             assert_eq!(header(head, "Origin"), None, "{head}");
             assert_eq!(query_field(target(head), "path").as_deref(), Some(path));
         }
+    }
+
+    #[test]
+    fn remove_sends_force_only_when_asked() {
+        let path = "/a/b c";
+        let stub = Stub::serve(vec![
+            reply("204 No Content", ""),
+            reply("204 No Content", ""),
+            reply(
+                "409 Conflict",
+                "The branch fix is not merged into main yet.",
+            ),
+        ]);
+        let client = stub.client();
+
+        assert_eq!(client.remove(path, false), Ok(()));
+        let plain = stub.request();
+
+        assert_eq!(client.remove(path, true), Ok(()));
+        let forced = stub.request();
+
+        assert_eq!(target(&plain), "/api/worktrees/remove?path=%2Fa%2Fb%20c");
+        assert_eq!(
+            target(&forced),
+            "/api/worktrees/remove?path=%2Fa%2Fb%20c&force=true"
+        );
+        assert!(plain.starts_with("POST "), "{plain}");
+
+        assert_eq!(
+            client.remove(path, false),
+            Err("The branch fix is not merged into main yet.".to_string())
+        );
     }
 
     #[test]

@@ -356,6 +356,10 @@ mod tests {
         fn dismiss(&self, _worktree: &str, _number: u64) -> Result<(), String> {
             unreachable!("the poller never dismisses a mark")
         }
+
+        fn remove(&self, _worktree: &str, _force: bool) -> Result<(), String> {
+            unreachable!("the poller never removes a worktree")
+        }
     }
 
     /// A runner that answers `rex api call session.list` with a session for each of `labels`, or fails when `failing`. It counts its calls.

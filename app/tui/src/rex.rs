@@ -133,11 +133,61 @@ pub fn open_session(
     window: &str,
     worktree: &str,
 ) -> Result<(), String> {
-    let session = match find_session(runner, label)? {
-        Some(session) => session,
-        None => create_session(runner, label, window, worktree)?,
-    };
+    let session = find_or_create_session(runner, label, window, worktree)?;
 
+    select_session(runner, label, &session)
+}
+
+/// Runs `command` in a new tab of the session `label`, in a terminal in `worktree` labelled `tab`, then switches the Rex app to the session.
+/// Creates the session first, with one shell in `worktree` and the window `window`, when none exists.
+pub fn run_in_session(
+    runner: &dyn Runner,
+    label: &str,
+    window: &str,
+    worktree: &str,
+    tab: &str,
+    command: &[&str],
+) -> Result<(), String> {
+    let session = find_or_create_session(runner, label, window, worktree)?;
+    let session_arg = session.to_string();
+
+    let args: Vec<String> = [
+        "run",
+        "-s",
+        &session_arg,
+        "-c",
+        worktree,
+        "--label",
+        tab,
+        "--",
+    ]
+    .iter()
+    .chain(command)
+    .map(|arg| arg.to_string())
+    .collect();
+
+    runner
+        .run("rex", &args)
+        .map_err(|error| format!("rex run failed: {error}"))?;
+
+    select_session(runner, label, &session)
+}
+
+/// The ID of the session `label`. Creates it first, with one shell in `worktree` and the window `window`, when none exists.
+fn find_or_create_session(
+    runner: &dyn Runner,
+    label: &str,
+    window: &str,
+    worktree: &str,
+) -> Result<Id, String> {
+    match find_session(runner, label)? {
+        Some(session) => Ok(session),
+        None => create_session(runner, label, window, worktree),
+    }
+}
+
+/// Switches a connected Rex app to the session `session`, labelled `label`.
+fn select_session(runner: &dyn Runner, label: &str, session: &Id) -> Result<(), String> {
     let client = app_client(runner)?
         .ok_or_else(|| format!("Rex session {label} exists, but no Rex app is connected"))?;
 
@@ -394,6 +444,87 @@ mod tests {
         );
         assert_eq!(calls[2], list_clients());
         assert_eq!(calls[3], select("c1", "9"));
+    }
+
+    /// The `rex run` call of `claude /jam:review` in `session`.
+    fn run_review(session: &str) -> Vec<String> {
+        words(&[
+            "rex",
+            "run",
+            "-s",
+            session,
+            "-c",
+            "/w/feat",
+            "--label",
+            "review",
+            "--",
+            "claude",
+            "/jam:review",
+        ])
+    }
+
+    #[test]
+    fn run_in_session_adds_a_tab_to_the_existing_session() {
+        let sessions = r#"{"sessions":[{"session_id":"s2","label":"me@o/r/feat"}]}"#;
+        let runner = StubRunner::new(&[
+            ("session.list", sessions),
+            (
+                "client.list",
+                clients(&[("c1", "connected", "macos")]).as_str(),
+            ),
+        ]);
+
+        let result = run_in_session(
+            &runner,
+            LABEL,
+            "feat",
+            "/w/feat",
+            "review",
+            &["claude", "/jam:review"],
+        );
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            runner.calls(),
+            vec![
+                list_sessions(),
+                run_review("s2"),
+                list_clients(),
+                select("c1", "s2")
+            ]
+        );
+    }
+
+    #[test]
+    fn run_in_session_creates_a_missing_session_first() {
+        let runner = StubRunner::new(&[
+            ("session.list", r#"{"sessions":[]}"#),
+            ("session.create", r#"{"session_id":9}"#),
+            (
+                "client.list",
+                clients(&[("c1", "connected", "macos")]).as_str(),
+            ),
+        ]);
+
+        let result = run_in_session(
+            &runner,
+            LABEL,
+            "feat",
+            "/w/feat",
+            "review",
+            &["claude", "/jam:review"],
+        );
+
+        let calls = runner.calls();
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls.len(), 5, "{calls:?}");
+        assert_eq!(
+            calls[1][..4],
+            words(&["rex", "api", "call", "session.create"])
+        );
+        assert_eq!(calls[2], run_review("9"));
+        assert_eq!(calls[4], select("c1", "9"));
     }
 
     #[test]

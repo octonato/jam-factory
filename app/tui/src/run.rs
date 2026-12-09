@@ -18,19 +18,23 @@ use std::io;
 use std::panic;
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crossterm::cursor::Show;
-use crossterm::event::{self, Event};
+use crossterm::event::{
+    self, Event, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
+};
 use crossterm::execute;
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::backend::CrosstermBackend;
 use ratatui::{DefaultTerminal, Terminal};
 
 use crate::actions;
-use crate::app::{Action, App};
+use crate::app::{Action, App, Outcome};
 use crate::client::{Api, Client};
 use crate::poll::{POLL_EVERY, Poller, Snapshot};
 use crate::runner::SystemRunner;
@@ -38,6 +42,9 @@ use crate::ui;
 
 /// The longest wait for a key before the UI applies new snapshots.
 const KEY_WAIT: Duration = Duration::from_millis(250);
+
+/// Whether the TUI turned on the kitty keyboard protocol of the terminal.
+static ENHANCED_KEYS: AtomicBool = AtomicBool::new(false);
 
 /// A request to the poll thread for a cycle now.
 struct Refresh {
@@ -74,25 +81,39 @@ fn open_terminal() -> Result<DefaultTerminal, String> {
     Terminal::new(CrosstermBackend::new(io::stdout())).map_err(failed)
 }
 
-/// Enters raw mode and the alternate screen.
+/// Enters raw mode and the alternate screen. Turns on the kitty keyboard protocol when the terminal supports it.
 fn enter() -> io::Result<()> {
     terminal::enable_raw_mode()?;
-    execute!(io::stdout(), EnterAlternateScreen)
+    execute!(io::stdout(), EnterAlternateScreen)?;
+
+    if terminal::supports_keyboard_enhancement().unwrap_or(false) {
+        let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+
+        execute!(io::stdout(), PushKeyboardEnhancementFlags(flags))?;
+        ENHANCED_KEYS.store(true, Ordering::SeqCst);
+    }
+
+    Ok(())
 }
 
-/// Leaves raw mode and the alternate screen, and shows the cursor.
+/// Turns off the kitty keyboard protocol, leaves raw mode and the alternate screen, and shows the cursor.
 fn leave() -> io::Result<()> {
+    let keys = if ENHANCED_KEYS.swap(false, Ordering::SeqCst) {
+        execute!(io::stdout(), PopKeyboardEnhancementFlags)
+    } else {
+        Ok(())
+    };
     let raw = terminal::disable_raw_mode();
     let screen = execute!(io::stdout(), LeaveAlternateScreen, Show);
 
-    raw.and(screen)
+    keys.and(raw).and(screen)
 }
 
 fn failed(error: io::Error) -> String {
     format!("Terminal error: {error}")
 }
 
-/// Draws the TUI, applies keys, snapshots and action failures, and runs the actions until `Quit`.
+/// Draws the TUI, applies keys, snapshots and action results, and runs the actions until `Quit`.
 fn event_loop(
     terminal: &mut DefaultTerminal,
     api: Arc<dyn Api>,
@@ -100,7 +121,7 @@ fn event_loop(
 ) -> Result<(), String> {
     let (refresh, refreshes) = mpsc::channel();
     let (snapshot_sender, snapshots) = mpsc::channel();
-    let (error_sender, errors) = mpsc::channel();
+    let (result_sender, results) = mpsc::channel();
 
     thread::spawn({
         let api = Arc::clone(&api);
@@ -127,7 +148,7 @@ fn event_loop(
                     action,
                     Arc::clone(&api),
                     refresh.clone(),
-                    error_sender.clone(),
+                    result_sender.clone(),
                 ),
             }
         }
@@ -136,8 +157,11 @@ fn event_loop(
             apply(&mut app, snapshot);
         }
 
-        for error in errors.try_iter() {
-            app.set_action_error(error);
+        for result in results.try_iter() {
+            match result {
+                Ok(outcome) => app.set_outcome(outcome),
+                Err(error) => app.set_action_error(error),
+            }
         }
     }
 }
@@ -194,23 +218,26 @@ fn lazygit(terminal: &mut DefaultTerminal, app: &mut App, worktree: &str) -> Res
     Ok(())
 }
 
-/// Runs `action` on its own thread. It sends a failure to `errors`. After a dismiss, it asks for a cycle.
+/// Runs `action` on its own thread and sends its result to `results`. After a dismiss, a delete or a reset, it asks for a cycle.
 fn spawn_action(
     action: Action,
     api: Arc<dyn Api>,
     refresh: Sender<Refresh>,
-    errors: Sender<String>,
+    results: Sender<Result<Outcome, String>>,
 ) {
     thread::spawn(move || {
         let result = actions::run(&action, api.as_ref(), &SystemRunner);
 
-        match result {
-            Ok(()) if matches!(action, Action::Dismiss { .. }) => request(&refresh, false),
-            Ok(()) => {}
-            Err(error) => {
-                let _ = errors.send(error);
-            }
+        let changes_board = matches!(
+            action,
+            Action::Dismiss { .. } | Action::Delete { .. } | Action::ResetBranch(_)
+        );
+
+        if result.is_ok() && changes_board {
+            request(&refresh, false);
         }
+
+        let _ = results.send(result);
     });
 }
 

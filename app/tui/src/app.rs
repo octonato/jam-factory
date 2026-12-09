@@ -17,6 +17,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::board::{Board, Row};
+use crate::branch::Reset;
 
 /// A pane of the TUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -40,14 +41,70 @@ pub enum Action {
     Lazygit { worktree: String },
     /// Opens the Rex session of `row`, labelled with `author`.
     Rex { author: String, row: Box<Row> },
+    /// Runs `claude /jam:review` in a new tab of the Rex session of `row`, labelled with `author`.
+    Review { author: String, row: Box<Row> },
     /// Opens `worktree` in Jam Board Desktop.
     Board { worktree: String },
     /// Dismisses the mark of the PR `number` in `worktree`.
     Dismiss { worktree: String, number: u64 },
+    /// Removes `worktree` and its branch. With `force`, it removes an unmerged worktree too.
+    Delete { worktree: String, force: bool },
+    /// Fetches the upstream of `branch` in `worktree` and compares the branch with it.
+    CheckBranch { worktree: String, branch: String },
+    /// Resets a branch to its upstream.
+    ResetBranch(Reset),
     /// Lists the PRs of every repo now.
     RefreshPrs,
     /// Quits the TUI.
     Quit,
+}
+
+/// What a finished action asks the TUI to show.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    /// Nothing.
+    Done,
+    /// A notice in the footer.
+    Notice(String),
+    /// The dialog that confirms a branch reset.
+    ConfirmReset(Reset),
+}
+
+/// A dialog that asks to confirm an action.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Dialog {
+    /// Asks to quit the TUI.
+    Quit,
+    /// Asks to delete the worktree of `branch`. `unmerged` adds a warning.
+    Delete {
+        worktree: String,
+        branch: String,
+        unmerged: bool,
+        force: bool,
+    },
+    /// Asks to reset a branch to its upstream.
+    Reset(Reset),
+}
+
+impl Dialog {
+    /// The key that confirms the dialog.
+    pub fn confirm_key(&self) -> char {
+        match self {
+            Dialog::Quit => 'q',
+            Dialog::Delete { .. } | Dialog::Reset(_) => 'y',
+        }
+    }
+
+    /// The action the dialog confirms.
+    fn action(self) -> Action {
+        match self {
+            Dialog::Quit => Action::Quit,
+            Dialog::Delete {
+                worktree, force, ..
+            } => Action::Delete { worktree, force },
+            Dialog::Reset(reset) => Action::ResetBranch(reset),
+        }
+    }
 }
 
 /// The selected row of a pane: its index and its worktree path.
@@ -64,9 +121,10 @@ pub struct App {
     focus: Pane,
     mine: Option<Selection>,
     reviews: Option<Selection>,
-    confirming_quit: bool,
+    dialog: Option<Dialog>,
     poll_error: Option<String>,
     action_error: Option<String>,
+    notice: Option<String>,
 }
 
 impl App {
@@ -92,14 +150,32 @@ impl App {
         self.selection(pane).map(|selection| selection.index)
     }
 
-    /// Whether the quit dialog is open.
-    pub fn confirming_quit(&self) -> bool {
-        self.confirming_quit
+    /// The open dialog, if any.
+    pub fn dialog(&self) -> Option<&Dialog> {
+        self.dialog.as_ref()
     }
 
     /// The error the footer shows.
     pub fn error(&self) -> Option<&str> {
         self.action_error.as_deref().or(self.poll_error.as_deref())
+    }
+
+    /// The notice the footer shows when it has no error.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    /// Shows the `outcome` of a finished action. A reset dialog opens only when no dialog is open.
+    pub fn set_outcome(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Done => {}
+            Outcome::Notice(notice) => self.notice = Some(notice),
+            Outcome::ConfirmReset(reset) => {
+                if self.dialog.is_none() {
+                    self.dialog = Some(Dialog::Reset(reset));
+                }
+            }
+        }
     }
 
     /// Sets or clears the error of the last poll cycle.
@@ -120,46 +196,50 @@ impl App {
 
         self.poll_error = None;
         self.action_error = None;
+        self.notice = None;
 
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Some(Action::Quit);
         }
 
-        if self.confirming_quit {
-            self.quit_dialog_key(key.code)
-        } else {
-            self.board_key(key.code)
+        match self.dialog.take() {
+            Some(dialog) => self.dialog_key(dialog, key.code),
+            None => self.board_key(key),
         }
     }
 
-    fn quit_dialog_key(&mut self, code: KeyCode) -> Option<Action> {
-        match code {
-            KeyCode::Char('q') => Some(Action::Quit),
-            KeyCode::Char('n') | KeyCode::Esc => {
-                self.confirming_quit = false;
-                None
-            }
-            _ => None,
+    /// Confirms `dialog` with its confirm key, closes it with `n` or `Esc`, and keeps it open on any other key.
+    fn dialog_key(&mut self, dialog: Dialog, code: KeyCode) -> Option<Action> {
+        if code == KeyCode::Char(dialog.confirm_key()) {
+            return Some(dialog.action());
         }
-    }
 
-    fn board_key(&mut self, code: KeyCode) -> Option<Action> {
-        match code {
-            KeyCode::Char('1') => self.focus = Pane::Mine,
-            KeyCode::Char('2') => self.focus = Pane::Reviews,
-            KeyCode::Up => self.move_selection(-1),
-            KeyCode::Down => self.move_selection(1),
-            KeyCode::Char('q') => self.confirming_quit = true,
-            KeyCode::Char('r') => return Some(Action::RefreshPrs),
-            code => return self.row_action(code),
+        if !matches!(code, KeyCode::Char('n') | KeyCode::Esc) {
+            self.dialog = Some(dialog);
         }
 
         None
     }
 
-    /// The action of the row key `code` on the selected row of the focused pane.
-    fn row_action(&self, code: KeyCode) -> Option<Action> {
-        let row = self.selected_row()?;
+    fn board_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let command = key.modifiers.contains(KeyModifiers::SUPER);
+
+        match key.code {
+            KeyCode::Char('r') if command => return Some(Action::RefreshPrs),
+            KeyCode::Char('1') => self.focus = Pane::Mine,
+            KeyCode::Char('2') => self.focus = Pane::Reviews,
+            KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
+            KeyCode::Char('q') => self.dialog = Some(Dialog::Quit),
+            code => return self.row_action(code, command),
+        }
+
+        None
+    }
+
+    /// The action of the row key `code` on the selected row of the focused pane. `command` is whether ⌘ is held.
+    fn row_action(&mut self, code: KeyCode, command: bool) -> Option<Action> {
+        let row = self.selected_row()?.clone();
         let worktree = row.worktree.clone();
 
         match code {
@@ -172,16 +252,43 @@ impl App {
                 worktree,
             }),
             KeyCode::Char('g') => Some(Action::Lazygit { worktree }),
-            KeyCode::Char('j') => Some(Action::Board { worktree }),
-            KeyCode::Char('t') => Some(Action::Rex {
+            KeyCode::Enter if command => Some(Action::Board { worktree }),
+            KeyCode::Char('b') => Some(Action::Board { worktree }),
+            KeyCode::Enter => Some(Action::Rex {
                 author: row.author.clone(),
-                row: Box::new(row.clone()),
+                row: Box::new(row),
             }),
+            KeyCode::Char('r') => Some(Action::Review {
+                author: row.author.clone(),
+                row: Box::new(row),
+            }),
+            KeyCode::Char('R') => Some(Action::CheckBranch {
+                worktree,
+                branch: row.branch,
+            }),
+            KeyCode::Char('d') => {
+                self.dialog = Some(self.delete_dialog(row));
+                None
+            }
             KeyCode::Esc if row.marked => row.pr.as_ref().map(|pr| Action::Dismiss {
                 worktree,
                 number: pr.number,
             }),
             _ => None,
+        }
+    }
+
+    /// The dialog that deletes `row`. It warns on an unmerged row of the My work pane, and forces the delete after the warning or in the Reviews pane.
+    fn delete_dialog(&self, row: Row) -> Dialog {
+        let own = self.focus == Pane::Mine;
+        let merged = row.stats.as_ref().is_some_and(|stats| stats.merged);
+        let unmerged = own && !merged;
+
+        Dialog::Delete {
+            worktree: row.worktree,
+            branch: row.branch,
+            unmerged,
+            force: unmerged || !own,
         }
     }
 
@@ -256,15 +363,19 @@ fn reselect(previous: Option<Selection>, rows: &[Row]) -> Option<Selection> {
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::KeyCode::{Char, Down, Esc, Up};
+    use crossterm::event::KeyCode::{Char, Down, Enter, Esc, Up};
 
     use super::*;
-    use crate::model::{Ci, Pr, Review};
+    use crate::model::{Ci, Pr, Review, WorktreeStats};
 
     const USER: &str = "me";
 
     fn press(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn command(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::SUPER)
     }
 
     fn ctrl_c() -> KeyEvent {
@@ -341,13 +452,47 @@ mod tests {
             Char('z'),
             Char('i'),
             Char('g'),
-            Char('j'),
-            Char('t'),
+            Char('b'),
+            Char('r'),
+            Char('R'),
+            Char('d'),
+            Enter,
             Esc,
             Up,
             Down,
+            Char('j'),
+            Char('k'),
         ] {
             assert_eq!(app.key(press(code)), None, "{code:?}");
+        }
+
+        assert_eq!(app.key(command(Enter)), None);
+        assert_eq!(app.dialog(), None);
+    }
+
+    /// The unmarked row of `name` in My work, with stats that say whether its work is `merged`.
+    fn with_merged(name: &str, merged: bool) -> Row {
+        Row {
+            stats: Some(WorktreeStats {
+                path: worktree(name),
+                title: None,
+                additions: None,
+                deletions: None,
+                merged,
+            }),
+            ..row(name, None)
+        }
+    }
+
+    /// The reset of `/w/a` from `aaa` to `bbb`.
+    fn reset() -> Reset {
+        Reset {
+            worktree: worktree("a"),
+            branch: "a".to_string(),
+            upstream: "origin/a".to_string(),
+            from: "aaa".to_string(),
+            to: "bbb".to_string(),
+            target: "bbbfff".to_string(),
         }
     }
 
@@ -386,6 +531,23 @@ mod tests {
         app.key(press(Down));
         assert_eq!(app.selected(Pane::Reviews), Some(1));
         assert_eq!(app.selected(Pane::Mine), Some(1));
+    }
+
+    #[test]
+    fn j_and_k_move_like_the_arrows() {
+        let mut app = app(board(&["a", "b", "c"], &[]));
+
+        app.key(press(Char('j')));
+        app.key(press(Char('j')));
+        app.key(press(Char('j')));
+        assert_eq!(app.selected(Pane::Mine), Some(2));
+
+        app.key(press(Char('k')));
+        assert_eq!(app.selected(Pane::Mine), Some(1));
+
+        app.key(press(Char('k')));
+        app.key(press(Char('k')));
+        assert_eq!(app.selected(Pane::Mine), Some(0));
     }
 
     #[test]
@@ -492,16 +654,36 @@ mod tests {
             })
         );
         assert_eq!(
-            app.key(press(Char('j'))),
+            app.key(press(Char('b'))),
             Some(Action::Board {
                 worktree: worktree("a"),
             })
         );
         assert_eq!(
-            app.key(press(Char('t'))),
+            app.key(command(Enter)),
+            Some(Action::Board {
+                worktree: worktree("a"),
+            })
+        );
+        assert_eq!(
+            app.key(press(Enter)),
             Some(Action::Rex {
                 author: USER.to_string(),
+                row: Box::new(mine.clone()),
+            })
+        );
+        assert_eq!(
+            app.key(press(Char('r'))),
+            Some(Action::Review {
+                author: USER.to_string(),
                 row: Box::new(mine),
+            })
+        );
+        assert_eq!(
+            app.key(press(Char('R'))),
+            Some(Action::CheckBranch {
+                worktree: worktree("a"),
+                branch: "a".to_string(),
             })
         );
 
@@ -528,14 +710,21 @@ mod tests {
             })
         );
         assert_eq!(
-            app.key(press(Char('j'))),
+            app.key(press(Char('b'))),
             Some(Action::Board {
                 worktree: worktree("b"),
             })
         );
         assert_eq!(
-            app.key(press(Char('t'))),
+            app.key(press(Enter)),
             Some(Action::Rex {
+                author: "alice".to_string(),
+                row: Box::new(review.clone()),
+            })
+        );
+        assert_eq!(
+            app.key(press(Char('r'))),
+            Some(Action::Review {
                 author: "alice".to_string(),
                 row: Box::new(review),
             })
@@ -543,10 +732,128 @@ mod tests {
     }
 
     #[test]
-    fn r_refreshes_the_prs() {
+    fn command_r_refreshes_the_prs() {
         let mut app = app(board(&[], &[]));
 
-        assert_eq!(app.key(press(Char('r'))), Some(Action::RefreshPrs));
+        assert_eq!(app.key(command(Char('r'))), Some(Action::RefreshPrs));
+        assert_eq!(app.key(press(Char('r'))), None);
+    }
+
+    #[test]
+    fn d_on_my_unmerged_worktree_warns_and_forces() {
+        let mut app = app(Board {
+            mine: vec![with_merged("a", false), row("b", None)],
+            reviews: vec![],
+        });
+
+        for name in ["a", "b"] {
+            assert_eq!(app.key(press(Char('d'))), None);
+            assert_eq!(
+                app.dialog(),
+                Some(&Dialog::Delete {
+                    worktree: worktree(name),
+                    branch: name.to_string(),
+                    unmerged: true,
+                    force: true,
+                }),
+                "{name}"
+            );
+
+            app.key(press(Esc));
+            app.key(press(Down));
+        }
+    }
+
+    #[test]
+    fn d_on_my_merged_worktree_neither_warns_nor_forces() {
+        let mut app = app(Board {
+            mine: vec![with_merged("a", true)],
+            reviews: vec![],
+        });
+
+        app.key(press(Char('d')));
+
+        assert_eq!(
+            app.dialog(),
+            Some(&Dialog::Delete {
+                worktree: worktree("a"),
+                branch: "a".to_string(),
+                unmerged: false,
+                force: false,
+            })
+        );
+        assert_eq!(
+            app.key(press(Char('y'))),
+            Some(Action::Delete {
+                worktree: worktree("a"),
+                force: false,
+            })
+        );
+        assert_eq!(app.dialog(), None);
+    }
+
+    #[test]
+    fn d_on_a_review_forces_without_a_warning() {
+        let mut app = app(board(&[], &["x"]));
+        app.key(press(Char('2')));
+
+        app.key(press(Char('d')));
+
+        assert_eq!(
+            app.dialog(),
+            Some(&Dialog::Delete {
+                worktree: worktree("x"),
+                branch: "x".to_string(),
+                unmerged: false,
+                force: true,
+            })
+        );
+        assert_eq!(
+            app.key(press(Char('y'))),
+            Some(Action::Delete {
+                worktree: worktree("x"),
+                force: true,
+            })
+        );
+    }
+
+    #[test]
+    fn a_reset_outcome_opens_its_dialog_and_y_resets() {
+        let mut app = app(board(&["a"], &[]));
+
+        app.set_outcome(Outcome::ConfirmReset(reset()));
+
+        assert_eq!(app.dialog(), Some(&Dialog::Reset(reset())));
+        assert_eq!(app.key(press(Char('q'))), None);
+        assert_eq!(
+            app.key(press(Char('y'))),
+            Some(Action::ResetBranch(reset()))
+        );
+        assert_eq!(app.dialog(), None);
+    }
+
+    #[test]
+    fn a_reset_outcome_keeps_an_open_dialog() {
+        let mut app = app(board(&["a"], &[]));
+        app.key(press(Char('q')));
+
+        app.set_outcome(Outcome::ConfirmReset(reset()));
+
+        assert_eq!(app.dialog(), Some(&Dialog::Quit));
+    }
+
+    #[test]
+    fn a_notice_shows_until_the_next_key() {
+        let mut app = app(board(&["a"], &[]));
+
+        app.set_outcome(Outcome::Done);
+        assert_eq!(app.notice(), None);
+
+        app.set_outcome(Outcome::Notice("Already up to date".to_string()));
+        assert_eq!(app.notice(), Some("Already up to date"));
+
+        app.key(press(Char('x')));
+        assert_eq!(app.notice(), None);
     }
 
     #[test]
@@ -597,11 +904,12 @@ mod tests {
     fn q_asks_and_q_again_quits() {
         let mut app = app(board(&["a"], &[]));
 
-        assert!(!app.confirming_quit());
+        assert_eq!(app.dialog(), None);
 
         assert_eq!(app.key(press(Char('q'))), None);
-        assert!(app.confirming_quit());
+        assert_eq!(app.dialog(), Some(&Dialog::Quit));
 
+        assert_eq!(app.key(press(Char('y'))), None);
         assert_eq!(app.key(press(Char('q'))), Some(Action::Quit));
     }
 
@@ -617,21 +925,21 @@ mod tests {
         });
         app.key(press(Char('q')));
 
-        for code in [Char('z'), Char('t'), Char('r'), Char('2'), Down] {
+        for code in [Char('z'), Enter, Char('r'), Char('d'), Char('2'), Down] {
             assert_eq!(app.key(press(code)), None, "{code:?}");
-            assert!(app.confirming_quit());
+            assert_eq!(app.dialog(), Some(&Dialog::Quit));
         }
 
         assert_eq!(app.focus(), Pane::Mine);
         assert_eq!(app.selected(Pane::Mine), Some(0));
 
         assert_eq!(app.key(press(Char('n'))), None);
-        assert!(!app.confirming_quit());
+        assert_eq!(app.dialog(), None);
 
-        app.key(press(Char('q')));
+        app.key(press(Char('d')));
 
         assert_eq!(app.key(press(Esc)), None);
-        assert!(!app.confirming_quit());
+        assert_eq!(app.dialog(), None);
     }
 
     #[test]
@@ -705,7 +1013,7 @@ mod tests {
             assert_eq!(app.key(ctrl_c), None, "{kind:?}");
         }
 
-        assert!(!app.confirming_quit());
+        assert_eq!(app.dialog(), None);
         assert_eq!(app.selected(Pane::Mine), Some(0));
         assert_eq!(app.error(), Some("boom"));
     }

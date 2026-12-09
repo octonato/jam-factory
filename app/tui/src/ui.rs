@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The drawing of the TUI: both panes, the footer and the quit dialog.
+//! The drawing of the TUI: both panes, the footer and the dialogs.
 
 use jam_board_core::version::BUILD_VERSION;
 use ratatui::Frame;
@@ -21,31 +21,36 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Padding, Paragraph, Row as TableRow, Table, TableState};
 
-use crate::app::{App, Pane};
+use crate::app::{App, Dialog, Pane};
 use crate::board::{Row, Status};
 use crate::model::Ci;
 
 /// The keys the footer lists, with their labels.
-const KEYS: [(&str, &str); 8] = [
+const KEYS: [(&str, &str); 10] = [
     ("z", "zed"),
     ("i", "intellij"),
     ("g", "lazygit"),
-    ("t", "rex"),
-    ("j", "board"),
+    ("b", "board"),
+    ("r", "review"),
+    ("R", "refresh"),
+    ("d", "delete"),
     ("esc", "dismiss"),
-    ("r", "refresh"),
+    ("⌘r", "reload"),
     ("q", "quit"),
 ];
 
 /// The text of the quit dialog.
 const QUIT: &str = " Quit jam-board-tui?  Confirm (q), Cancel (n/Esc) ";
 
+/// The last line of the delete and reset dialogs.
+const CONFIRM: &str = " Confirm (y), Cancel (n/Esc) ";
+
 /// The color of the action mark.
 const ORANGE: Color = Color::Rgb(255, 165, 0);
 
 /// The header texts of the table columns of both panes.
-const HEADER: [&str; 9] = [
-    "", "", "Worktree", "PR", "Title", "CI", "Author", "Status", "Diff",
+const HEADER: [&str; 10] = [
+    "", "", "Worktree", "PR", "Title", "CI", "Author", "Status", "+", "−",
 ];
 
 /// The index of the worktree column in the rows of both panes.
@@ -53,6 +58,9 @@ const WORKTREE_COLUMN: usize = 2;
 
 /// The index of the title column in the rows of both panes.
 const TITLE_COLUMN: usize = 4;
+
+/// The index of the added lines column in the rows of both panes. The deleted lines column follows it.
+const ADDED_COLUMN: usize = 8;
 
 /// Draws `app` on `frame`.
 pub fn draw(frame: &mut Frame, app: &App) {
@@ -67,8 +75,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_pane(frame, app, Pane::Reviews, reviews);
     draw_footer(frame, app, footer);
 
-    if app.confirming_quit() {
-        draw_quit_dialog(frame);
+    if let Some(dialog) = app.dialog() {
+        draw_dialog(frame, dialog);
     }
 }
 
@@ -99,7 +107,11 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect) {
         return;
     }
 
-    let header: Vec<Line> = HEADER.into_iter().map(Line::raw).collect();
+    let header: Vec<Line> = HEADER
+        .into_iter()
+        .enumerate()
+        .map(|(column, text)| align(Line::raw(text), column))
+        .collect();
     let (cells, table_index) = table_rows(rows);
     let widths = widths(&header, &cells);
 
@@ -186,17 +198,33 @@ fn section_cells(org: &str, repo: &str) -> Vec<Line<'static>> {
 
 /// The cells of a worktree row, in the order of `HEADER`.
 fn row_cells(row: &Row) -> Vec<Line<'static>> {
-    vec![
-        rex_mark(row).into(),
-        mark(row).into(),
-        branch(row).into(),
-        number(row).into(),
-        row_title(row).into(),
-        ci(row).into(),
-        author(row).into(),
-        status(row).into(),
-        diff(row),
+    let (added, deleted) = diff(row);
+
+    [
+        rex_mark(row),
+        mark(row),
+        branch(row),
+        number(row),
+        row_title(row),
+        ci(row),
+        author(row),
+        status(row),
+        added,
+        deleted,
     ]
+    .into_iter()
+    .enumerate()
+    .map(|(column, span)| align(span.into(), column))
+    .collect()
+}
+
+/// `line` aligned to the right in the line count columns, else unchanged.
+fn align(line: Line<'static>, column: usize) -> Line<'static> {
+    if column >= ADDED_COLUMN {
+        line.right_aligned()
+    } else {
+        line
+    }
 }
 
 /// The column widths of a table with `header` and `rows`: each fits its widest cell, and the title column fills the rest.
@@ -283,20 +311,19 @@ fn status(row: &Row) -> Span<'static> {
     }
 }
 
-/// The added and deleted lines of `row`, or a blank.
-fn diff(row: &Row) -> Line<'static> {
+/// The added lines and the deleted lines of `row`, or two blanks.
+fn diff(row: &Row) -> (Span<'static>, Span<'static>) {
     let Some((additions, deletions)) = row.lines() else {
-        return Line::default();
+        return (Span::raw(""), Span::raw(""));
     };
 
-    Line::from(vec![
+    (
         Span::styled(format!("+{additions}"), Style::new().fg(Color::Green)),
-        Span::raw(" "),
         Span::styled(format!("−{deletions}"), Style::new().fg(Color::Red)),
-    ])
+    )
 }
 
-/// Draws the footer in `area`: the key list or the error, with the version at the right end.
+/// Draws the footer in `area`: the error, the notice or the key list, with the version at the right end.
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let version = Span::styled(
         format!(" v{BUILD_VERSION} "),
@@ -309,9 +336,10 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     ])
     .areas(area);
 
-    let line = match app.error() {
-        Some(error) => Line::styled(format!(" {error}"), Style::new().fg(Color::Red)),
-        None => keys(),
+    let line = match (app.error(), app.notice()) {
+        (Some(error), _) => Line::styled(format!(" {error}"), Style::new().fg(Color::Red)),
+        (None, Some(notice)) => Line::styled(format!(" {notice}"), Style::new().fg(Color::Green)),
+        (None, None) => keys(),
     };
 
     frame.render_widget(Paragraph::new(line), left);
@@ -334,17 +362,15 @@ fn keys() -> Line<'static> {
     Line::from(spans)
 }
 
-/// Draws the quit dialog in the center of the frame.
-fn draw_quit_dialog(frame: &mut Frame) {
-    let text = Span::styled(
-        QUIT,
-        Style::new().fg(Color::White).add_modifier(Modifier::BOLD),
-    );
+/// Draws `dialog` in the center of the frame.
+fn draw_dialog(frame: &mut Frame, dialog: &Dialog) {
+    let lines = dialog_lines(dialog);
+    let width = lines.iter().map(Line::width).max().unwrap_or(0);
 
-    let [area] = Layout::horizontal([Constraint::Length(length(text.width()) + 2)])
+    let [area] = Layout::horizontal([Constraint::Length(length(width) + 2)])
         .flex(Flex::Center)
         .areas(frame.area());
-    let [area] = Layout::vertical([Constraint::Length(3)])
+    let [area] = Layout::vertical([Constraint::Length(length(lines.len()) + 2)])
         .flex(Flex::Center)
         .areas(area);
 
@@ -353,7 +379,49 @@ fn draw_quit_dialog(frame: &mut Frame) {
         .style(Style::new().bg(Color::Black));
 
     frame.render_widget(Clear, area);
-    frame.render_widget(Paragraph::new(text).block(block), area);
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// The lines of `dialog`: its question, its warning, if any, and its confirm keys.
+fn dialog_lines(dialog: &Dialog) -> Vec<Line<'static>> {
+    let text = Style::new().fg(Color::White).add_modifier(Modifier::BOLD);
+    let warning = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
+
+    match dialog {
+        Dialog::Quit => vec![Line::styled(QUIT, text)],
+        Dialog::Delete {
+            branch, unmerged, ..
+        } => {
+            let mut lines = vec![Line::styled(
+                format!(" Delete the worktree {branch}? "),
+                text,
+            )];
+
+            if *unmerged {
+                lines.push(Line::styled(
+                    format!(" {branch} is not merged. Its work will be lost. "),
+                    warning,
+                ));
+            }
+
+            lines.push(Line::styled(CONFIRM, text));
+            lines
+        }
+        Dialog::Reset(reset) => vec![
+            Line::styled(
+                format!(
+                    " Reset {} to {} ({} -> {})? ",
+                    reset.branch, reset.upstream, reset.from, reset.to
+                ),
+                text,
+            ),
+            Line::styled(
+                " Uncommitted changes and local commits will be lost. ",
+                warning,
+            ),
+            Line::styled(CONFIRM, text),
+        ],
+    }
 }
 
 fn length(width: usize) -> u16 {
@@ -368,15 +436,18 @@ mod tests {
     use ratatui::buffer::{Buffer, Cell};
 
     use super::*;
+    use crate::app::Outcome;
     use crate::board::Board;
+    use crate::branch::Reset;
     use crate::model::{Pr, Review, WorktreeStats};
 
-    const KEY_LIST: &str =
-        "z zed  i intellij  g lazygit  t rex  j board  esc dismiss  r refresh  q quit";
+    const KEY_LIST: &str = "z zed  i intellij  g lazygit  b board  r review  R refresh  d delete  esc dismiss  ⌘r reload  q quit";
 
     const QUIT_TEXT: &str = " Quit jam-board-tui?  Confirm (q), Cancel (n/Esc) ";
 
-    const HEADERS: [&str; 7] = ["Worktree", "PR", "Title", "CI", "Author", "Status", "Diff"];
+    const HEADERS: [&str; 8] = [
+        "Worktree", "PR", "Title", "CI", "Author", "Status", "+", "−",
+    ];
 
     const USER: &str = "octonato";
 
@@ -637,13 +708,14 @@ mod tests {
             "passing",
             USER,
             "draft",
-            "+120 −12",
+            "+120",
+            "−12",
         ] {
             assert!(with_pr.contains(text), "{text} in {with_pr}");
         }
 
         let without_pr = line_with(&screen, "fix-footer");
-        for text in ["fix: footer keys", USER, "+7 −2"] {
+        for text in ["fix: footer keys", USER, "+7", "−2"] {
             assert!(without_pr.contains(text), "{text} in {without_pr}");
         }
         assert!(!without_pr.contains('#'), "{without_pr}");
@@ -733,6 +805,102 @@ mod tests {
 
         assert_eq!(column(marked, "octonato"), column(unmarked, "octonato"));
         assert_eq!(column(marked, "jb-tui"), column(unmarked, "fix-footer"));
+    }
+
+    /// The column after the end of the first `text` in `line`, counted in characters.
+    fn end(line: &str, text: &str) -> Option<usize> {
+        column(line, text).map(|start| start + text.chars().count())
+    }
+
+    #[test]
+    fn diff_columns_align_on_the_right() {
+        let screen = render(&app(Some(board())));
+
+        let header = lines_with(&screen, "Worktree")[0];
+        let jb_tui = line_with(&screen, "jb-tui");
+        let fix_footer = line_with(&screen, "fix-footer");
+        let retry_budget = line_with(&screen, "retry-budget");
+
+        let added = end(jb_tui, "+120");
+        assert_eq!(end(fix_footer, "+7"), added, "{fix_footer}");
+        assert_eq!(end(retry_budget, "+30"), added, "{retry_budget}");
+        assert_eq!(end(header, "+"), added, "{header}");
+
+        let deleted = end(jb_tui, "−12");
+        assert_eq!(end(fix_footer, "−2"), deleted, "{fix_footer}");
+        assert_eq!(end(retry_budget, "−4"), deleted, "{retry_budget}");
+        assert_eq!(end(header, "−"), deleted, "{header}");
+
+        assert_eq!(
+            column(jb_tui, "−12"),
+            added.map(|added| added + 2),
+            "{jb_tui}"
+        );
+    }
+
+    #[test]
+    fn the_delete_dialog_warns_only_when_unmerged() {
+        let mut app = app(Some(board()));
+
+        app.key(press(KeyCode::Char('d')));
+        let screen = render(&app);
+
+        assert_eq!(lines_with(&screen, "Delete the worktree jb-tui?").len(), 1);
+        assert_eq!(
+            lines_with(&screen, "jb-tui is not merged. Its work will be lost.").len(),
+            1
+        );
+        assert_eq!(lines_with(&screen, "Confirm (y), Cancel (n/Esc)").len(), 1);
+
+        app.key(press(KeyCode::Esc));
+        app.key(press(KeyCode::Down));
+        app.key(press(KeyCode::Char('d')));
+        let screen = render(&app);
+
+        assert_eq!(
+            lines_with(&screen, "Delete the worktree fix-footer?").len(),
+            1
+        );
+        assert!(lines_with(&screen, "is not merged").is_empty());
+    }
+
+    #[test]
+    fn the_reset_dialog_names_the_shas() {
+        let mut app = app(Some(board()));
+
+        app.set_outcome(Outcome::ConfirmReset(Reset {
+            worktree: "/w/jb-tui".to_string(),
+            branch: "jb-tui".to_string(),
+            upstream: "origin/jb-tui".to_string(),
+            from: "aaa1111".to_string(),
+            to: "bbb2222".to_string(),
+            target: "bbb2222fff".to_string(),
+        }));
+        let screen = render(&app);
+
+        for text in [
+            "Reset jb-tui to origin/jb-tui (aaa1111 -> bbb2222)?",
+            "Uncommitted changes and local commits will be lost.",
+            "Confirm (y), Cancel (n/Esc)",
+        ] {
+            assert_eq!(lines_with(&screen, text).len(), 1, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_notice_replaces_the_keys() {
+        let mut app = app(Some(board()));
+        app.set_outcome(Outcome::Notice(
+            "Already up to date with origin/jb-tui".to_string(),
+        ));
+
+        let footer = render(&app).last().unwrap().clone();
+
+        assert!(
+            footer.contains("Already up to date with origin/jb-tui"),
+            "{footer}"
+        );
+        assert!(!footer.contains("esc dismiss"), "{footer}");
     }
 
     #[test]
