@@ -668,6 +668,7 @@ mod tests {
                 head: Some("stale".to_string()),
                 dismissed: None,
                 ended: false,
+                own: false,
                 submitted: None,
                 acknowledged_head: None,
                 comments: None,
@@ -754,6 +755,7 @@ mod tests {
                 head: Some("reviewed".to_string()),
                 dismissed: None,
                 ended: false,
+                own: false,
                 submitted: None,
                 acknowledged_head: None,
                 comments: Some(Comments {
@@ -809,6 +811,7 @@ mod tests {
                 head: Some("new".to_string()),
                 dismissed: None,
                 ended: false,
+                own: false,
                 submitted: None,
                 acknowledged_head: None,
                 comments: None,

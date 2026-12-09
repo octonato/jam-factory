@@ -18,13 +18,12 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use jam_board_core::link::open_link;
 use jam_board_core::server::repos::{FixedRepos, RepoList, is_worktree};
 use jam_factory_store::root::resolve_repos;
 use url::Url;
 
 const USAGE: &str = "Usage: jb [dir]\n\nOpens the worktree that holds dir, or the current folder, in its own Jam Board window.";
-
-const LINK: &str = "jam-board://open";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -56,7 +55,7 @@ fn run(args: &[String]) -> Result<(), String> {
 
     let worktree = worktree_of(&FixedRepos(paths), &dir)?;
 
-    open(&link(&worktree)?)
+    open(&open_link(&worktree)?)
 }
 
 /// Returns the top folder of the git worktree that holds `dir`, when it is a linked worktree of `repos`.
@@ -82,18 +81,6 @@ fn worktree_of(repos: &dyn RepoList, dir: &Path) -> Result<PathBuf, String> {
     }
 
     Ok(top)
-}
-
-/// Returns the `jam-board://open?path=…` link to the worktree at `path`.
-fn link(path: &Path) -> Result<Url, String> {
-    let path = path
-        .to_str()
-        .ok_or_else(|| format!("{} is not valid UTF-8", path.display()))?;
-
-    let mut url = Url::parse(LINK).map_err(|e| e.to_string())?;
-    url.query_pairs_mut().append_pair("path", path);
-
-    Ok(url)
 }
 
 /// Opens `url` with the macOS `open` command.
@@ -189,16 +176,5 @@ mod tests {
         assert!(worktree_of(&listed, &main).is_err());
         assert!(worktree_of(&unlisted, &linked).is_err());
         assert!(worktree_of(&listed, plain.path()).is_err());
-    }
-
-    #[test]
-    fn the_link_carries_the_encoded_path() {
-        let url = link(Path::new("/a/feature x+y")).unwrap();
-
-        assert_eq!(url.as_str(), "jam-board://open?path=%2Fa%2Ffeature+x%2By");
-        assert_eq!(
-            url.query_pairs().find(|(key, _)| key == "path").unwrap().1,
-            "/a/feature x+y"
-        );
     }
 }

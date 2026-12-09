@@ -89,3 +89,13 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 **Jump pop-up**: The pop-up of ⇧⌘B, ⇧⌘W and ⇧⌘T. Its Branches, Worktrees and Terminals tabs list the pages to jump to.
 
 **GitHub pop-up**: The pop-up of ⇧⌘G over a GitHub view. It checks out a PR, starts work on an issue or loads a repo page.
+
+**Jam Board TUI**: The terminal app `jam-board-tui`. It shows my worktrees and the PRs I review, and opens them in my tools.
+
+**My work pane**: The top pane of the Jam Board TUI. It lists my worktrees, with or without a PR.
+
+**Reviews pane**: The bottom pane of the Jam Board TUI. It lists the worktrees that hold other people's PRs.
+
+**Action mark**: The orange dot on a Jam Board TUI row that needs action. On my PR, someone else reviewed or commented. On a PR I review, the author pushed commits or someone commented.
+
+**Own-PR watch**: The server's record of my open PR in a linked worktree. It notes reviews and comments by other people since my last dismissal.

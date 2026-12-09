@@ -923,6 +923,7 @@ mod tests {
                 head: Some("aaa".to_string()),
                 dismissed: None,
                 ended: false,
+                own: false,
                 submitted: None,
                 acknowledged_head: None,
                 comments: None,
@@ -964,6 +965,7 @@ mod tests {
                 head: Some("aaa".to_string()),
                 dismissed: None,
                 ended: false,
+                own: false,
                 submitted: Some(crate::server::watch::Submission {
                     review: 7,
                     posted: "2026-12-05T18:02:11Z".to_string(),
@@ -1013,6 +1015,7 @@ mod tests {
                 head: Some("bbb".to_string()),
                 dismissed: None,
                 ended: false,
+                own: false,
                 submitted: None,
                 acknowledged_head: None,
                 comments: None,

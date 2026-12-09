@@ -129,7 +129,7 @@ mise install
 just install
 ```
 
-`just install` builds Jam Board, `jam-factory-mcp`, `jam-factory-server` and `jb`. It copies the three binaries to `~/.local/bin`, which must be on your `PATH`.
+`just install` builds Jam Board, `jam-factory-mcp`, `jam-factory-server`, `jb` and `jam-board-tui`. It copies the four binaries to `~/.local/bin`, which must be on your `PATH`.
 
 `just install` also installs a launchd agent that keeps `jam-factory-server` running on port 8731. Jam Board and the editors read sessions from `jam-factory-server`. Jam Board shows an error when `jam-factory-server` is down. The log is `~/.jam-factory/logs/server.log`.
 
@@ -137,7 +137,7 @@ To install one part, run one of these recipes. Each runs the gates first, like `
 
 | Recipe | What it installs |
 |---|---|
-| `just install-board` | Jam Board and `jb`. It leaves the server agent running, so open agent sessions keep their MCP connection. |
+| `just install-board` | Jam Board, `jb` and `jam-board-tui`. It leaves the server agent running, so open agent sessions keep their MCP connection. |
 | `just install-mcp` | `jam-factory-mcp`. It then restarts the server agent, which starts the new HTTP MCP. |
 | `just install-server` | `jam-factory-server` and its launchd agent. It then reloads the agent. |
 

@@ -26,10 +26,10 @@ test:
 # Run the full CI quality-gate set: fmt, clippy, test.
 build: check test
 
-# Run the gates, then install Jam Board, both servers and jb.
+# Run the gates, then install Jam Board, both servers, jb and jam-board-tui.
 install: build deploy
 
-# Run the gates, then install Jam Board and jb.
+# Run the gates, then install Jam Board, jb and jam-board-tui.
 install-board: build deploy-board
     just clean
 
@@ -41,12 +41,12 @@ install-mcp: build deploy-mcp restart-server
 install-server: build deploy-server
     just clean
 
-# Install Jam Board, both servers and jb, then clean the target directory.
+# Install Jam Board, both servers, jb and jam-board-tui, then clean the target directory.
 [private]
 deploy: deploy-board deploy-mcp deploy-server
     just clean
 
-# Copy the app bundle to /Applications and jb to ~/.local/bin.
+# Copy the app bundle to /Applications, and jb and jam-board-tui to ~/.local/bin.
 [private]
 deploy-board:
     #!/usr/bin/env bash
@@ -73,6 +73,10 @@ deploy-board:
     mkdir -p "$HOME/.local/bin"
     rm -f "$HOME/.local/bin/jb"
     cp target/release/jb "$HOME/.local/bin/"
+
+    cargo build --release -p jam-board-tui
+    rm -f "$HOME/.local/bin/jam-board-tui"
+    cp target/release/jam-board-tui "$HOME/.local/bin/"
 
 # Copy jam-factory-mcp to ~/.local/bin.
 [private]
