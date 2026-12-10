@@ -146,7 +146,10 @@ pub fn get_with(
 
     match segments(target)[..] {
         ["", "api", "repos", "github"] => {
-            json_response(&json!(fetch(&main, runner, prs, cache, now)))
+            let user = repos.github_user().ok().flatten();
+            let reply = fetch(&main, user.as_deref(), runner, prs, cache, now);
+
+            json_response(&json!(reply))
         }
         ["", "api", "repos", "github", "cached"] => json_response(&json!(cache.get(&main.path))),
         _ => Response::error(404),
@@ -178,15 +181,17 @@ pub fn poll(
 }
 
 /// Fetches and caches the GitHub data of `main`, listing its PRs with `gh pr list`.
+/// `user` is the GitHub user whose review requests count.
 fn fetch(
     main: &Repo,
+    user: Option<&str>,
     runner: &dyn Runner,
     prs: &PrCache,
     cache: &GithubCache,
     now: &dyn Fn() -> String,
 ) -> RepoGithub {
     fetch_with(&main.path, runner, cache, now, || {
-        prs::list_prs(main, runner, prs).map(|listed| listed.len())
+        prs::list_prs(main, user, runner, prs).map(|listed| listed.len())
     })
 }
 
@@ -681,7 +686,7 @@ mod tests {
 
         prs.store(
             &main.to_string_lossy(),
-            &prs::parse_prs(&listing.to_string()).unwrap(),
+            &prs::parse_prs(&listing.to_string(), None).unwrap(),
         );
 
         poll(&repos, &runner, &prs, &cache, &now);
@@ -715,7 +720,7 @@ mod tests {
 
         prs.store(
             &main.to_string_lossy(),
-            &prs::parse_prs(&listing.to_string()).unwrap(),
+            &prs::parse_prs(&listing.to_string(), None).unwrap(),
         );
         cache.store(&main.to_string_lossy(), &cached);
 

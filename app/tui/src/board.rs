@@ -47,7 +47,7 @@ pub enum Status {
     Draft,
     /// The open PR is approved.
     Approved,
-    /// The open PR has an open review request.
+    /// The open PR has an open review request for the configured GitHub user.
     ReviewRequested,
     /// Any other open PR.
     ToReview,

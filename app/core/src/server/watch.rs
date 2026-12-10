@@ -545,7 +545,7 @@ impl Watches {
     /// Watches the own PRs of `user` in `main`. Stores the GitHub head of each PR with a live watch.
     /// Ends the watches of merged or closed PRs.
     fn poll_main(&self, main: &Repo, user: Option<&str>, runner: &dyn Runner, cache: &PrCache) {
-        let Ok(prs) = list_prs(main, runner, cache) else {
+        let Ok(prs) = list_prs(main, user, runner, cache) else {
             return;
         };
 

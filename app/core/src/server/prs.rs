@@ -26,7 +26,6 @@ use std::process::Command;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use jam_factory_store::git::GitMode;
-use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -202,9 +201,16 @@ struct ListedPr {
     #[serde(default)]
     latest_reviews: Vec<ListedReview>,
     #[serde(default)]
-    review_requests: Vec<IgnoredAny>,
+    review_requests: Vec<ReviewRequest>,
     #[serde(default)]
     state: Option<String>,
+}
+
+/// A pending review request in the `reviewRequests` of `gh pr list`: a user with a login, or a team without one.
+#[derive(Deserialize)]
+struct ReviewRequest {
+    #[serde(default)]
+    login: Option<String>,
 }
 
 /// A check run or a commit status in the `statusCheckRollup` of `gh pr list`.
@@ -331,66 +337,83 @@ impl Head {
     }
 }
 
-impl From<ListedPr> for Pr {
-    fn from(mut pr: ListedPr) -> Pr {
-        pr.latest_reviews.retain(|review| review.state != "PENDING");
+impl ListedPr {
+    /// Whether the pull request has a pending review request for the GitHub user `user`.
+    fn requests_review_of(&self, user: Option<&str>) -> bool {
+        let Some(user) = user else {
+            return false;
+        };
 
-        let ci = ci_state(&pr.status_check_rollup);
-        let review = review_state(pr.review_decision.as_deref(), &pr.latest_reviews);
-        let review_requested = !pr.review_requests.is_empty();
+        self.review_requests.iter().any(|request| {
+            request
+                .login
+                .as_deref()
+                .is_some_and(|login| login.eq_ignore_ascii_case(user))
+        })
+    }
+}
 
-        let reviewers = pr
-            .latest_reviews
-            .into_iter()
-            .map(|listed| Reviewer {
-                login: listed
-                    .author
-                    .map_or_else(|| GHOST.to_string(), |author| author.login),
-                state: listed.state.to_lowercase().replace('_', " "),
-            })
-            .collect();
+/// The open pull request of `pr`, with `review_requested` set for the GitHub user `user`.
+fn open_pr(mut pr: ListedPr, user: Option<&str>) -> Pr {
+    pr.latest_reviews.retain(|review| review.state != "PENDING");
 
-        Pr {
-            number: pr.number,
-            title: pr.title,
-            author: pr
+    let ci = ci_state(&pr.status_check_rollup);
+    let review = review_state(pr.review_decision.as_deref(), &pr.latest_reviews);
+    let review_requested = pr.requests_review_of(user);
+
+    let reviewers = pr
+        .latest_reviews
+        .into_iter()
+        .map(|listed| Reviewer {
+            login: listed
                 .author
                 .map_or_else(|| GHOST.to_string(), |author| author.login),
-            base: pr.base_ref_name,
-            branch: pr.head.local_branch(),
-            head: pr.head_ref_oid,
-            draft: pr.is_draft,
-            additions: pr.additions,
-            deletions: pr.deletions,
-            url: pr.url,
-            ci,
-            review,
-            reviewers,
-            review_requested,
-        }
+            state: listed.state.to_lowercase().replace('_', " "),
+        })
+        .collect();
+
+    Pr {
+        number: pr.number,
+        title: pr.title,
+        author: pr
+            .author
+            .map_or_else(|| GHOST.to_string(), |author| author.login),
+        base: pr.base_ref_name,
+        branch: pr.head.local_branch(),
+        head: pr.head_ref_oid,
+        draft: pr.is_draft,
+        additions: pr.additions,
+        deletions: pr.deletions,
+        url: pr.url,
+        ci,
+        review,
+        reviewers,
+        review_requested,
     }
 }
 
 /// The pull requests in the `gh pr list` output `json` without bot authors, the last updated first.
-pub fn parse_prs(json: &str) -> Result<Vec<Pr>, String> {
+/// `user` is the GitHub user whose review requests count.
+pub fn parse_prs(json: &str, user: Option<&str>) -> Result<Vec<Pr>, String> {
     let mut listed: Vec<ListedPr> = serde_json::from_str(json)
         .map_err(|error| format!("Cannot parse the gh pr list output: {error}"))?;
 
     listed.retain(|pr| !pr.author.as_ref().is_some_and(|author| author.is_bot));
     listed.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
 
-    Ok(listed.into_iter().map(Pr::from).collect())
+    Ok(listed.into_iter().map(|pr| open_pr(pr, user)).collect())
 }
 
 /// The pull request in the `gh pr view` output `json`, or `None` when it is not open or has a bot author.
-fn parse_open_pr(json: &str) -> Result<Option<Pr>, String> {
+/// `user` is the GitHub user whose review requests count.
+fn parse_open_pr(json: &str, user: Option<&str>) -> Result<Option<Pr>, String> {
     let pr: ListedPr = serde_json::from_str(json)
         .map_err(|error| format!("Cannot parse the gh pr view output: {error}"))?;
 
     let open = pr.state.as_deref() == Some("OPEN");
     let bot = pr.author.as_ref().is_some_and(|author| author.is_bot);
 
-    Ok((open && !bot).then(|| Pr::from(pr)))
+    Ok((open && !bot).then(|| open_pr(pr, user)))
 }
 
 /// The pull request to check out in the `gh pr view` output `json`.
@@ -467,16 +490,25 @@ pub fn get_with(
         return Response::error(404);
     };
 
+    let user = repos.github_user().ok().flatten();
+    let user = user.as_deref();
+
     match (&route[..], number) {
-        (["", "api", "prs"], _) => list(&main, runner, cache),
+        (["", "api", "prs"], _) => list(&main, user, runner, cache),
         (["", "api", "prs", "cached"], _) => cached(&main, cache),
-        (["", "api", "prs", "view"], Some(number)) => view(&main, number, runner, cache),
+        (["", "api", "prs", "view"], Some(number)) => view(&main, number, user, runner, cache),
         _ => Response::error(404),
     }
 }
 
 /// Lists the open pull requests of `main` with `gh pr list` and caches them on success.
-pub fn list_prs(main: &Repo, runner: &dyn Runner, cache: &PrCache) -> Result<Vec<Pr>, String> {
+/// `user` is the GitHub user whose review requests count.
+pub fn list_prs(
+    main: &Repo,
+    user: Option<&str>,
+    runner: &dyn Runner,
+    cache: &PrCache,
+) -> Result<Vec<Pr>, String> {
     let args = [
         "pr",
         "list",
@@ -490,7 +522,7 @@ pub fn list_prs(main: &Repo, runner: &dyn Runner, cache: &PrCache) -> Result<Vec
 
     let prs = runner
         .run(Path::new(&main.path), "gh", &args)
-        .and_then(|json| parse_prs(&json))?;
+        .and_then(|json| parse_prs(&json, user))?;
 
     cache.store(&main.path, &prs);
 
@@ -498,8 +530,8 @@ pub fn list_prs(main: &Repo, runner: &dyn Runner, cache: &PrCache) -> Result<Vec
 }
 
 /// The open pull requests of `main`, listed with `list_prs`.
-fn list(main: &Repo, runner: &dyn Runner, cache: &PrCache) -> Response {
-    let reply = match list_prs(main, runner, cache) {
+fn list(main: &Repo, user: Option<&str>, runner: &dyn Runner, cache: &PrCache) -> Response {
+    let reply = match list_prs(main, user, runner, cache) {
         Ok(prs) => json!({ "error": null, "prs": prs }),
         Err(error) => json!({ "error": error, "prs": [] }),
     };
@@ -513,14 +545,20 @@ fn cached(main: &Repo, cache: &PrCache) -> Response {
 }
 
 /// Reads the PR `number` of `main` with `gh pr view` and updates the cache, with `pr: null` when it is no longer open.
-fn view(main: &Repo, number: u64, runner: &dyn Runner, cache: &PrCache) -> Response {
+fn view(
+    main: &Repo,
+    number: u64,
+    user: Option<&str>,
+    runner: &dyn Runner,
+    cache: &PrCache,
+) -> Response {
     let number_arg = number.to_string();
     let fields = format!("{LIST_FIELDS},state");
     let args = ["pr", "view", &number_arg, "--json", &fields];
 
     let pr = runner
         .run(Path::new(&main.path), "gh", &args)
-        .and_then(|json| parse_open_pr(&json));
+        .and_then(|json| parse_open_pr(&json, user));
 
     let reply = match pr {
         Ok(pr) => {
@@ -771,7 +809,10 @@ mod tests {
             json!({ "statusCheckRollup": checks }),
         );
 
-        parse_prs(&json!([pr]).to_string()).unwrap().remove(0).ci
+        parse_prs(&json!([pr]).to_string(), None)
+            .unwrap()
+            .remove(0)
+            .ci
     }
 
     /// The `gh pr view` head of a PR on `branch` in the repository of `owner`, cross-repo when `cross`.
@@ -1006,7 +1047,7 @@ esac
             listed(2, alice, 2),
         ]);
 
-        let prs = parse_prs(&json.to_string()).unwrap();
+        let prs = parse_prs(&json.to_string(), None).unwrap();
 
         assert_eq!(numbers(&prs), [3, 2, 1]);
         assert_eq!(
@@ -1087,7 +1128,7 @@ esac
             entry(7, "CHANGES_REQUESTED", json!([])),
         ]);
 
-        let prs = parse_prs(&json.to_string()).unwrap();
+        let prs = parse_prs(&json.to_string(), None).unwrap();
         let reviews: Vec<(u64, Review)> = prs.iter().map(|pr| (pr.number, pr.review)).collect();
 
         assert_eq!(
@@ -1114,11 +1155,10 @@ esac
                     review("carol", "PENDING"),
                     { "author": null, "state": "COMMENTED" },
                 ],
-                "reviewRequests": [{ "__typename": "Team", "name": "core", "slug": "core" }],
             }),
         );
 
-        let prs = parse_prs(&json!([pr]).to_string()).unwrap();
+        let prs = parse_prs(&json!([pr]).to_string(), None).unwrap();
 
         assert_eq!(
             prs[0].reviewers,
@@ -1133,7 +1173,36 @@ esac
                 },
             ]
         );
-        assert!(prs[0].review_requested);
+    }
+
+    #[test]
+    fn review_requested_needs_a_request_for_the_user() {
+        let alice = json!({ "login": "alice" });
+        let team = json!({ "__typename": "Team", "name": "core", "slug": "core" });
+        let user = |login: &str| json!({ "__typename": "User", "login": login });
+        let entry = |number, requests: Value| {
+            with_fields(
+                listed(number, alice.clone(), number as u32),
+                json!({ "reviewRequests": requests }),
+            )
+        };
+        let json = json!([
+            entry(1, json!([])),
+            entry(2, json!([team])),
+            entry(3, json!([user("bob")])),
+            entry(4, json!([team, user("me")])),
+            entry(5, json!([user("Me")])),
+        ]);
+        let requested = |user: Option<&str>| {
+            let prs = parse_prs(&json.to_string(), user).unwrap();
+            prs.iter()
+                .filter(|pr| pr.review_requested)
+                .map(|pr| pr.number)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(requested(Some("me")), [5, 4]);
+        assert_eq!(requested(None), Vec::<u64>::new());
     }
 
     #[test]
@@ -1143,7 +1212,7 @@ esac
             json!({ "reviewDecision": "CHANGES_REQUESTED", "statusCheckRollup": [check_run("IN_PROGRESS", "")] }),
         );
 
-        let prs = parse_prs(&json!([pr]).to_string()).unwrap();
+        let prs = parse_prs(&json!([pr]).to_string(), None).unwrap();
         let value = serde_json::to_value(&prs[0]).unwrap();
 
         assert_eq!(value["ci"], "pending");
@@ -1160,7 +1229,7 @@ esac
             listed(3, json!({ "login": "bob", "is_bot": false }), 3),
         ]);
 
-        let prs = parse_prs(&json.to_string()).unwrap();
+        let prs = parse_prs(&json.to_string(), None).unwrap();
 
         assert_eq!(numbers(&prs), [3, 2]);
     }
@@ -1169,7 +1238,7 @@ esac
     fn null_author_is_ghost() {
         let json = json!([listed(1, Value::Null, 1)]);
 
-        let prs = parse_prs(&json.to_string()).unwrap();
+        let prs = parse_prs(&json.to_string(), None).unwrap();
 
         assert_eq!(prs[0].author, "ghost");
     }
@@ -1193,7 +1262,7 @@ esac
             with_fields(listed(4, alice, 1), head("patch-1", Value::Null, true)),
         ]);
 
-        let prs = parse_prs(&json.to_string()).unwrap();
+        let prs = parse_prs(&json.to_string(), None).unwrap();
         let branches: Vec<&str> = prs.iter().map(|pr| pr.branch.as_str()).collect();
 
         assert_eq!(
@@ -1210,7 +1279,7 @@ esac
             listed(2, alice, 1),
         ]);
 
-        let prs = parse_prs(&json.to_string()).unwrap();
+        let prs = parse_prs(&json.to_string(), None).unwrap();
 
         assert_eq!(prs[0].head, "bbb");
         assert_eq!(prs[1].head, "");
@@ -1224,7 +1293,7 @@ esac
     #[test]
     fn wrong_shape_is_an_error() {
         for json in ["{}", r#"[{"number": 1}]"#, "not json"] {
-            assert!(parse_prs(json).is_err(), "{json}");
+            assert!(parse_prs(json, None).is_err(), "{json}");
         }
     }
 
@@ -1451,7 +1520,7 @@ esac
         let bot = json!({ "login": "dependabot", "is_bot": true });
         let json = with_fields(listed(5, bot, 1), json!({ "state": "OPEN" }));
 
-        assert_eq!(parse_open_pr(&json.to_string()), Ok(None));
+        assert_eq!(parse_open_pr(&json.to_string(), None), Ok(None));
     }
 
     #[test]
@@ -1469,6 +1538,40 @@ esac
 
         assert_eq!(reply["pr"]["number"], 12);
         assert_eq!(cache.list(&main.to_string_lossy()), None);
+    }
+
+    /// The main checkouts at its paths, with the GitHub user `me`.
+    struct MyRepos(Vec<PathBuf>);
+
+    impl RepoList for MyRepos {
+        fn paths(&self) -> Result<Vec<PathBuf>, String> {
+            Ok(self.0.clone())
+        }
+
+        fn github_user(&self) -> Result<Option<String>, String> {
+            Ok(Some("me".to_string()))
+        }
+    }
+
+    #[test]
+    fn the_routes_match_review_requests_to_the_configured_user() {
+        let main = PathBuf::from("/s/o/r/main");
+        let alice = json!({ "login": "alice" });
+        let requests = json!({ "reviewRequests": [{ "__typename": "User", "login": "me" }] });
+        let pr = with_fields(listed(12, alice, 1), requests);
+        let viewed = with_fields(pr.clone(), json!({ "state": "OPEN" }));
+        let replies = || vec![Ok(json!([pr]).to_string()), Ok(viewed.to_string())];
+        let requested = |repos: &dyn RepoList| {
+            let runner = StubRunner::new(replies());
+            let cache = PrCache::default();
+            let listed = body(&get_with(repos, &prs_target(&main), &runner, &cache));
+            let viewed = body(&get_with(repos, &view_target(&main, 12), &runner, &cache));
+
+            [&listed["prs"][0], &viewed["pr"]].map(|pr| pr["reviewRequested"].clone())
+        };
+
+        assert_eq!(requested(&MyRepos(vec![main.clone()])), [true, true]);
+        assert_eq!(requested(&FixedRepos(vec![main.clone()])), [false, false]);
     }
 
     #[test]

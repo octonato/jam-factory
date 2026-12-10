@@ -87,7 +87,7 @@ pub struct Pr {
     pub review: Review,
     pub additions: u64,
     pub deletions: u64,
-    /// Whether the PR has an open review request.
+    /// Whether the PR has an open review request for the configured GitHub user.
     #[serde(default)]
     pub review_requested: bool,
 }
