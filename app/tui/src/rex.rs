@@ -113,6 +113,15 @@ pub fn last_segment(branch: &str) -> &str {
     branch.rsplit('/').next().unwrap_or(branch)
 }
 
+/// Whether the session label `label` names a worktree of `org/repo`.
+pub fn in_repo(label: &str, org: &str, repo: &str) -> bool {
+    label
+        .split_once('@')
+        .and_then(|(_, rest)| rest.strip_prefix(org)?.strip_prefix('/'))
+        .and_then(|rest| rest.strip_prefix(repo)?.strip_prefix('/'))
+        .is_some()
+}
+
 /// The labels of the Rex sessions. Sessions without a label are skipped. A missing Rex server is not started.
 pub fn session_labels(runner: &dyn Runner) -> Result<HashSet<String>, String> {
     let reply: Sessions = call_with(runner, "session.list", json!({}), &[NO_AUTOSTART])?;
@@ -378,6 +387,16 @@ mod tests {
         assert_eq!(label("me", "o", "r", "a/b/feat"), "me@o/r/feat");
         assert_eq!(label("me", "o", "r", "feat"), "me@o/r/feat");
         assert_eq!(label("me", "o", "r", "1234567"), "me@o/r/1234567");
+    }
+
+    #[test]
+    fn in_repo_matches_the_org_and_the_repo() {
+        assert!(in_repo("me@o/r/feat", "o", "r"));
+        assert!(in_repo("alice@o/r/x", "o", "r"));
+        assert!(!in_repo("me@o/rx/feat", "o", "r"));
+        assert!(!in_repo("me@ox/r/feat", "o", "r"));
+        assert!(!in_repo("me@o/r", "o", "r"));
+        assert!(!in_repo("o/r/feat", "o", "r"));
     }
 
     #[test]

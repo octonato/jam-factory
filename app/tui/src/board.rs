@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The rows of both panes. Built from the repos, their open PRs, the worktree stats, the marks and the Rex session labels.
+//! The rows of the three panes. Built from the repos, their open PRs, the worktree stats, the GitHub data, the marks and the Rex session labels.
 
 use std::collections::{HashMap, HashSet};
 
-use crate::model::{Mark, Marks, Pr, Repo, Review, Worktree, WorktreeStats};
+use crate::model::{Mark, Marks, Pr, Repo, RepoGithub, Review, Worktree, WorktreeStats};
 use crate::rex;
 
 /// A linked worktree with the open PR its branch holds, if any.
@@ -24,6 +24,8 @@ use crate::rex;
 pub struct Row {
     /// The worktree path.
     pub worktree: String,
+    /// The path of the main checkout.
+    pub main: String,
     pub org: String,
     pub repo: String,
     /// The worktree's branch, or its short sha when HEAD is detached.
@@ -53,6 +55,19 @@ pub enum Status {
     Merged,
 }
 
+/// The status of the open PR `pr`.
+pub fn pr_status(pr: &Pr) -> Status {
+    if pr.draft {
+        Status::Draft
+    } else if pr.review == Review::Approved {
+        Status::Approved
+    } else if pr.review_requested {
+        Status::ReviewRequested
+    } else {
+        Status::ToReview
+    }
+}
+
 impl Row {
     /// The PR status of the row, or `None` without an open PR and without merged work.
     pub fn status(&self) -> Option<Status> {
@@ -62,17 +77,7 @@ impl Row {
             return merged.then_some(Status::Merged);
         };
 
-        let status = if pr.draft {
-            Status::Draft
-        } else if pr.review == Review::Approved {
-            Status::Approved
-        } else if pr.review_requested {
-            Status::ReviewRequested
-        } else {
-            Status::ToReview
-        };
-
-        Some(status)
+        Some(pr_status(pr))
     }
 
     /// The PR title, else the stats title.
@@ -96,18 +101,82 @@ impl Row {
     }
 }
 
-/// The rows of the My work pane and of the Reviews pane.
+/// The main branch of a repo, with its counts and its open PRs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepoRow {
+    /// The path of the main checkout.
+    pub main: String,
+    pub org: String,
+    pub repo: String,
+    /// The config name, else the GitHub name, else the repo name.
+    pub name: String,
+    /// The open PRs, or `None` before the first listing.
+    pub prs: Option<Vec<Pr>>,
+    /// The number of linked worktrees.
+    pub worktrees: usize,
+    /// The branches of the linked worktrees.
+    pub branches: HashSet<String>,
+    /// The number of Rex sessions of the repo.
+    pub terminals: usize,
+    pub version: Option<String>,
+}
+
+/// A selectable line of a pane: the main line of a repo, or a worktree row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Item<'a> {
+    Main(&'a RepoRow),
+    Worktree(&'a Row),
+}
+
+impl Item<'_> {
+    /// The path of the main checkout of a main line, else of the worktree.
+    pub fn path(&self) -> &str {
+        match self {
+            Item::Main(repo) => &repo.main,
+            Item::Worktree(row) => &row.worktree,
+        }
+    }
+}
+
+/// The rows of the Own work, Reviews and Repos panes.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Board {
     pub mine: Vec<Row>,
     pub reviews: Vec<Row>,
+    pub repos: Vec<RepoRow>,
 }
 
-/// Builds the board from the linked worktrees of `repos`, their PRs in `prs`, their `stats` keyed by worktree path, the `marks` and the Rex session labels in `rex`.
+impl Board {
+    /// The repo row of the main checkout `main`.
+    pub fn repo(&self, main: &str) -> Option<&RepoRow> {
+        self.repos.iter().find(|repo| repo.main == main)
+    }
+
+    /// The lines of `rows`, with the main line of each repo before its rows.
+    pub fn items<'a>(&'a self, rows: &'a [Row]) -> Vec<Item<'a>> {
+        let mut items = Vec::with_capacity(rows.len());
+        let mut section = None;
+
+        for row in rows {
+            if section != Some(row.main.as_str()) {
+                section = Some(row.main.as_str());
+                items.extend(self.repo(&row.main).map(Item::Main));
+            }
+
+            items.push(Item::Worktree(row));
+        }
+
+        items
+    }
+}
+
+/// Builds the board from the linked worktrees of `repos`, their PRs in `prs`, their `stats` keyed by worktree path,
+/// the `github` data keyed by main checkout path, the `marks` and the Rex session labels in `rex`.
 pub fn build(
     repos: &[Repo],
     prs: &HashMap<String, Vec<Pr>>,
     stats: &HashMap<String, WorktreeStats>,
+    github: &HashMap<String, RepoGithub>,
     marks: &Marks,
     rex: &HashSet<String>,
     user: &str,
@@ -115,6 +184,13 @@ pub fn build(
     let mut board = Board::default();
 
     for repo in repos.iter().filter(|repo| repo.error.is_none()) {
+        board.repos.push(repo_row(
+            repo,
+            prs.get(&repo.path),
+            github.get(&repo.path),
+            rex,
+        ));
+
         let open = prs.get(&repo.path).map_or(&[][..], Vec::as_slice);
 
         let mut rows: Vec<Row> = repo
@@ -139,6 +215,46 @@ pub fn build(
     }
 
     board
+}
+
+/// The repo row of `repo`, with its open PRs in `prs`, its `github` data and its sessions in `rex`.
+fn repo_row(
+    repo: &Repo,
+    prs: Option<&Vec<Pr>>,
+    github: Option<&RepoGithub>,
+    rex: &HashSet<String>,
+) -> RepoRow {
+    let linked: Vec<&Worktree> = repo
+        .worktrees
+        .iter()
+        .filter(|worktree| worktree.path != repo.path)
+        .collect();
+
+    let name = repo
+        .name
+        .clone()
+        .or_else(|| github.and_then(|github| github.name.clone()))
+        .unwrap_or_else(|| repo.repo.clone());
+
+    let terminals = rex
+        .iter()
+        .filter(|label| rex::in_repo(label, &repo.org, &repo.repo))
+        .count();
+
+    RepoRow {
+        main: repo.path.clone(),
+        org: repo.org.clone(),
+        repo: repo.repo.clone(),
+        name,
+        prs: prs.cloned(),
+        worktrees: linked.len(),
+        branches: linked
+            .iter()
+            .filter_map(|worktree| worktree.branch.clone())
+            .collect(),
+        terminals,
+        version: github.and_then(|github| github.version.clone()),
+    }
 }
 
 /// The unmarked row for `worktree` in `repo`, with the first PR in `open` on the worktree's branch, the worktree's entry of `stats`, and whether `rex` holds the row's label.
@@ -170,6 +286,7 @@ fn row(
 
     Row {
         worktree: worktree.path.clone(),
+        main: repo.path.clone(),
         org: repo.org.clone(),
         repo: repo.repo.clone(),
         branch,
@@ -203,6 +320,7 @@ mod tests {
             org: org.to_string(),
             repo: name.to_string(),
             path: main(org, name),
+            name: None,
             error: None,
             worktrees,
         }
@@ -281,6 +399,7 @@ mod tests {
 
         Row {
             worktree: worktree.to_string(),
+            main: main("o", "r"),
             org: "o".to_string(),
             repo: "r".to_string(),
             branch: branch.to_string(),
@@ -306,21 +425,20 @@ mod tests {
             &repos,
             &prs,
             &HashMap::new(),
+            &HashMap::new(),
             &Marks::default(),
             &HashSet::new(),
             USER,
         );
 
         assert_eq!(
-            board,
-            Board {
-                mine: vec![
-                    row("/w/a", "a", None),
-                    row("/w/b", "b", Some(pr(1, USER, "b"))),
-                ],
-                reviews: vec![],
-            }
+            board.mine,
+            vec![
+                row("/w/a", "a", None),
+                row("/w/b", "b", Some(pr(1, USER, "b"))),
+            ]
         );
+        assert!(board.reviews.is_empty());
     }
 
     #[test]
@@ -332,17 +450,16 @@ mod tests {
             &repos,
             &prs,
             &HashMap::new(),
+            &HashMap::new(),
             &Marks::default(),
             &HashSet::new(),
             USER,
         );
 
+        assert!(board.mine.is_empty());
         assert_eq!(
-            board,
-            Board {
-                mine: vec![],
-                reviews: vec![row("/w/f", "alice/f", Some(pr(2, "alice", "alice/f")))],
-            }
+            board.reviews,
+            vec![row("/w/f", "alice/f", Some(pr(2, "alice", "alice/f")))]
         );
     }
 
@@ -355,18 +472,14 @@ mod tests {
             &repos,
             &prs,
             &HashMap::new(),
+            &HashMap::new(),
             &Marks::default(),
             &HashSet::new(),
             USER,
         );
 
-        assert_eq!(
-            board,
-            Board {
-                mine: vec![row("/w/d", "1234567", None)],
-                reviews: vec![],
-            }
-        );
+        assert_eq!(board.mine, vec![row("/w/d", "1234567", None)]);
+        assert!(board.reviews.is_empty());
     }
 
     #[test]
@@ -379,6 +492,7 @@ mod tests {
 
         let board = build(
             &repos,
+            &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
             &Marks::default(),
@@ -405,6 +519,7 @@ mod tests {
         let board = build(
             &repos,
             &prs,
+            &HashMap::new(),
             &HashMap::new(),
             &Marks::default(),
             &HashSet::new(),
@@ -458,6 +573,7 @@ mod tests {
             &repos,
             &prs,
             &HashMap::new(),
+            &HashMap::new(),
             &Marks::default(),
             &HashSet::new(),
             USER,
@@ -505,7 +621,15 @@ mod tests {
             ],
         };
 
-        let board = build(&repos, &prs, &HashMap::new(), &marks, &HashSet::new(), USER);
+        let board = build(
+            &repos,
+            &prs,
+            &HashMap::new(),
+            &HashMap::new(),
+            &marks,
+            &HashSet::new(),
+            USER,
+        );
 
         let marked = |rows: &[Row]| -> Vec<(String, bool)> {
             rows.iter()
@@ -545,6 +669,7 @@ mod tests {
         let board = build(
             &repos,
             &prs,
+            &HashMap::new(),
             &HashMap::new(),
             &Marks::default(),
             &HashSet::new(),
@@ -674,7 +799,15 @@ mod tests {
             .map(str::to_string)
             .collect();
 
-        let board = build(&repos, &prs, &worktree_stats, &Marks::default(), &rex, USER);
+        let board = build(
+            &repos,
+            &prs,
+            &worktree_stats,
+            &HashMap::new(),
+            &Marks::default(),
+            &rex,
+            USER,
+        );
 
         let summary = |rows: &[Row]| -> Vec<(String, String, Option<WorktreeStats>, bool)> {
             rows.iter()
@@ -712,6 +845,178 @@ mod tests {
                 ),
                 ("/w/g".to_string(), "bob".to_string(), None, false),
             ]
+        );
+    }
+
+    #[test]
+    fn repo_rows_carry_the_counts_the_version_and_the_prs() {
+        let repos = [repo(
+            "o",
+            "r",
+            vec![
+                on(&main("o", "r"), "main"),
+                on("/w/a", "a"),
+                on("/w/f", "alice/f"),
+                detached("/w/d", "1234567"),
+            ],
+        )];
+        let prs = prs(vec![(main("o", "r"), vec![pr(1, "alice", "alice/f")])]);
+        let github = HashMap::from([(
+            main("o", "r"),
+            RepoGithub {
+                name: Some("gh-r".to_string()),
+                version: Some("v1.2.0".to_string()),
+            },
+        )]);
+        let rex: HashSet<String> = ["me@o/r/a", "alice@o/r/f", "me@o/other/a", "me@x/r/a"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+
+        let board = build(
+            &repos,
+            &prs,
+            &HashMap::new(),
+            &github,
+            &Marks::default(),
+            &rex,
+            USER,
+        );
+
+        assert_eq!(
+            board.repos,
+            vec![RepoRow {
+                main: main("o", "r"),
+                org: "o".to_string(),
+                repo: "r".to_string(),
+                name: "gh-r".to_string(),
+                prs: Some(vec![pr(1, "alice", "alice/f")]),
+                worktrees: 3,
+                branches: HashSet::from(["a".to_string(), "alice/f".to_string()]),
+                terminals: 2,
+                version: Some("v1.2.0".to_string()),
+            }]
+        );
+    }
+
+    #[test]
+    fn the_repo_name_is_the_config_name_else_the_github_name_else_the_repo() {
+        let named = Repo {
+            name: Some("Our".to_string()),
+            ..repo("o", "named", vec![])
+        };
+        let repos = [
+            named,
+            repo("o", "github", vec![]),
+            repo("o", "plain", vec![]),
+        ];
+        let github = HashMap::from([
+            (
+                main("o", "named"),
+                RepoGithub {
+                    name: Some("gh-named".to_string()),
+                    version: None,
+                },
+            ),
+            (
+                main("o", "github"),
+                RepoGithub {
+                    name: Some("gh-github".to_string()),
+                    version: None,
+                },
+            ),
+        ]);
+
+        let board = build(
+            &repos,
+            &HashMap::new(),
+            &HashMap::new(),
+            &github,
+            &Marks::default(),
+            &HashSet::new(),
+            USER,
+        );
+
+        let names: Vec<(&str, Option<&Vec<Pr>>)> = board
+            .repos
+            .iter()
+            .map(|repo| (repo.name.as_str(), repo.prs.as_ref()))
+            .collect();
+
+        assert_eq!(
+            names,
+            vec![("Our", None), ("gh-github", None), ("plain", None)]
+        );
+    }
+
+    #[test]
+    fn a_repo_with_an_error_has_no_repo_row() {
+        let broken = Repo {
+            error: Some("not a git repository".to_string()),
+            ..repo("o", "broken", vec![])
+        };
+
+        let board = build(
+            &[broken, repo("o", "r", vec![])],
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &Marks::default(),
+            &HashSet::new(),
+            USER,
+        );
+
+        let mains: Vec<&str> = board.repos.iter().map(|repo| repo.main.as_str()).collect();
+
+        assert_eq!(mains, vec![main("o", "r")]);
+    }
+
+    #[test]
+    fn items_put_the_main_line_before_the_rows_of_each_repo() {
+        let repos = [
+            repo("o", "a", vec![on("/w/a-x", "x"), on("/w/a-y", "y")]),
+            repo("o", "b", vec![on("/w/b-x", "x")]),
+            repo("o", "c", vec![]),
+        ];
+
+        let board = build(
+            &repos,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &Marks::default(),
+            &HashSet::new(),
+            USER,
+        );
+
+        let paths: Vec<String> = board
+            .items(&board.mine)
+            .iter()
+            .map(|item| item.path().to_string())
+            .collect();
+
+        assert_eq!(
+            paths,
+            vec![
+                main("o", "a"),
+                "/w/a-x".to_string(),
+                "/w/a-y".to_string(),
+                main("o", "b"),
+                "/w/b-x".to_string()
+            ]
+        );
+        assert!(board.items(&board.reviews).is_empty());
+    }
+
+    #[test]
+    fn pr_status_ignores_the_worktree() {
+        assert_eq!(pr_status(&pr(1, USER, "a")), Status::ToReview);
+        assert_eq!(
+            pr_status(&Pr {
+                draft: true,
+                ..pr(1, USER, "a")
+            }),
+            Status::Draft
         );
     }
 }

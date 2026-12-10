@@ -21,12 +21,12 @@ use std::time::Duration;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::de::DeserializeOwned;
 
-use crate::model::{Marks, PrsReply, ReposReply, StatsReply};
+use crate::model::{Marks, PathReply, PrsReply, RepoGithub, ReposReply, StatsReply};
 
-/// The read timeout of every call but a PR listing and a stats read.
+/// The read timeout of every call but the ones that run `gh` or change worktrees.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The read timeout of a PR listing, a stats read and a worktree removal.
+/// The read timeout of the calls that run `gh` or change worktrees.
 const LIST_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The most headers a reply may have.
@@ -45,6 +45,15 @@ pub trait Api: Send + Sync {
 
     /// The stats of the linked worktrees of the main checkout `main`.
     fn stats(&self, main: &str) -> Result<StatsReply, String>;
+
+    /// The GitHub data of the main checkout `main`, or `None` when the server has none cached. Reads the server's cache when `cached`, else fetches with `gh`.
+    fn github(&self, main: &str, cached: bool) -> Result<Option<RepoGithub>, String>;
+
+    /// Checks out the PR `number` of the main checkout `main` into a worktree, and gives its path.
+    fn checkout(&self, main: &str, number: u64) -> Result<String, String>;
+
+    /// Creates the worktree `name` of the main checkout `main` on a new branch, and gives its path.
+    fn add_worktree(&self, main: &str, name: &str) -> Result<String, String>;
 
     /// Opens `worktree` in `tool`.
     fn open(&self, tool: &str, worktree: &str) -> Result<(), String>;
@@ -77,6 +86,14 @@ impl Client {
     /// Sends `POST target` with an empty body, and reads the reply within `timeout`.
     fn post(&self, target: &str, timeout: Duration) -> Result<(), String> {
         self.call("POST", target, timeout).map(|_| ())
+    }
+
+    /// The JSON reply to `POST target` with an empty body, read within `timeout`.
+    fn post_json<T: DeserializeOwned>(&self, target: &str, timeout: Duration) -> Result<T, String> {
+        let body = self.call("POST", target, timeout)?;
+
+        serde_json::from_slice(&body)
+            .map_err(|error| format!("Bad reply to POST {target}: {error}"))
     }
 
     /// The body of the 2xx reply to `method target`, read within `timeout`.
@@ -130,6 +147,31 @@ impl Api for Client {
         let path = encode(main);
 
         self.get(&format!("/api/worktrees/stats?path={path}"), LIST_TIMEOUT)
+    }
+
+    fn github(&self, main: &str, cached: bool) -> Result<Option<RepoGithub>, String> {
+        let path = encode(main);
+
+        if cached {
+            self.get(&format!("/api/repos/github/cached?path={path}"), TIMEOUT)
+        } else {
+            self.get(&format!("/api/repos/github?path={path}"), LIST_TIMEOUT)
+        }
+    }
+
+    fn checkout(&self, main: &str, number: u64) -> Result<String, String> {
+        let path = encode(main);
+        let target = format!("/api/prs/checkout?path={path}&number={number}");
+
+        self.post_json::<PathReply>(&target, LIST_TIMEOUT)
+            .map(|reply| reply.path)
+    }
+
+    fn add_worktree(&self, main: &str, name: &str) -> Result<String, String> {
+        let target = format!("/api/worktrees?path={}&name={}", encode(main), encode(name));
+
+        self.post_json::<PathReply>(&target, LIST_TIMEOUT)
+            .map(|reply| reply.path)
     }
 
     fn open(&self, tool: &str, worktree: &str) -> Result<(), String> {
@@ -300,7 +342,7 @@ mod tests {
 
     #[test]
     fn repos_parses_the_reply() {
-        let body = r#"{"error":null,"repos":[{"org":"o","repo":"r","path":"/m","github":"o/r","name":null,"branch":"main","error":null,"worktrees":[{"path":"/w","branch":"o/f","head":null}]}]}"#;
+        let body = r#"{"error":null,"repos":[{"org":"o","repo":"r","path":"/m","github":"o/r","name":"Our","branch":"main","error":null,"worktrees":[{"path":"/w","branch":"o/f","head":null}]}]}"#;
         let stub = Stub::serve(vec![ok(body)]);
 
         let reply = stub.client().repos();
@@ -313,6 +355,7 @@ mod tests {
                     org: "o".to_string(),
                     repo: "r".to_string(),
                     path: "/m".to_string(),
+                    name: Some("Our".to_string()),
                     error: None,
                     worktrees: vec![Worktree {
                         path: "/w".to_string(),
@@ -517,6 +560,63 @@ mod tests {
         assert_eq!(
             client.remove(path, false),
             Err("The branch fix is not merged into main yet.".to_string())
+        );
+    }
+
+    #[test]
+    fn github_reads_the_cache_or_fetches() {
+        let body = r#"{"name":"r","version":"v1.2.0","prs":3,"error":null,"fetchedAt":"2026-12-09T10:00:00Z"}"#;
+        let stub = Stub::serve(vec![ok("null"), ok(body)]);
+        let client = stub.client();
+
+        assert_eq!(client.github("/m", true), Ok(None));
+        assert!(
+            stub.request()
+                .starts_with("GET /api/repos/github/cached?path=%2Fm HTTP/1.1\r\n")
+        );
+
+        assert_eq!(
+            client.github("/m", false),
+            Ok(Some(RepoGithub {
+                name: Some("r".to_string()),
+                version: Some("v1.2.0".to_string()),
+            }))
+        );
+        assert!(
+            stub.request()
+                .starts_with("GET /api/repos/github?path=%2Fm HTTP/1.1\r\n")
+        );
+    }
+
+    #[test]
+    fn checkout_and_add_worktree_give_the_path() {
+        let stub = Stub::serve(vec![
+            ok(r#"{"path":"/s/o/r/feat"}"#),
+            ok(r#"{"path":"/s/o/r/new one"}"#),
+            reply("409 Conflict", "Branch me/x already exists"),
+        ]);
+        let client = stub.client();
+
+        assert_eq!(client.checkout("/m", 7), Ok("/s/o/r/feat".to_string()));
+        let checkout = stub.request();
+
+        assert_eq!(
+            client.add_worktree("/m", "new one"),
+            Ok("/s/o/r/new one".to_string())
+        );
+        let add = stub.request();
+
+        assert_eq!(target(&checkout), "/api/prs/checkout?path=%2Fm&number=7");
+        assert_eq!(target(&add), "/api/worktrees?path=%2Fm&name=new%20one");
+
+        for head in [&checkout, &add] {
+            assert!(head.starts_with("POST "), "{head}");
+            assert_eq!(header(head, "Content-Length"), Some("0"), "{head}");
+        }
+
+        assert_eq!(
+            client.add_worktree("/m", "x"),
+            Err("Branch me/x already exists".to_string())
         );
     }
 

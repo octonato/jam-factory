@@ -123,13 +123,13 @@ fn event_loop(
     let (snapshot_sender, snapshots) = mpsc::channel();
     let (result_sender, results) = mpsc::channel();
 
+    let mut app = App::new(user.clone());
+
     thread::spawn({
         let api = Arc::clone(&api);
 
         move || poll(api.as_ref(), user, &refreshes, &snapshot_sender)
     });
-
-    let mut app = App::default();
 
     loop {
         terminal
@@ -218,7 +218,7 @@ fn lazygit(terminal: &mut DefaultTerminal, app: &mut App, worktree: &str) -> Res
     Ok(())
 }
 
-/// Runs `action` on its own thread and sends its result to `results`. After a dismiss, a delete or a reset, it asks for a cycle.
+/// Runs `action` on its own thread and sends its result to `results`. After an action that changes the board, it asks for a cycle.
 fn spawn_action(
     action: Action,
     api: Arc<dyn Api>,
@@ -230,7 +230,11 @@ fn spawn_action(
 
         let changes_board = matches!(
             action,
-            Action::Dismiss { .. } | Action::Delete { .. } | Action::ResetBranch(_)
+            Action::Dismiss { .. }
+                | Action::Delete { .. }
+                | Action::ResetBranch(_)
+                | Action::Checkout { .. }
+                | Action::NewWorktree(_)
         );
 
         if result.is_ok() && changes_board {

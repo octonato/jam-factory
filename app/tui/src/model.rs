@@ -29,6 +29,9 @@ pub struct Repo {
     pub org: String,
     pub repo: String,
     pub path: String,
+    /// The name the config gives the repo.
+    #[serde(default)]
+    pub name: Option<String>,
     pub error: Option<String>,
     pub worktrees: Vec<Worktree>,
 }
@@ -103,6 +106,20 @@ pub struct WorktreeStats {
     pub deletions: Option<u64>,
     #[serde(default)]
     pub merged: bool,
+}
+
+/// The reply of `GET /api/repos/github`: the GitHub name and the version of a main checkout.
+#[derive(Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct RepoGithub {
+    pub name: Option<String>,
+    /// The latest release tag, else the newest tag.
+    pub version: Option<String>,
+}
+
+/// The reply of `POST /api/prs/checkout` and `POST /api/worktrees`: the path of the worktree.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct PathReply {
+    pub path: String,
 }
 
 /// The reply of `GET /api/notifications`: the action marks of the reviewed PRs and of my own PRs.

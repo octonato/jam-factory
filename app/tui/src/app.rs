@@ -16,17 +16,20 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::board::{Board, Row};
+use crate::board::{Board, Item, RepoRow, Row};
 use crate::branch::Reset;
+use crate::model::Pr;
 
 /// A pane of the TUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Pane {
-    /// The My work pane.
+    /// The Own work pane.
     #[default]
     Mine,
     /// The Reviews pane.
     Reviews,
+    /// The Repos pane.
+    Repos,
 }
 
 /// What a key asks the TUI to do.
@@ -53,10 +56,30 @@ pub enum Action {
     CheckBranch { worktree: String, branch: String },
     /// Resets a branch to its upstream.
     ResetBranch(Reset),
+    /// Checks out `pr` of the main checkout `main` of `org/repo` and opens its Rex session. With `review`, it runs `claude /jam:review` in it.
+    Checkout {
+        main: String,
+        org: String,
+        repo: String,
+        pr: Box<Pr>,
+        review: bool,
+    },
+    /// Creates a worktree and opens its Rex session.
+    NewWorktree(NewWorktree),
     /// Lists the PRs of every repo now.
     RefreshPrs,
     /// Quits the TUI.
     Quit,
+}
+
+/// The worktree `name` to create in the main checkout `main` of `org/repo`, on a branch of `author`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewWorktree {
+    pub main: String,
+    pub org: String,
+    pub repo: String,
+    pub author: String,
+    pub name: String,
 }
 
 /// What a finished action asks the TUI to show.
@@ -84,14 +107,17 @@ pub enum Dialog {
     },
     /// Asks to reset a branch to its upstream.
     Reset(Reset),
+    /// Asks for the name of a new worktree.
+    NewWorktree(NewWorktree),
 }
 
 impl Dialog {
-    /// The key that confirms the dialog.
-    pub fn confirm_key(&self) -> char {
+    /// The key that confirms the dialog, or `None` for the dialog that takes a name.
+    pub fn confirm_key(&self) -> Option<char> {
         match self {
-            Dialog::Quit => 'q',
-            Dialog::Delete { .. } | Dialog::Reset(_) => 'y',
+            Dialog::Quit => Some('q'),
+            Dialog::Delete { .. } | Dialog::Reset(_) => Some('y'),
+            Dialog::NewWorktree(_) => None,
         }
     }
 
@@ -103,35 +129,75 @@ impl Dialog {
                 worktree, force, ..
             } => Action::Delete { worktree, force },
             Dialog::Reset(reset) => Action::ResetBranch(reset),
+            Dialog::NewWorktree(new) => Action::NewWorktree(new),
         }
     }
 }
 
-/// The selected row of a pane: its index and its worktree path.
+/// The PRs modal of the main checkout `main`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrList {
+    pub main: String,
+    /// The index and the number of the selected PR, or `None` without PRs.
+    selected: Option<(usize, u64)>,
+}
+
+impl PrList {
+    /// The index of the selected PR, or `None` without PRs.
+    pub fn selected(&self) -> Option<usize> {
+        self.selected.map(|(index, _)| index)
+    }
+}
+
+/// The selected line of a pane: its index and its path.
 #[derive(Debug, Clone, PartialEq)]
 struct Selection {
     index: usize,
-    worktree: String,
+    path: String,
 }
 
 /// The state of the TUI, with no board by default. Boards and keys change it.
 #[derive(Default)]
 pub struct App {
+    /// The GitHub user.
+    user: String,
     board: Option<Board>,
     focus: Pane,
     mine: Option<Selection>,
     reviews: Option<Selection>,
+    repos: Option<Selection>,
     dialog: Option<Dialog>,
+    modal: Option<PrList>,
     poll_error: Option<String>,
     action_error: Option<String>,
     notice: Option<String>,
 }
 
 impl App {
-    /// Shows `board`, keeping the selection of each pane on its worktree.
+    /// The state of the TUI of the GitHub user `user`, with no board.
+    pub fn new(user: String) -> App {
+        App {
+            user,
+            ..App::default()
+        }
+    }
+
+    /// Shows `board`, keeping the selection of each pane on its line and the selection of the PRs modal on its PR.
+    /// The PRs modal closes when its repo is gone.
     pub fn set_board(&mut self, board: Board) {
-        self.mine = reselect(self.mine.take(), &board.mine);
-        self.reviews = reselect(self.reviews.take(), &board.reviews);
+        self.mine = reselect(self.mine.take(), &items(&board, Pane::Mine));
+        self.reviews = reselect(self.reviews.take(), &items(&board, Pane::Reviews));
+        self.repos = reselect(self.repos.take(), &items(&board, Pane::Repos));
+
+        self.modal = self.modal.take().and_then(|modal| {
+            let prs = repo_prs(board.repo(&modal.main)?);
+
+            Some(PrList {
+                selected: reselect_pr(modal.selected, prs),
+                ..modal
+            })
+        });
+
         self.board = Some(board);
     }
 
@@ -150,9 +216,22 @@ impl App {
         self.selection(pane).map(|selection| selection.index)
     }
 
+    /// The selected line of the focused pane.
+    pub fn selected_item(&self) -> Option<Item<'_>> {
+        let board = self.board.as_ref()?;
+        let selection = self.selection(self.focus)?;
+
+        items(board, self.focus).get(selection.index).copied()
+    }
+
     /// The open dialog, if any.
     pub fn dialog(&self) -> Option<&Dialog> {
         self.dialog.as_ref()
+    }
+
+    /// The open PRs modal, if any.
+    pub fn modal(&self) -> Option<&PrList> {
+        self.modal.as_ref()
     }
 
     /// The error the footer shows.
@@ -202,21 +281,75 @@ impl App {
             return Some(Action::Quit);
         }
 
-        match self.dialog.take() {
-            Some(dialog) => self.dialog_key(dialog, key.code),
-            None => self.board_key(key),
+        if let Some(dialog) = self.dialog.take() {
+            return self.dialog_key(dialog, key.code);
         }
+
+        if let Some(modal) = self.modal.take() {
+            return self.modal_key(modal, key.code);
+        }
+
+        self.board_key(key)
     }
 
     /// Confirms `dialog` with its confirm key, closes it with `n` or `Esc`, and keeps it open on any other key.
     fn dialog_key(&mut self, dialog: Dialog, code: KeyCode) -> Option<Action> {
-        if code == KeyCode::Char(dialog.confirm_key()) {
+        if let Dialog::NewWorktree(new) = dialog {
+            return self.name_key(new, code);
+        }
+
+        if let KeyCode::Char(key) = code
+            && dialog.confirm_key() == Some(key)
+        {
             return Some(dialog.action());
         }
 
         if !matches!(code, KeyCode::Char('n') | KeyCode::Esc) {
             self.dialog = Some(dialog);
         }
+
+        None
+    }
+
+    /// Edits the name of `new` with `code`. `Enter` creates the worktree when the name is not blank, and `Esc` closes the dialog.
+    fn name_key(&mut self, mut new: NewWorktree, code: KeyCode) -> Option<Action> {
+        match code {
+            KeyCode::Enter if !new.name.trim().is_empty() => {
+                new.name = new.name.trim().to_string();
+
+                return Some(Action::NewWorktree(new));
+            }
+            KeyCode::Esc => return None,
+            KeyCode::Backspace => {
+                new.name.pop();
+            }
+            KeyCode::Char(char) => new.name.push(char),
+            _ => {}
+        }
+
+        self.dialog = Some(Dialog::NewWorktree(new));
+
+        None
+    }
+
+    /// Moves the selection of `modal`, checks out its selected PR with `c` or `r`, and closes it with `Esc`.
+    fn modal_key(&mut self, mut modal: PrList, code: KeyCode) -> Option<Action> {
+        let repo = self.board.as_ref()?.repo(&modal.main)?;
+        let prs = repo_prs(repo);
+        let pr = modal.selected().and_then(|index| prs.get(index));
+
+        let delta = match (code, pr) {
+            (KeyCode::Esc, _) => return None,
+            (KeyCode::Char(key @ ('c' | 'r')), Some(pr)) => {
+                return Some(checkout(repo, pr, key == 'r'));
+            }
+            (KeyCode::Up | KeyCode::Char('k'), _) => -1,
+            (KeyCode::Down | KeyCode::Char('j'), _) => 1,
+            _ => 0,
+        };
+
+        modal.selected = move_pr(modal.selected, prs, delta);
+        self.modal = Some(modal);
 
         None
     }
@@ -228,18 +361,57 @@ impl App {
             KeyCode::Char('r') if command => return Some(Action::RefreshPrs),
             KeyCode::Char('1') => self.focus = Pane::Mine,
             KeyCode::Char('2') => self.focus = Pane::Reviews,
+            KeyCode::Char('3') => self.focus = Pane::Repos,
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
             KeyCode::Char('q') => self.dialog = Some(Dialog::Quit),
-            code => return self.row_action(code, command),
+            code => return self.item_action(code, command),
         }
 
         None
     }
 
-    /// The action of the row key `code` on the selected row of the focused pane. `command` is whether ⌘ is held.
-    fn row_action(&mut self, code: KeyCode, command: bool) -> Option<Action> {
-        let row = self.selected_row()?.clone();
+    /// The action of `code` on the selected line of the focused pane. `command` is whether ⌘ is held.
+    fn item_action(&mut self, code: KeyCode, command: bool) -> Option<Action> {
+        match self.selected_item()? {
+            Item::Main(repo) => {
+                let repo = repo.clone();
+                self.main_action(&repo, code);
+
+                None
+            }
+            Item::Worktree(row) => {
+                let row = row.clone();
+
+                self.row_action(row, code, command)
+            }
+        }
+    }
+
+    /// Applies `code` on the main line of `repo`: `Enter` opens its PRs modal, and `t` asks for the name of a new worktree.
+    fn main_action(&mut self, repo: &RepoRow, code: KeyCode) {
+        match code {
+            KeyCode::Enter => {
+                self.modal = Some(PrList {
+                    main: repo.main.clone(),
+                    selected: reselect_pr(None, repo_prs(repo)),
+                });
+            }
+            KeyCode::Char('t') => {
+                self.dialog = Some(Dialog::NewWorktree(NewWorktree {
+                    main: repo.main.clone(),
+                    org: repo.org.clone(),
+                    repo: repo.repo.clone(),
+                    author: self.user.clone(),
+                    name: String::new(),
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    /// The action of the row key `code` on `row`. `command` is whether ⌘ is held.
+    fn row_action(&mut self, row: Row, code: KeyCode, command: bool) -> Option<Action> {
         let worktree = row.worktree.clone();
 
         match code {
@@ -278,7 +450,7 @@ impl App {
         }
     }
 
-    /// The dialog that deletes `row`. It warns on an unmerged row of the My work pane, and forces the delete after the warning or in the Reviews pane.
+    /// The dialog that deletes `row`. It warns on an unmerged row of the Own work pane, and forces the delete after the warning or in the Reviews pane.
     fn delete_dialog(&self, row: Row) -> Dialog {
         let own = self.focus == Pane::Mine;
         let merged = row.stats.as_ref().is_some_and(|stats| stats.merged);
@@ -292,7 +464,7 @@ impl App {
         }
     }
 
-    /// Moves the selection of the focused pane by `delta` rows, stopping at the ends.
+    /// Moves the selection of the focused pane by `delta` lines, stopping at the ends.
     fn move_selection(&mut self, delta: isize) {
         let Some(board) = &self.board else {
             return;
@@ -301,74 +473,117 @@ impl App {
         let selection = match self.focus {
             Pane::Mine => &mut self.mine,
             Pane::Reviews => &mut self.reviews,
+            Pane::Repos => &mut self.repos,
         };
 
         let Some(current) = selection else {
             return;
         };
 
-        let rows = rows(board, self.focus);
+        let items = items(board, self.focus);
         let index = current
             .index
             .saturating_add_signed(delta)
-            .min(rows.len() - 1);
+            .min(items.len() - 1);
 
-        *selection = Some(select(rows, index));
+        *selection = Some(select(&items, index));
     }
 
     fn selection(&self, pane: Pane) -> Option<&Selection> {
         match pane {
             Pane::Mine => self.mine.as_ref(),
             Pane::Reviews => self.reviews.as_ref(),
+            Pane::Repos => self.repos.as_ref(),
         }
     }
-
-    fn selected_row(&self) -> Option<&Row> {
-        let board = self.board.as_ref()?;
-        let selection = self.selection(self.focus)?;
-
-        rows(board, self.focus).get(selection.index)
-    }
 }
 
-fn rows(board: &Board, pane: Pane) -> &[Row] {
+/// The lines of `pane` in `board`.
+pub fn items(board: &Board, pane: Pane) -> Vec<Item<'_>> {
     match pane {
-        Pane::Mine => &board.mine,
-        Pane::Reviews => &board.reviews,
+        Pane::Mine => board.items(&board.mine),
+        Pane::Reviews => board.items(&board.reviews),
+        Pane::Repos => board.repos.iter().map(Item::Main).collect(),
     }
 }
 
-/// The selection of row `index` of `rows`.
-fn select(rows: &[Row], index: usize) -> Selection {
+/// The open PRs of `repo`, empty before the first listing.
+pub fn repo_prs(repo: &RepoRow) -> &[Pr] {
+    repo.prs.as_deref().unwrap_or_default()
+}
+
+/// The action that checks out `pr` of `repo`, and reviews it with `review`.
+fn checkout(repo: &RepoRow, pr: &Pr, review: bool) -> Action {
+    Action::Checkout {
+        main: repo.main.clone(),
+        org: repo.org.clone(),
+        repo: repo.repo.clone(),
+        pr: Box::new(pr.clone()),
+        review,
+    }
+}
+
+/// The selection of line `index` of `items`.
+fn select(items: &[Item], index: usize) -> Selection {
     Selection {
         index,
-        worktree: rows[index].worktree.clone(),
+        path: items[index].path().to_string(),
     }
 }
 
-/// The selection in `rows` after `previous`.
-fn reselect(previous: Option<Selection>, rows: &[Row]) -> Option<Selection> {
-    let last = rows.len().checked_sub(1)?;
+/// The selection in `items` after `previous`. Without one, the first worktree row, else the first line.
+fn reselect(previous: Option<Selection>, items: &[Item]) -> Option<Selection> {
+    let last = items.len().checked_sub(1)?;
 
     let index = match previous {
-        Some(previous) => rows
+        Some(previous) => items
             .iter()
-            .position(|row| row.worktree == previous.worktree)
+            .position(|item| item.path() == previous.path)
             .unwrap_or(previous.index.min(last)),
+        None => items
+            .iter()
+            .position(|item| matches!(item, Item::Worktree(_)))
+            .unwrap_or(0),
+    };
+
+    Some(select(items, index))
+}
+
+/// The selection in `prs` after `previous`: the same PR, else the same index, else the first PR.
+fn reselect_pr(previous: Option<(usize, u64)>, prs: &[Pr]) -> Option<(usize, u64)> {
+    let last = prs.len().checked_sub(1)?;
+
+    let index = match previous {
+        Some((index, number)) => prs
+            .iter()
+            .position(|pr| pr.number == number)
+            .unwrap_or(index.min(last)),
         None => 0,
     };
 
-    Some(select(rows, index))
+    Some((index, prs[index].number))
+}
+
+/// The selection in `prs` after moving `selected` by `delta`, stopping at the ends.
+fn move_pr(selected: Option<(usize, u64)>, prs: &[Pr], delta: isize) -> Option<(usize, u64)> {
+    let last = prs.len().checked_sub(1)?;
+    let index = selected.map_or(0, |(index, _)| index.saturating_add_signed(delta).min(last));
+
+    Some((index, prs[index].number))
 }
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::KeyCode::{Char, Down, Enter, Esc, Up};
+    use crossterm::event::KeyCode::{Backspace, Char, Down, Enter, Esc, Up};
+
+    use std::collections::HashSet;
 
     use super::*;
-    use crate::model::{Ci, Pr, Review, WorktreeStats};
+    use crate::model::{Ci, Review, WorktreeStats};
 
     const USER: &str = "me";
+
+    const MAIN: &str = "/s/o/r/main";
 
     fn press(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -411,6 +626,7 @@ mod tests {
 
         Row {
             worktree: worktree(name),
+            main: MAIN.to_string(),
             org: "o".to_string(),
             repo: "r".to_string(),
             branch: name.to_string(),
@@ -422,7 +638,7 @@ mod tests {
         }
     }
 
-    /// A board for tests. Each name in `mine` gets a row without a PR. Each name in `reviews` gets a row with a PR by alice.
+    /// A board for tests, without repo rows. Each name in `mine` gets a row without a PR. Each name in `reviews` gets a row with a PR by alice.
     fn board(mine: &[&str], reviews: &[&str]) -> Board {
         Board {
             mine: mine.iter().map(|name| row(name, None)).collect(),
@@ -431,19 +647,44 @@ mod tests {
                 .zip(1..)
                 .map(|(name, number)| row(name, Some(pr(number, "alice"))))
                 .collect(),
+            repos: vec![],
+        }
+    }
+
+    /// The repo row of `o/r` with the open PRs `prs`.
+    fn repo_row(prs: Option<Vec<Pr>>) -> RepoRow {
+        RepoRow {
+            main: MAIN.to_string(),
+            org: "o".to_string(),
+            repo: "r".to_string(),
+            name: "r".to_string(),
+            prs,
+            worktrees: 0,
+            branches: HashSet::new(),
+            terminals: 0,
+            version: None,
+        }
+    }
+
+    /// `board` with the repo row of `o/r` and the open PRs `prs`.
+    fn with_repo(board: Board, prs: Option<Vec<Pr>>) -> Board {
+        Board {
+            repos: vec![repo_row(prs)],
+            ..board
         }
     }
 
     fn app(board: Board) -> App {
-        let mut app = App::default();
+        let mut app = App::new(USER.to_string());
         app.set_board(board);
         app
     }
 
     fn selected_worktree(app: &App, pane: Pane) -> Option<String> {
-        let rows = rows(app.board()?, pane);
+        let items = items(app.board()?, pane);
 
-        app.selected(pane).map(|index| rows[index].worktree.clone())
+        app.selected(pane)
+            .map(|index| items[index].path().to_string())
     }
 
     /// Asserts that the row keys and the arrows give no action.
@@ -470,7 +711,7 @@ mod tests {
         assert_eq!(app.dialog(), None);
     }
 
-    /// The unmarked row of `name` in My work, with stats that say whether its work is `merged`.
+    /// The unmarked row of `name` in Own work, with stats that say whether its work is `merged`.
     fn with_merged(name: &str, merged: bool) -> Row {
         Row {
             stats: Some(WorktreeStats {
@@ -497,7 +738,7 @@ mod tests {
     }
 
     #[test]
-    fn focus_starts_on_mine_and_follows_1_and_2() {
+    fn focus_starts_on_mine_and_follows_1_2_and_3() {
         let mut app = app(board(&["a"], &["x"]));
 
         assert_eq!(app.focus(), Pane::Mine);
@@ -505,8 +746,180 @@ mod tests {
         assert_eq!(app.key(press(Char('2'))), None);
         assert_eq!(app.focus(), Pane::Reviews);
 
+        assert_eq!(app.key(press(Char('3'))), None);
+        assert_eq!(app.focus(), Pane::Repos);
+
         assert_eq!(app.key(press(Char('1'))), None);
         assert_eq!(app.focus(), Pane::Mine);
+    }
+
+    #[test]
+    fn the_selection_starts_on_the_first_worktree_and_reaches_the_main_line() {
+        let mut app = app(with_repo(board(&["a", "b"], &[]), None));
+
+        assert_eq!(selected_worktree(&app, Pane::Mine), Some(worktree("a")));
+
+        app.key(press(Up));
+
+        assert_eq!(app.selected(Pane::Mine), Some(0));
+        assert_eq!(selected_worktree(&app, Pane::Mine), Some(MAIN.to_string()));
+        assert!(matches!(app.selected_item(), Some(Item::Main(_))));
+    }
+
+    #[test]
+    fn the_repos_pane_lists_the_main_lines() {
+        let mut app = app(with_repo(board(&["a"], &[]), None));
+
+        app.key(press(Char('3')));
+
+        assert_eq!(app.selected(Pane::Repos), Some(0));
+        assert_eq!(selected_worktree(&app, Pane::Repos), Some(MAIN.to_string()));
+    }
+
+    #[test]
+    fn row_keys_do_nothing_on_a_main_line() {
+        let mut app = app(with_repo(board(&["a"], &[]), None));
+        app.key(press(Char('3')));
+
+        for code in [
+            Char('z'),
+            Char('i'),
+            Char('g'),
+            Char('b'),
+            Char('r'),
+            Char('R'),
+            Char('d'),
+            Esc,
+        ] {
+            assert_eq!(app.key(press(code)), None, "{code:?}");
+            assert_eq!(app.dialog(), None, "{code:?}");
+            assert_eq!(app.modal(), None, "{code:?}");
+        }
+
+        assert_eq!(app.key(command(Enter)), None);
+    }
+
+    #[test]
+    fn enter_on_a_main_line_opens_the_prs_modal_and_esc_closes_it() {
+        let prs = vec![pr(7, "alice"), pr(8, "bob")];
+        let mut app = app(with_repo(board(&["a"], &[]), Some(prs)));
+
+        for pane in ['1', '3'] {
+            app.key(press(Char(pane)));
+            app.key(press(Up));
+
+            assert_eq!(app.key(press(Enter)), None);
+            assert_eq!(app.modal().map(|modal| modal.main.as_str()), Some(MAIN));
+            assert_eq!(app.modal().and_then(PrList::selected), Some(0));
+
+            assert_eq!(app.key(press(Esc)), None);
+            assert_eq!(app.modal(), None);
+        }
+    }
+
+    #[test]
+    fn the_prs_modal_moves_and_checks_out_with_c_or_r() {
+        let repo = repo_row(Some(vec![pr(7, "alice"), pr(8, "bob")]));
+        let mut app = app(with_repo(board(&[], &[]), repo.prs.clone()));
+        app.key(press(Char('3')));
+        app.key(press(Enter));
+
+        for code in [Down, Char('j'), Char('z'), Char('d'), Char('2'), Char('q')] {
+            assert_eq!(app.key(press(code)), None, "{code:?}");
+        }
+
+        assert_eq!(app.modal().and_then(PrList::selected), Some(1));
+        assert_eq!(app.focus(), Pane::Repos);
+        assert_eq!(app.dialog(), None);
+
+        assert_eq!(
+            app.key(press(Char('c'))),
+            Some(checkout(&repo, &pr(8, "bob"), false))
+        );
+        assert_eq!(app.modal(), None);
+
+        app.key(press(Enter));
+        app.key(press(Char('k')));
+
+        assert_eq!(
+            app.key(press(Char('r'))),
+            Some(checkout(&repo, &pr(7, "alice"), true))
+        );
+        assert_eq!(app.modal(), None);
+    }
+
+    #[test]
+    fn the_prs_modal_without_prs_stays_open_on_c() {
+        let mut app = app(with_repo(board(&[], &[]), None));
+        app.key(press(Char('3')));
+        app.key(press(Enter));
+
+        assert_eq!(app.modal().and_then(PrList::selected), None);
+        assert_eq!(app.key(press(Char('c'))), None);
+        assert!(app.modal().is_some());
+    }
+
+    #[test]
+    fn the_prs_modal_keeps_its_pr_across_boards_and_closes_without_its_repo() {
+        let mut app = app(with_repo(
+            board(&[], &[]),
+            Some(vec![pr(7, "alice"), pr(8, "bob")]),
+        ));
+        app.key(press(Char('3')));
+        app.key(press(Enter));
+        app.key(press(Down));
+
+        app.set_board(with_repo(
+            board(&[], &[]),
+            Some(vec![pr(9, "carol"), pr(7, "alice"), pr(8, "bob")]),
+        ));
+
+        assert_eq!(app.modal().and_then(PrList::selected), Some(2));
+
+        app.set_board(board(&[], &[]));
+
+        assert_eq!(app.modal(), None);
+    }
+
+    #[test]
+    fn t_on_a_main_line_asks_for_a_name_and_enter_creates_the_worktree() {
+        let mut app = app(with_repo(board(&[], &[]), None));
+        app.key(press(Char('3')));
+
+        assert_eq!(app.key(press(Char('t'))), None);
+
+        let new = |name: &str| NewWorktree {
+            main: MAIN.to_string(),
+            org: "o".to_string(),
+            repo: "r".to_string(),
+            author: USER.to_string(),
+            name: name.to_string(),
+        };
+
+        assert_eq!(app.dialog(), Some(&Dialog::NewWorktree(new(""))));
+        assert_eq!(app.key(press(Enter)), None);
+
+        for code in [
+            Char(' '),
+            Char('f'),
+            Char('i'),
+            Char('x'),
+            Char('q'),
+            Backspace,
+            Char(' '),
+        ] {
+            assert_eq!(app.key(press(code)), None, "{code:?}");
+        }
+
+        assert_eq!(app.dialog(), Some(&Dialog::NewWorktree(new(" fix "))));
+        assert_eq!(app.key(press(Enter)), Some(Action::NewWorktree(new("fix"))));
+        assert_eq!(app.dialog(), None);
+
+        app.key(press(Char('t')));
+        app.key(press(Char('a')));
+
+        assert_eq!(app.key(press(Esc)), None);
+        assert_eq!(app.dialog(), None);
     }
 
     #[test]
@@ -631,6 +1044,7 @@ mod tests {
         let mut app = app(Board {
             mine: vec![mine.clone()],
             reviews: vec![review.clone()],
+            repos: vec![],
         });
 
         assert_eq!(
@@ -744,6 +1158,7 @@ mod tests {
         let mut app = app(Board {
             mine: vec![with_merged("a", false), row("b", None)],
             reviews: vec![],
+            repos: vec![],
         });
 
         for name in ["a", "b"] {
@@ -769,6 +1184,7 @@ mod tests {
         let mut app = app(Board {
             mine: vec![with_merged("a", true)],
             reviews: vec![],
+            repos: vec![],
         });
 
         app.key(press(Char('d')));
@@ -874,6 +1290,7 @@ mod tests {
         let mut app = app(Board {
             mine: vec![marked, marked_without_pr, unmarked],
             reviews: vec![review],
+            repos: vec![],
         });
 
         assert_eq!(
@@ -922,6 +1339,7 @@ mod tests {
         let mut app = app(Board {
             mine: vec![marked, row("b", None)],
             reviews: vec![],
+            repos: vec![],
         });
         app.key(press(Char('q')));
 

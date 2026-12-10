@@ -92,9 +92,15 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Jam Board TUI**: The terminal app `jam-board-tui`. It shows my worktrees and the PRs I review, and opens them in my tools.
 
-**My work pane**: The top pane of the Jam Board TUI. It lists my worktrees, with or without a PR.
+**Own work pane**: The top pane of the Jam Board TUI. It lists my worktrees, with or without a PR.
 
-**Reviews pane**: The bottom pane of the Jam Board TUI. It lists the worktrees that hold other people's PRs.
+**Reviews pane**: The middle pane of the Jam Board TUI. It lists the worktrees that hold other people's PRs.
+
+**Repos pane**: The bottom pane of the Jam Board TUI. It lists the main line of each repo, with its PR, worktree and Rex session counts and its version.
+
+**Main line**: The line of a repo's main branch in a Jam Board TUI pane. In the Own work and Reviews panes, it heads the rows of its repo. It opens the PRs modal and creates worktrees.
+
+**PRs modal**: The Jam Board TUI dialog that lists the open PRs of a repo. It checks out a PR into a worktree and opens it in Rex, and can start a review there.
 
 **Action mark**: The orange dot on a Jam Board TUI row that needs action. On my PR, someone else reviewed or commented. On a PR I review, the author pushed commits or someone commented.
 

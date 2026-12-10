@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The drawing of the TUI: both panes, the footer and the dialogs.
+//! The drawing of the TUI: the three panes, the PRs modal, the footer and the dialogs.
 
 use jam_board_core::version::BUILD_VERSION;
 use ratatui::Frame;
@@ -21,11 +21,11 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Padding, Paragraph, Row as TableRow, Table, TableState};
 
-use crate::app::{App, Dialog, Pane};
-use crate::board::{Row, Status};
-use crate::model::Ci;
+use crate::app::{self, App, Dialog, Pane, PrList};
+use crate::board::{Item, RepoRow, Row, Status, pr_status};
+use crate::model::{Ci, Pr};
 
-/// The keys the footer lists, with their labels.
+/// The keys the footer lists on a worktree row, with their labels.
 const KEYS: [(&str, &str); 10] = [
     ("z", "zed"),
     ("i", "intellij"),
@@ -39,6 +39,17 @@ const KEYS: [(&str, &str); 10] = [
     ("q", "quit"),
 ];
 
+/// The keys the footer lists on a main line, with their labels.
+const MAIN_KEYS: [(&str, &str); 4] = [
+    ("enter", "PRs"),
+    ("t", "worktree"),
+    ("⌘r", "reload"),
+    ("q", "quit"),
+];
+
+/// The keys the footer lists while the PRs modal is open, with their labels.
+const MODAL_KEYS: [(&str, &str); 3] = [("c", "checkout"), ("r", "review"), ("esc", "close")];
+
 /// The text of the quit dialog.
 const QUIT: &str = " Quit jam-board-tui?  Confirm (q), Cancel (n/Esc) ";
 
@@ -48,39 +59,73 @@ const CONFIRM: &str = " Confirm (y), Cancel (n/Esc) ";
 /// The color of the action mark.
 const ORANGE: Color = Color::Rgb(255, 165, 0);
 
-/// The header texts of the table columns of both panes.
+/// The header texts of the table columns of the Own work and Reviews panes.
 const HEADER: [&str; 10] = [
     "", "", "Worktree", "PR", "Title", "CI", "Author", "Status", "+", "−",
 ];
 
-/// The index of the worktree column in the rows of both panes.
+/// The index of the worktree column in the rows of the Own work and Reviews panes.
 const WORKTREE_COLUMN: usize = 2;
 
-/// The index of the title column in the rows of both panes.
+/// The index of the title column in the rows of the Own work and Reviews panes.
 const TITLE_COLUMN: usize = 4;
 
-/// The index of the added lines column in the rows of both panes. The deleted lines column follows it.
+/// The index of the added lines column in the rows of the Own work and Reviews panes. The deleted lines column follows it.
 const ADDED_COLUMN: usize = 8;
+
+/// The header texts of the table columns of the Repos pane.
+const REPO_HEADER: [&str; 5] = ["Name", "PRs", "Worktrees", "Terminals", "Version"];
+
+/// The index of the PRs column of the Repos pane. It and the next two columns align on the right.
+const COUNT_COLUMN: usize = 1;
+
+/// The index of the version column of the Repos pane.
+const VERSION_COLUMN: usize = 4;
+
+/// The header texts of the table columns of the PRs modal.
+const PR_HEADER: [&str; 8] = ["", "PR", "Title", "CI", "Author", "Status", "+", "−"];
+
+/// The index of the title column of the PRs modal.
+const PR_TITLE_COLUMN: usize = 2;
+
+/// The index of the added lines column of the PRs modal. The deleted lines column follows it.
+const PR_ADDED_COLUMN: usize = 6;
 
 /// Draws `app` on `frame`.
 pub fn draw(frame: &mut Frame, app: &App) {
-    let [mine, reviews, footer] = Layout::vertical([
+    let [mine, reviews, repos, footer] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Fill(1),
+        Constraint::Length(repos_height(app)),
         Constraint::Length(1),
     ])
     .areas(frame.area());
 
     draw_pane(frame, app, Pane::Mine, mine);
     draw_pane(frame, app, Pane::Reviews, reviews);
+    draw_pane(frame, app, Pane::Repos, repos);
     draw_footer(frame, app, footer);
+
+    if let Some(modal) = app.modal() {
+        draw_modal(frame, app, modal);
+    }
 
     if let Some(dialog) = app.dialog() {
         draw_dialog(frame, dialog);
     }
 }
 
-/// Draws `pane` in `area`: its rows, or its loading or empty text.
+/// The height of the Repos pane: its borders, its header and one line per repo, or its borders and one text line.
+fn repos_height(app: &App) -> u16 {
+    let lines = app
+        .board()
+        .filter(|board| !board.repos.is_empty())
+        .map_or(1, |board| board.repos.len() + 1);
+
+    length(lines + 2)
+}
+
+/// Draws `pane` in `area`: its lines, or its loading or empty text.
 fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect) {
     let focused = app.focus() == pane;
 
@@ -97,37 +142,62 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect) {
         return;
     };
 
-    let (rows, empty) = match pane {
-        Pane::Mine => (&board.mine, "No worktrees"),
-        Pane::Reviews => (&board.reviews, "No PRs under review"),
-    };
+    let items = app::items(board, pane);
 
-    if rows.is_empty() {
-        draw_text(frame, block, empty, area);
+    if items.is_empty() {
+        draw_text(frame, block, empty(pane), area);
         return;
     }
 
-    let header: Vec<Line> = HEADER
-        .into_iter()
-        .enumerate()
-        .map(|(column, text)| align(Line::raw(text), column))
-        .collect();
-    let (cells, table_index) = table_rows(rows);
-    let widths = widths(&header, &cells);
+    let table = match pane {
+        Pane::Repos => Lines {
+            header: header(&REPO_HEADER, |column| {
+                (COUNT_COLUMN..VERSION_COLUMN).contains(&column)
+            }),
+            cells: items.iter().map(repo_cells).collect(),
+            fill: None,
+        },
+        Pane::Mine | Pane::Reviews => Lines {
+            header: header(&HEADER, |column| column >= ADDED_COLUMN),
+            cells: items.iter().map(item_cells).collect(),
+            fill: Some(TITLE_COLUMN),
+        },
+    };
 
-    let table = Table::new(cells.into_iter().map(TableRow::new), widths)
-        .header(TableRow::new(header).style(Style::new().add_modifier(Modifier::BOLD)))
+    let selected = app.selected(pane).filter(|_| focused);
+
+    draw_table(frame, block, table, selected, area);
+}
+
+/// The header and the cells of a table, with the column that fills the free width, if any.
+struct Lines {
+    header: Vec<Line<'static>>,
+    cells: Vec<Vec<Line<'static>>>,
+    fill: Option<usize>,
+}
+
+/// Draws the table `lines` in `block`, with the row `selected` highlighted.
+fn draw_table(frame: &mut Frame, block: Block, lines: Lines, selected: Option<usize>, area: Rect) {
+    let widths = widths(&lines.header, &lines.cells, lines.fill);
+
+    let table = Table::new(lines.cells.into_iter().map(TableRow::new), widths)
+        .header(TableRow::new(lines.header).style(Style::new().add_modifier(Modifier::BOLD)))
         .block(block)
         .column_spacing(2)
         .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD));
 
-    let selected = app
-        .selected(pane)
-        .filter(|_| focused)
-        .and_then(|index| table_index.get(index).copied());
     let mut state = TableState::default().with_selected(selected);
 
     frame.render_stateful_widget(table, area, &mut state);
+}
+
+/// The header of `texts`, with the columns where `right` holds aligned on the right.
+fn header(texts: &[&'static str], right: impl Fn(usize) -> bool) -> Vec<Line<'static>> {
+    texts
+        .iter()
+        .enumerate()
+        .map(|(column, text)| align(Line::raw(*text), right(column)))
+        .collect()
 }
 
 /// Draws `block` in `area`, with the dimmed `text` inside.
@@ -139,8 +209,18 @@ fn draw_text(frame: &mut Frame, block: Block, text: &str, area: Rect) {
 
 fn title(pane: Pane) -> &'static str {
     match pane {
-        Pane::Mine => "1 My work",
-        Pane::Reviews => "2 Reviews",
+        Pane::Mine => "[1] own work",
+        Pane::Reviews => "[2] reviews",
+        Pane::Repos => "[3] repos",
+    }
+}
+
+/// The text of `pane` without lines.
+fn empty(pane: Pane) -> &'static str {
+    match pane {
+        Pane::Mine => "No worktrees",
+        Pane::Reviews => "No PRs under review",
+        Pane::Repos => "No repos",
     }
 }
 
@@ -163,33 +243,20 @@ fn border_style(focused: bool) -> Style {
     }
 }
 
-/// The table rows of `rows`, with a section header before each `org/repo`, and the table index of each row.
-fn table_rows(rows: &[Row]) -> (Vec<Vec<Line<'static>>>, Vec<usize>) {
-    let mut cells = Vec::new();
-    let mut table_index = Vec::with_capacity(rows.len());
-    let mut section = None;
-
-    for row in rows {
-        let repo = (row.org.as_str(), row.repo.as_str());
-
-        if section != Some(repo) {
-            section = Some(repo);
-            cells.push(section_cells(&row.org, &row.repo));
-        }
-
-        table_index.push(cells.len());
-        cells.push(row_cells(row));
+/// The cells of `item` in the Own work or Reviews pane.
+fn item_cells(item: &Item) -> Vec<Line<'static>> {
+    match item {
+        Item::Main(repo) => main_cells(repo),
+        Item::Worktree(row) => row_cells(row),
     }
-
-    (cells, table_index)
 }
 
-/// The cells of the section header of `org/repo`: its name in the worktree column, the rest blank.
-fn section_cells(org: &str, repo: &str) -> Vec<Line<'static>> {
+/// The cells of the main line of `repo`: its `org/repo` in the worktree column, the rest blank.
+fn main_cells(repo: &RepoRow) -> Vec<Line<'static>> {
     let mut cells = vec![Line::default(); HEADER.len()];
 
     cells[WORKTREE_COLUMN] = Line::styled(
-        format!("{org}/{repo}"),
+        format!("{}/{}", repo.org, repo.repo),
         Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
     );
 
@@ -198,40 +265,79 @@ fn section_cells(org: &str, repo: &str) -> Vec<Line<'static>> {
 
 /// The cells of a worktree row, in the order of `HEADER`.
 fn row_cells(row: &Row) -> Vec<Line<'static>> {
-    let (added, deleted) = diff(row);
+    let (added, deleted) = diff(row.lines());
 
     [
         rex_mark(row),
         mark(row),
         branch(row),
-        number(row),
+        number(row.pr.as_ref()),
         row_title(row),
-        ci(row),
-        author(row),
-        status(row),
+        ci(row.pr.as_ref().map(|pr| &pr.ci)),
+        author(&row.author),
+        status(row.status()),
         added,
         deleted,
     ]
     .into_iter()
     .enumerate()
-    .map(|(column, span)| align(span.into(), column))
+    .map(|(column, span)| align(span.into(), column >= ADDED_COLUMN))
     .collect()
 }
 
-/// `line` aligned to the right in the line count columns, else unchanged.
-fn align(line: Line<'static>, column: usize) -> Line<'static> {
-    if column >= ADDED_COLUMN {
-        line.right_aligned()
-    } else {
-        line
-    }
+/// The cells of the line of `item` in the Repos pane, in the order of `REPO_HEADER`.
+fn repo_cells(item: &Item) -> Vec<Line<'static>> {
+    let Item::Main(repo) = item else {
+        return Vec::new();
+    };
+
+    let prs = repo
+        .prs
+        .as_ref()
+        .map_or_else(String::new, |prs| prs.len().to_string());
+
+    vec![
+        Line::styled(repo.name.clone(), Style::new().fg(Color::Cyan)),
+        Line::raw(prs).right_aligned(),
+        Line::raw(repo.worktrees.to_string()).right_aligned(),
+        Line::raw(repo.terminals.to_string()).right_aligned(),
+        Line::styled(
+            repo.version.clone().unwrap_or_default(),
+            Style::new().fg(Color::Magenta),
+        ),
+    ]
 }
 
-/// The column widths of a table with `header` and `rows`: each fits its widest cell, and the title column fills the rest.
-fn widths(header: &[Line], rows: &[Vec<Line>]) -> Vec<Constraint> {
+/// The cells of `pr` in the PRs modal, in the order of `PR_HEADER`. `checked_out` is whether a worktree holds its branch.
+fn pr_cells(pr: &Pr, checked_out: bool) -> Vec<Line<'static>> {
+    let (added, deleted) = diff(Some((pr.additions, pr.deletions)));
+
+    [
+        checkout_mark(checked_out),
+        number(Some(pr)),
+        Span::raw(pr.title.clone()),
+        ci(Some(&pr.ci)),
+        author(&pr.author),
+        status(Some(pr_status(pr))),
+        added,
+        deleted,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(column, span)| align(span.into(), column >= PR_ADDED_COLUMN))
+    .collect()
+}
+
+/// `line` aligned to the right when `right`, else unchanged.
+fn align(line: Line<'static>, right: bool) -> Line<'static> {
+    if right { line.right_aligned() } else { line }
+}
+
+/// The column widths of a table with `header` and `rows`: each fits its widest cell, and the `fill` column fills the rest.
+fn widths(header: &[Line], rows: &[Vec<Line>], fill: Option<usize>) -> Vec<Constraint> {
     (0..header.len())
         .map(|column| {
-            if column == TITLE_COLUMN {
+            if Some(column) == fill {
                 return Constraint::Fill(1);
             }
 
@@ -265,14 +371,23 @@ fn mark(row: &Row) -> Span<'static> {
     }
 }
 
+/// The checkout mark of a PR: a green dot when `checked_out`, or a blank.
+fn checkout_mark(checked_out: bool) -> Span<'static> {
+    if checked_out {
+        Span::styled("●", Style::new().fg(Color::Green))
+    } else {
+        Span::raw(" ")
+    }
+}
+
 /// The indented branch of `row`, or its short sha when HEAD is detached.
 fn branch(row: &Row) -> Span<'static> {
     Span::styled(format!("  {}", row.branch), Style::new().fg(Color::Cyan))
 }
 
-/// The PR number of `row`, or a blank.
-fn number(row: &Row) -> Span<'static> {
-    match &row.pr {
+/// The number of `pr`, or a blank.
+fn number(pr: Option<&Pr>) -> Span<'static> {
+    match pr {
         Some(pr) => Span::styled(format!("#{}", pr.number), Style::new().fg(Color::Magenta)),
         None => Span::raw(""),
     }
@@ -283,9 +398,9 @@ fn row_title(row: &Row) -> Span<'static> {
     Span::raw(row.title().unwrap_or_default().to_string())
 }
 
-/// The CI state of the PR of `row`, or a blank.
-fn ci(row: &Row) -> Span<'static> {
-    match row.pr.as_ref().map(|pr| &pr.ci) {
+/// The CI state `ci`, or a blank.
+fn ci(ci: Option<&Ci>) -> Span<'static> {
+    match ci {
         None | Some(Ci::None) => Span::raw(""),
         Some(Ci::Passing) => Span::styled("passing", Style::new().fg(Color::Green)),
         Some(Ci::Pending) => Span::styled("running", Style::new().fg(Color::Yellow)),
@@ -293,13 +408,13 @@ fn ci(row: &Row) -> Span<'static> {
     }
 }
 
-fn author(row: &Row) -> Span<'static> {
-    Span::styled(row.author.clone(), Style::new().fg(Color::LightBlue))
+fn author(author: &str) -> Span<'static> {
+    Span::styled(author.to_string(), Style::new().fg(Color::LightBlue))
 }
 
-/// The PR status of `row`, or a blank.
-fn status(row: &Row) -> Span<'static> {
-    match row.status() {
+/// The PR status `status`, or a blank.
+fn status(status: Option<Status>) -> Span<'static> {
+    match status {
         None => Span::raw(""),
         Some(Status::Draft) => Span::styled("draft", Style::new().fg(Color::DarkGray)),
         Some(Status::Approved) => Span::styled("approved", Style::new().fg(Color::Green)),
@@ -311,9 +426,9 @@ fn status(row: &Row) -> Span<'static> {
     }
 }
 
-/// The added lines and the deleted lines of `row`, or two blanks.
-fn diff(row: &Row) -> (Span<'static>, Span<'static>) {
-    let Some((additions, deletions)) = row.lines() else {
+/// The added lines and the deleted lines of `lines`, or two blanks.
+fn diff(lines: Option<(u64, u64)>) -> (Span<'static>, Span<'static>) {
+    let Some((additions, deletions)) = lines else {
         return (Span::raw(""), Span::raw(""));
     };
 
@@ -339,27 +454,85 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let line = match (app.error(), app.notice()) {
         (Some(error), _) => Line::styled(format!(" {error}"), Style::new().fg(Color::Red)),
         (None, Some(notice)) => Line::styled(format!(" {notice}"), Style::new().fg(Color::Green)),
-        (None, None) => keys(),
+        (None, None) => keys(key_list(app)),
     };
 
     frame.render_widget(Paragraph::new(line), left);
     frame.render_widget(Paragraph::new(version), right);
 }
 
-/// The key list of the footer, with each key highlighted.
-fn keys() -> Line<'static> {
+/// The keys of the PRs modal while it is open, else of the selected line.
+fn key_list(app: &App) -> &'static [(&'static str, &'static str)] {
+    if app.modal().is_some() {
+        &MODAL_KEYS
+    } else if matches!(app.selected_item(), Some(Item::Main(_))) {
+        &MAIN_KEYS
+    } else {
+        &KEYS
+    }
+}
+
+/// The key list `keys` of the footer, with each key highlighted.
+fn keys(keys: &[(&'static str, &'static str)]) -> Line<'static> {
     let mut spans = vec![Span::raw(" ")];
 
-    for (index, (key, label)) in KEYS.into_iter().enumerate() {
+    for (index, (key, label)) in keys.iter().enumerate() {
         if index > 0 {
             spans.push(Span::raw("  "));
         }
 
-        spans.push(Span::styled(key, Style::new().fg(Color::Magenta)));
+        spans.push(Span::styled(*key, Style::new().fg(Color::Magenta)));
         spans.push(Span::raw(format!(" {label}")));
     }
 
     Line::from(spans)
+}
+
+/// Draws `modal` over the panes: the open PRs of its repo, or its loading or empty text.
+fn draw_modal(frame: &mut Frame, app: &App, modal: &PrList) {
+    let Some(repo) = app.board().and_then(|board| board.repo(&modal.main)) else {
+        return;
+    };
+
+    let [area] = Layout::horizontal([Constraint::Percentage(90)])
+        .flex(Flex::Center)
+        .areas(frame.area());
+    let [area] = Layout::vertical([Constraint::Percentage(70)])
+        .flex(Flex::Center)
+        .areas(area);
+
+    let count = repo
+        .prs
+        .as_ref()
+        .map_or_else(String::new, |prs| format!(" ({})", prs.len()));
+
+    let block = Block::bordered()
+        .title(Span::styled(
+            format!(" PRs {}/{}{count} ", repo.org, repo.repo),
+            title_style(true),
+        ))
+        .border_style(border_style(true))
+        .padding(Padding::horizontal(1))
+        .style(Style::new().bg(Color::Black));
+
+    frame.render_widget(Clear, area);
+
+    let prs = match &repo.prs {
+        None => return draw_text(frame, block, "Loading…", area),
+        Some(prs) if prs.is_empty() => return draw_text(frame, block, "No open PRs", area),
+        Some(prs) => prs,
+    };
+
+    let lines = Lines {
+        header: header(&PR_HEADER, |column| column >= PR_ADDED_COLUMN),
+        cells: prs
+            .iter()
+            .map(|pr| pr_cells(pr, repo.branches.contains(&pr.branch)))
+            .collect(),
+        fill: Some(PR_TITLE_COLUMN),
+    };
+
+    draw_table(frame, block, lines, modal.selected(), area);
 }
 
 /// Draws `dialog` in the center of the frame.
@@ -421,6 +594,13 @@ fn dialog_lines(dialog: &Dialog) -> Vec<Line<'static>> {
             ),
             Line::styled(CONFIRM, text),
         ],
+        Dialog::NewWorktree(new) => vec![
+            Line::styled(
+                format!(" New worktree in {}/{}: {}█ ", new.org, new.repo, new.name),
+                text,
+            ),
+            Line::styled(" Create (Enter), Cancel (Esc) ", text),
+        ],
     }
 }
 
@@ -435,11 +615,13 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::buffer::{Buffer, Cell};
 
+    use std::collections::HashSet;
+
     use super::*;
     use crate::app::Outcome;
     use crate::board::Board;
     use crate::branch::Reset;
-    use crate::model::{Pr, Review, WorktreeStats};
+    use crate::model::{Review, WorktreeStats};
 
     const KEY_LIST: &str = "z zed  i intellij  g lazygit  b board  r review  R refresh  d delete  esc dismiss  ⌘r reload  q quit";
 
@@ -451,9 +633,9 @@ mod tests {
 
     const USER: &str = "octonato";
 
-    /// The 140×24 screen buffer that shows `app`.
+    /// The 140×32 screen buffer that shows `app`.
     fn buffer(app: &App) -> Buffer {
-        let mut terminal = Terminal::new(TestBackend::new(140, 24)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(140, 32)).unwrap();
         terminal.draw(|frame| draw(frame, app)).unwrap();
 
         terminal.backend().buffer().clone()
@@ -554,6 +736,7 @@ mod tests {
 
         Row {
             worktree: format!("/w/{branch}"),
+            main: main(org, repo),
             org: org.to_string(),
             repo: repo.to_string(),
             branch: branch.to_string(),
@@ -565,7 +748,55 @@ mod tests {
         }
     }
 
-    /// A board with two repos in My work and one in Reviews.
+    /// The path of the main checkout of `org/repo`.
+    fn main(org: &str, repo: &str) -> String {
+        format!("/s/{org}/{repo}/main")
+    }
+
+    /// The repo row of `org/repo`, named after the repo, with no PR listing, no worktree, no terminal and no version.
+    fn repo_row(org: &str, repo: &str) -> RepoRow {
+        RepoRow {
+            main: main(org, repo),
+            org: org.to_string(),
+            repo: repo.to_string(),
+            name: repo.to_string(),
+            prs: None,
+            worktrees: 0,
+            branches: HashSet::new(),
+            terminals: 0,
+            version: None,
+        }
+    }
+
+    /// The repo row of `octonato/jam-factory`, with two open PRs, one checked out.
+    fn jam_factory() -> RepoRow {
+        RepoRow {
+            name: "Jam Factory".to_string(),
+            prs: Some(vec![
+                Pr {
+                    draft: true,
+                    ci: Ci::Passing,
+                    additions: 120,
+                    deletions: 12,
+                    ..pr(212, "Jam Board TUI", USER, "jb-tui")
+                },
+                Pr {
+                    ci: Ci::Failing,
+                    review: Review::Approved,
+                    additions: 9,
+                    deletions: 4,
+                    ..pr(305, "Speed up the store", "bob", "bob/store")
+                },
+            ]),
+            worktrees: 3,
+            branches: HashSet::from(["jb-tui".to_string(), "fix-footer".to_string()]),
+            terminals: 1,
+            version: Some("v0.4.0".to_string()),
+            ..repo_row("octonato", "jam-factory")
+        }
+    }
+
+    /// A board with two repos in Own work and one in Reviews.
     fn board() -> Board {
         let jb_tui = Row {
             marked: true,
@@ -625,25 +856,31 @@ mod tests {
         Board {
             mine: vec![jb_tui, fix_footer, retry_budget],
             reviews: vec![rate_limit],
+            repos: vec![
+                jam_factory(),
+                repo_row("akka", "sdk"),
+                repo_row("akka", "gateway"),
+            ],
         }
     }
 
     #[test]
-    fn loading_shows_in_both_panes() {
+    fn loading_shows_in_the_three_panes() {
         let screen = render(&app(None));
 
-        assert_eq!(lines_with(&screen, "1 My work").len(), 1);
-        assert_eq!(lines_with(&screen, "2 Reviews").len(), 1);
-        assert_eq!(lines_with(&screen, "Loading…").len(), 2);
+        assert_eq!(lines_with(&screen, "[1] own work").len(), 1);
+        assert_eq!(lines_with(&screen, "[2] reviews").len(), 1);
+        assert_eq!(lines_with(&screen, "[3] repos").len(), 1);
+        assert_eq!(lines_with(&screen, "Loading…").len(), 3);
     }
 
     #[test]
-    fn both_panes_show_the_header_row() {
+    fn both_worktree_panes_show_the_header_row() {
         let screen = render(&app(Some(board())));
 
-        let reviews = index_of(&screen, "2 Reviews");
+        let reviews = index_of(&screen, "[2] reviews");
         let headers: Vec<usize> = (0..screen.len())
-            .filter(|&index| screen[index].contains("Worktree"))
+            .filter(|&index| screen[index].contains("Author"))
             .collect();
 
         assert_eq!(headers.len(), 2, "{screen:#?}");
@@ -768,20 +1005,170 @@ mod tests {
     }
 
     #[test]
-    fn the_selection_skips_section_headers() {
+    fn the_selection_starts_on_the_first_worktree_and_stops_on_main_lines() {
         let mut app = app(Some(board()));
 
         let reversed = reversed_lines(&app);
         assert_eq!(reversed.len(), 1, "{reversed:#?}");
         assert!(reversed[0].contains("jb-tui"), "{}", reversed[0]);
 
+        app.key(press(KeyCode::Up));
+
+        let reversed = reversed_lines(&app);
+        assert_eq!(reversed.len(), 1, "{reversed:#?}");
+        assert!(
+            reversed[0].contains("octonato/jam-factory"),
+            "{}",
+            reversed[0]
+        );
+
+        app.key(press(KeyCode::Down));
         app.key(press(KeyCode::Down));
         app.key(press(KeyCode::Down));
 
         let reversed = reversed_lines(&app);
         assert_eq!(reversed.len(), 1, "{reversed:#?}");
-        assert!(reversed[0].contains("retry-budget"), "{}", reversed[0]);
-        assert!(!reversed[0].contains("akka/sdk"), "{}", reversed[0]);
+        assert!(reversed[0].contains("akka/sdk"), "{}", reversed[0]);
+    }
+
+    #[test]
+    fn the_repos_pane_shows_the_counts_and_the_version() {
+        let screen = render(&app(Some(board())));
+
+        let header = line_with(&screen, "Terminals");
+        let columns: Vec<Option<usize>> = REPO_HEADER
+            .iter()
+            .map(|text| column(header, text))
+            .collect();
+
+        assert!(columns.iter().all(Option::is_some), "{header}");
+        assert!(columns.is_sorted(), "{header}");
+        assert!(index_of(&screen, "[3] repos") < index_of(&screen, "Terminals"));
+
+        let jam_factory = line_with(&screen, "Jam Factory");
+        assert!(jam_factory.contains("v0.4.0"), "{jam_factory}");
+        assert_eq!(end(jam_factory, "2"), end(header, "PRs"), "{jam_factory}");
+        assert_eq!(
+            end(jam_factory, "3"),
+            end(header, "Worktrees"),
+            "{jam_factory}"
+        );
+        assert_eq!(
+            end(jam_factory, "1"),
+            end(header, "Terminals"),
+            "{jam_factory}"
+        );
+
+        let sdk = lines_with(&screen, "sdk")
+            .into_iter()
+            .find(|line| !line.contains("akka/sdk"))
+            .unwrap();
+        assert_eq!(end(sdk, "0"), end(header, "Worktrees"), "{sdk}");
+    }
+
+    #[test]
+    fn a_main_line_lists_its_keys() {
+        let mut app = app(Some(board()));
+        app.key(press(KeyCode::Char('3')));
+
+        let footer = render(&app).last().unwrap().clone();
+
+        assert!(
+            footer.contains("enter PRs  t worktree  ⌘r reload  q quit"),
+            "{footer}"
+        );
+    }
+
+    #[test]
+    fn the_prs_modal_shows_the_prs_of_its_repo() {
+        let mut app = app(Some(board()));
+        app.key(press(KeyCode::Char('3')));
+        app.key(press(KeyCode::Enter));
+
+        let screen = render(&app);
+
+        let title = index_of(&screen, "PRs octonato/jam-factory (2)");
+        let modal = &screen[title..];
+
+        let header = &modal[1];
+        let columns: Vec<Option<usize>> = ["PR", "Title", "CI", "Author", "Status", "+", "−"]
+            .iter()
+            .map(|text| column(header, text))
+            .collect();
+        assert!(columns.iter().all(Option::is_some), "{header}");
+        assert!(columns.is_sorted(), "{header}");
+
+        let checked_out = line_with(modal, "#212");
+        for text in [
+            "●",
+            "Jam Board TUI",
+            "passing",
+            USER,
+            "draft",
+            "+120",
+            "−12",
+        ] {
+            assert!(checked_out.contains(text), "{text} in {checked_out}");
+        }
+
+        let other = line_with(modal, "#305");
+        for text in [
+            "Speed up the store",
+            "failing",
+            "bob",
+            "approved",
+            "+9",
+            "−4",
+        ] {
+            assert!(other.contains(text), "{text} in {other}");
+        }
+        assert!(!other.contains('●'), "{other}");
+
+        let reversed = reversed_lines(&app);
+        assert!(
+            reversed.iter().any(|line| line.contains("#212")),
+            "{reversed:#?}"
+        );
+        assert!(
+            !reversed.iter().any(|line| line.contains("#305")),
+            "{reversed:#?}"
+        );
+
+        let footer = screen.last().unwrap();
+        assert!(
+            footer.contains("c checkout  r review  esc close"),
+            "{footer}"
+        );
+    }
+
+    #[test]
+    fn the_prs_modal_without_a_listing_is_loading() {
+        let mut app = app(Some(board()));
+        app.key(press(KeyCode::Char('3')));
+        app.key(press(KeyCode::Down));
+        app.key(press(KeyCode::Enter));
+
+        let screen = render(&app);
+
+        assert_eq!(lines_with(&screen, "PRs akka/sdk").len(), 1);
+        assert_eq!(lines_with(&screen, "Loading…").len(), 1);
+    }
+
+    #[test]
+    fn the_new_worktree_dialog_shows_the_name() {
+        let mut app = app(Some(board()));
+        app.key(press(KeyCode::Char('3')));
+        app.key(press(KeyCode::Char('t')));
+        app.key(press(KeyCode::Char('f')));
+        app.key(press(KeyCode::Char('x')));
+
+        let screen = render(&app);
+
+        assert_eq!(
+            lines_with(&screen, "New worktree in octonato/jam-factory: fx█").len(),
+            1
+        );
+        assert_eq!(lines_with(&screen, "Create (Enter), Cancel (Esc)").len(), 1);
     }
 
     #[test]
@@ -909,6 +1296,7 @@ mod tests {
 
         assert_eq!(lines_with(&screen, "No worktrees").len(), 1);
         assert_eq!(lines_with(&screen, "No PRs under review").len(), 1);
+        assert_eq!(lines_with(&screen, "No repos").len(), 1);
         assert!(lines_with(&screen, "Loading…").is_empty());
     }
 

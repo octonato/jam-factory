@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use crate::board::{Board, build};
 use crate::client::Api;
-use crate::model::{Marks, Pr, PrsReply, Repo, WorktreeStats};
+use crate::model::{Marks, Pr, PrsReply, Repo, RepoGithub, WorktreeStats};
 use crate::rex;
 use crate::runner::Runner;
 
@@ -29,7 +29,7 @@ pub const POLL_EVERY: Duration = Duration::from_secs(5);
 /// The time between two PR listings with `gh`.
 pub const PRS_EVERY: Duration = Duration::from_secs(5 * 60);
 
-/// The time between two reads of the worktree stats.
+/// The time between two reads of the worktree stats and of the GitHub data.
 pub const STATS_EVERY: Duration = Duration::from_secs(30);
 
 /// The board of a poll cycle, with the first error of the cycle.
@@ -49,6 +49,10 @@ pub struct Poller {
     prs: HashMap<String, Vec<Pr>>,
     /// The stats of each linked worktree, keyed by its path.
     stats: HashMap<String, WorktreeStats>,
+    /// The GitHub data of each main checkout, keyed by its path.
+    github: HashMap<String, RepoGithub>,
+    /// The paths of the main checkouts whose GitHub data was fetched with `gh`.
+    github_fetched: HashSet<String>,
     marks: Marks,
     /// When the last PR listing with `gh` started, or the first good cycle, or `None` before it.
     listed_at: Option<Instant>,
@@ -66,6 +70,8 @@ impl Poller {
             repos: None,
             prs: HashMap::new(),
             stats: HashMap::new(),
+            github: HashMap::new(),
+            github_fetched: HashSet::new(),
             marks: Marks::default(),
             listed_at: None,
             stats_read_at: None,
@@ -73,7 +79,8 @@ impl Poller {
         }
     }
 
-    /// Reads the repos, their PRs, the worktree stats, the marks and the Rex session labels at `now`. Lists the PRs with `gh` and reads the stats when `force` or when they are due.
+    /// Reads the repos, their PRs, the worktree stats, the GitHub data, the marks and the Rex session labels at `now`.
+    /// Lists the PRs with `gh` and reads the stats and the GitHub data when `force` or when they are due.
     pub fn cycle(
         &mut self,
         api: &dyn Api,
@@ -129,10 +136,17 @@ impl Poller {
 
         let rex = rex::session_labels(runner).unwrap_or_default();
 
-        let board = self
-            .repos
-            .as_ref()
-            .map(|repos| build(repos, &self.prs, &self.stats, &self.marks, &rex, &self.user));
+        let board = self.repos.as_ref().map(|repos| {
+            build(
+                repos,
+                &self.prs,
+                &self.stats,
+                &self.github,
+                &self.marks,
+                &rex,
+                &self.user,
+            )
+        });
 
         Snapshot {
             board,
@@ -140,7 +154,7 @@ impl Poller {
         }
     }
 
-    /// Reads the stats of each repo at `now`, when `force` or when they are due. Keeps the last stats of a repo whose read fails.
+    /// Reads the stats and the GitHub data of each repo at `now`, when `force` or when they are due. Keeps the last values of a repo whose read fails.
     fn read_stats(&mut self, api: &dyn Api, now: Instant, force: bool) {
         let Some(repos) = &self.repos else {
             return;
@@ -162,9 +176,33 @@ impl Poller {
                 self.stats
                     .extend(entries.map(|stats| (stats.path.clone(), stats)));
             }
+
+            if let Some(github) = github(api, &repo.path, force, &mut self.github_fetched) {
+                self.github.insert(repo.path.clone(), github);
+            }
         }
 
         self.stats_read_at = Some(now);
+    }
+}
+
+/// The GitHub data of the main checkout `main`. Fetches it with `gh` when `force`, or when the server has none cached and `fetched` lacks `main`.
+fn github(
+    api: &dyn Api,
+    main: &str,
+    force: bool,
+    fetched: &mut HashSet<String>,
+) -> Option<RepoGithub> {
+    if !force && let Some(cached) = api.github(main, true).ok().flatten() {
+        return Some(cached);
+    }
+
+    let first = fetched.insert(main.to_string());
+
+    if force || first {
+        api.github(main, false).ok().flatten()
+    } else {
+        None
     }
 }
 
@@ -250,9 +288,15 @@ mod tests {
         marks: Marks,
         stats: Vec<WorktreeStats>,
         stats_error: Option<String>,
+        /// The GitHub data the server has cached.
+        github_cached: Option<RepoGithub>,
+        /// The GitHub data a fetch gives and caches.
+        github: RepoGithub,
         calls: Vec<String>,
         /// The main checkout of each stats call.
         stats_calls: Vec<String>,
+        /// Each GitHub call, as `cached {main}` or `fetch {main}`.
+        github_calls: Vec<String>,
     }
 
     /// An `Api` that serves a `Server`. A listing fills the cache when it succeeds.
@@ -275,6 +319,11 @@ mod tests {
         /// The main checkouts of the stats calls since the last `take_stats_calls`.
         fn take_stats_calls(&self) -> Vec<String> {
             mem::take(&mut self.server.lock().unwrap().stats_calls)
+        }
+
+        /// The GitHub calls since the last `take_github_calls`.
+        fn take_github_calls(&self) -> Vec<String> {
+            mem::take(&mut self.server.lock().unwrap().github_calls)
         }
 
         /// Records `call` and fails when the server is down.
@@ -349,6 +398,32 @@ mod tests {
             })
         }
 
+        fn github(&self, main: &str, cached: bool) -> Result<Option<RepoGithub>, String> {
+            let mut server = self.server.lock().unwrap();
+            let call = if cached { "cached" } else { "fetch" };
+            server.github_calls.push(format!("{call} {main}"));
+
+            if server.down {
+                return Err(UNREACHABLE.to_string());
+            }
+
+            if cached {
+                return Ok(server.github_cached.clone());
+            }
+
+            server.github_cached = Some(server.github.clone());
+
+            Ok(Some(server.github.clone()))
+        }
+
+        fn checkout(&self, _main: &str, _number: u64) -> Result<String, String> {
+            unreachable!("the poller never checks out a PR")
+        }
+
+        fn add_worktree(&self, _main: &str, _name: &str) -> Result<String, String> {
+            unreachable!("the poller never adds a worktree")
+        }
+
         fn open(&self, _tool: &str, _worktree: &str) -> Result<(), String> {
             unreachable!("the poller never opens a worktree")
         }
@@ -420,6 +495,7 @@ mod tests {
             org: "o".to_string(),
             repo: "r".to_string(),
             path: MAIN.to_string(),
+            name: None,
             error: None,
             worktrees: branches
                 .iter()
@@ -857,6 +933,45 @@ mod tests {
 
             assert_eq!(api.take_stats_calls(), expected, "{after:?}");
         }
+    }
+
+    #[test]
+    fn github_is_fetched_once_then_read_from_the_cache_until_force() {
+        let api = populated();
+        api.set(|server| {
+            server.github = RepoGithub {
+                name: Some("r".to_string()),
+                version: Some("v1".to_string()),
+            };
+        });
+        let mut poller = Poller::new(USER.to_string());
+        let runner = StubRunner::default();
+        let start = Instant::now();
+
+        let version = |snapshot: &Snapshot| board(snapshot).repos[0].version.clone();
+        let cached = format!("cached {MAIN}");
+        let fetch = format!("fetch {MAIN}");
+
+        let first = poller.cycle(&api, &runner, start, false);
+
+        assert_eq!(api.take_github_calls(), vec![cached.clone(), fetch.clone()]);
+        assert_eq!(version(&first), Some("v1".to_string()));
+
+        poller.cycle(&api, &runner, start + POLL_EVERY, false);
+
+        assert!(api.take_github_calls().is_empty());
+
+        api.set(|server| server.github_cached = None);
+        let uncached = poller.cycle(&api, &runner, start + STATS_EVERY, false);
+
+        assert_eq!(api.take_github_calls(), vec![cached]);
+        assert_eq!(version(&uncached), Some("v1".to_string()));
+
+        api.set(|server| server.github.version = Some("v2".to_string()));
+        let forced = poller.cycle(&api, &runner, start + STATS_EVERY, true);
+
+        assert_eq!(api.take_github_calls(), vec![fetch]);
+        assert_eq!(version(&forced), Some("v2".to_string()));
     }
 
     #[test]

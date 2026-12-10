@@ -63,6 +63,30 @@ pub fn run(action: &Action, api: &dyn Api, runner: &dyn Runner) -> Result<Outcom
                 reset.branch, reset.upstream, reset.from, reset.to
             )))
         }
+        Action::Checkout {
+            main,
+            org,
+            repo,
+            pr,
+            review,
+        } => {
+            let worktree = api.checkout(main, pr.number)?;
+            let label = rex::label(&pr.author, org, repo, &pr.branch);
+            let window = rex::last_segment(&pr.branch);
+
+            if *review {
+                rex::run_in_session(runner, &label, window, &worktree, "review", &REVIEW)
+            } else {
+                rex::open_session(runner, &label, window, &worktree)
+            }
+            .map(done)
+        }
+        Action::NewWorktree(new) => {
+            let worktree = api.add_worktree(&new.main, &new.name)?;
+            let label = rex::label(&new.author, &new.org, &new.repo, &new.name);
+
+            rex::open_session(runner, &label, &new.name, &worktree).map(done)
+        }
         Action::Lazygit { .. } | Action::RefreshPrs | Action::Quit => Ok(Outcome::Done),
     }
 }
@@ -93,8 +117,9 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use crate::app::NewWorktree;
     use crate::branch::Reset;
-    use crate::model::{Marks, PrsReply, ReposReply, StatsReply};
+    use crate::model::{Ci, Marks, Pr, PrsReply, RepoGithub, ReposReply, Review, StatsReply};
 
     /// A runner that records its calls. It returns the stdout of the first reply whose key matches an arg.
     #[derive(Default)]
@@ -143,6 +168,26 @@ mod tests {
             unreachable!("actions never read the stats")
         }
 
+        fn github(&self, _main: &str, _cached: bool) -> Result<Option<RepoGithub>, String> {
+            unreachable!("actions never read the GitHub data")
+        }
+
+        fn checkout(&self, main: &str, number: u64) -> Result<String, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("checkout {main} {number}"));
+            Ok("/s/o/r/feat".to_string())
+        }
+
+        fn add_worktree(&self, main: &str, name: &str) -> Result<String, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("add {main} {name}"));
+            Ok(format!("/s/o/r/{name}"))
+        }
+
         fn open(&self, tool: &str, worktree: &str) -> Result<(), String> {
             self.calls
                 .lock()
@@ -172,6 +217,7 @@ mod tests {
     fn feat() -> Box<Row> {
         Box::new(Row {
             worktree: "/w/feat".to_string(),
+            main: "/s/o/r/main".to_string(),
             org: "o".to_string(),
             repo: "r".to_string(),
             branch: "alice/feat".to_string(),
@@ -331,6 +377,117 @@ mod tests {
         assert_eq!(
             runner.calls.lock().unwrap()[0].1,
             ["-C", "/w/feat", "reset", "--hard", "bbb2222fff"]
+        );
+    }
+
+    /// A runner whose Rex server has no session and one connected Mac app.
+    fn empty_rex() -> StubRunner {
+        StubRunner {
+            replies: vec![
+                ("session.list", r#"{"sessions":[]}"#),
+                ("session.create", r#"{"session_id":"s1"}"#),
+                (
+                    "client.list",
+                    r#"{"clients":[{"client_id":"c1","connection_state":"connected","info":{"platform":"macos"}}]}"#,
+                ),
+            ],
+            ..StubRunner::default()
+        }
+    }
+
+    /// The checkout of alice's PR 7 on `alice/feat` of `o/r`, reviewed when `review`.
+    fn checkout(review: bool) -> Action {
+        Action::Checkout {
+            main: "/s/o/r/main".to_string(),
+            org: "o".to_string(),
+            repo: "r".to_string(),
+            pr: Box::new(Pr {
+                number: 7,
+                title: "Feat".to_string(),
+                author: "alice".to_string(),
+                branch: "alice/feat".to_string(),
+                draft: false,
+                ci: Ci::None,
+                review: Review::None,
+                additions: 0,
+                deletions: 0,
+                review_requested: false,
+            }),
+            review,
+        }
+    }
+
+    #[test]
+    fn checkout_opens_the_rex_session_of_the_pr_in_the_new_worktree() {
+        let api = StubApi::default();
+        let runner = empty_rex();
+
+        assert_eq!(run(&checkout(false), &api, &runner), Ok(Outcome::Done));
+
+        assert_eq!(*api.calls.lock().unwrap(), vec!["checkout /s/o/r/main 7"]);
+
+        let calls = runner.calls.lock().unwrap();
+        let create: serde_json::Value = serde_json::from_str(&calls[1].1[3]).unwrap();
+
+        assert_eq!(create["label"], "alice@o/r/feat");
+        assert_eq!(create["initial_windows"][0]["window_label"], "feat");
+        assert_eq!(
+            create["initial_windows"][0]["layout"]["block"]["options"]["cwd"],
+            "/s/o/r/feat"
+        );
+        assert!(calls.iter().all(|(_, args)| args[0] != "run"), "{calls:?}");
+    }
+
+    #[test]
+    fn checkout_with_review_runs_claude_in_the_new_worktree() {
+        let api = StubApi::default();
+        let runner = empty_rex();
+
+        assert_eq!(run(&checkout(true), &api, &runner), Ok(Outcome::Done));
+
+        let calls = runner.calls.lock().unwrap();
+
+        assert_eq!(
+            calls[2].1,
+            [
+                "run",
+                "-s",
+                "s1",
+                "-c",
+                "/s/o/r/feat",
+                "--label",
+                "review",
+                "--",
+                "claude",
+                "/jam:review"
+            ]
+        );
+    }
+
+    #[test]
+    fn new_worktree_opens_the_rex_session_of_its_branch() {
+        let api = StubApi::default();
+        let runner = empty_rex();
+        let action = Action::NewWorktree(NewWorktree {
+            main: "/s/o/r/main".to_string(),
+            org: "o".to_string(),
+            repo: "r".to_string(),
+            author: "me".to_string(),
+            name: "fix".to_string(),
+        });
+
+        assert_eq!(run(&action, &api, &runner), Ok(Outcome::Done));
+
+        assert_eq!(*api.calls.lock().unwrap(), vec!["add /s/o/r/main fix"]);
+
+        let calls = runner.calls.lock().unwrap();
+        let create: serde_json::Value = serde_json::from_str(&calls[1].1[3]).unwrap();
+
+        assert_eq!(create["label"], "me@o/r/fix");
+        assert_eq!(create["initial_windows"][0]["window_label"], "fix");
+        assert_eq!(
+            create["initial_windows"][0]["layout"]["block"]["options"]["cwd"],
+            "/s/o/r/fix"
         );
     }
 
