@@ -180,7 +180,7 @@ function dashboard({ script = source, pageWidth = 1200, pageLeft = 0, pageTop = 
   const context = vm.createContext({
     document,
     window,
-    location: { hash, search, get href() { return `http://127.0.0.1:8731/dashboard.html${this.search}${this.hash}` }, replace(url) { this.hash = url } },
+    location: { hash, search, assigned: [], get href() { return `http://127.0.0.1:8731/dashboard.html${this.search}${this.hash}` }, replace(url) { this.hash = url }, assign(url) { this.assigned.push(url) } },
     URL,
     URLSearchParams,
     localStorage: {
@@ -2899,13 +2899,15 @@ const worktreeHashOf = (path) => `#/worktree/${encodeURIComponent(path)}`
 // Returns a session `id` of `o/r` in the worktree `worktree`.
 const sessionAt = (id, worktree) => ({ ...session, org: 'o', repo: 'r', id, dir: `api/file/o/r/main/${id}/`, worktree })
 
-// Returns a dashboard on the worktree page of `path` after one poll of an api that lists `sessions`, answers `api/repos` with `reposReply()`, `api/terminals` with `terminalsReply()` and each post with `postReply()`, with fake terminal classes, the instances they create and the URLs it posts.
+// Returns a dashboard on the worktree page of `path` after one poll of an api that lists `sessions`, answers `api/repos` with `reposReply()`, `api/terminals` with `terminalsReply()`,
+// each post with `postReply()` and `api/github` with `githubReply()`, with fake terminal classes, the instances they create and the URLs it posts.
 async function worktreeApp(
   path = worktreePath,
   sessions = [],
   reposReply = () => response(JSON.stringify(worktreeRepos)),
   terminalsReply = () => response('', false, { status: 404 }),
   postReply = () => response('', true, { status: 204 }),
+  githubReply = () => response('', false, { status: 404 }),
 ) {
   const posts = []
   const app = dashboard({
@@ -2917,6 +2919,7 @@ async function worktreeApp(
       if (url === 'api/repos') return reposReply()
       if (url === 'api/terminals') return terminalsReply()
       if (url === 'api/sessions') return sessionsReply(sessions.map(sessionEntry))
+      if (url.startsWith('api/github?')) return githubReply()
       return response('', false, { status: 404 })
     },
   })
@@ -4325,16 +4328,51 @@ test('g opens a new lazygit beside a failed one', async () => {
   assert.deepEqual(tabNames(app), ['lazygit!', 'lazygit*'])
 })
 
+// Answers `api/github` with the URL of PR 7.
+const prPageReply = () => response(JSON.stringify({ url: 'https://github.com/o/r/pull/7', error: null }))
+
 test('the worktree keys work on a worktree page', async () => {
-  const { app, posts } = await worktreeApp()
+  const { app, posts } = await worktreeApp(worktreePath, [], undefined, undefined, undefined, prPageReply)
 
   assert.ok(press(app, 'o'))
   await settle()
-  assert.deepEqual(posts, [`api/open/github?path=${encodedWorktree}`])
+  assert.ok(app.calls.includes(`api/github?path=${encodedWorktree}`))
+  assert.deepEqual(app.context.location.assigned, ['https://github.com/o/r/pull/7'])
+  assert.deepEqual(posts, [])
 
   assert.ok(press(app, 't'))
   assert.equal(app.context.location.hash, worktreeHashOf(worktreePath))
   assert.deepEqual(tabNames(app), ['shell 1*'])
+})
+
+test("the worktree card's GitHub button in a browser shows the GitHub page in this tab", async () => {
+  const { app, posts } = await worktreeApp(worktreePath, [], undefined, undefined, undefined, prPageReply)
+
+  clickCard(app, 'github')
+  await settle()
+  assert.deepEqual(app.context.location.assigned, ['https://github.com/o/r/pull/7'])
+  assert.deepEqual(posts, [])
+})
+
+test("the worktree card's GitHub button in a browser tells the error of a reply without a URL", async () => {
+  const githubReply = () => response(JSON.stringify({ url: null, error: 'gh failed' }))
+  const { app, posts } = await worktreeApp(worktreePath, [], undefined, undefined, undefined, githubReply)
+
+  clickCard(app, 'github')
+  await settle()
+  assert.equal(app.elements.get('modal-text').textContent, `Could not open ${worktreePath} on GitHub: gh failed`)
+  assert.deepEqual(app.context.location.assigned, [])
+  assert.deepEqual(posts, [])
+})
+
+test("the worktree card's GitHub button in Jam Board Desktop asks the server to open GitHub", async () => {
+  const { app, posts } = await worktreeApp()
+  app.window.__TAURI__ = { core: { invoke: async () => {} } }
+
+  clickCard(app, 'github')
+  await settle()
+  assert.deepEqual(posts, [`api/open/github?path=${encodedWorktree}`])
+  assert.deepEqual(app.context.location.assigned, [])
 })
 
 test('the action keys do nothing on an unknown worktree page', async () => {
@@ -4361,9 +4399,10 @@ test("the worktree card's lazygit button still opens a new tab", async () => {
 
 const worktreeSession = { ...session, org: 'o', repo: 'r', id: 's1', dir: 'api/file/o/r/main/s1/', worktree: worktreePath }
 
-// Returns a dashboard on the item of `s1` of the worktree page of `worktreePath`, after one poll of an api that lists `sessions` and answers `api/repos` with `reposReply()`, with fake terminal classes, the instances they create and the URLs it posts.
-async function sessionItemApp(sessions = [worktreeSession], reposReply = undefined) {
-  const stubs = await worktreeApp(worktreePath, sessions, reposReply)
+// Returns a dashboard on the item of `s1` of the worktree page of `worktreePath`, after one poll of an api that lists `sessions`, answers `api/repos` with `reposReply()` and `api/github` with `githubReply()`,
+// with fake terminal classes, the instances they create and the URLs it posts.
+async function sessionItemApp(sessions = [worktreeSession], reposReply = undefined, githubReply = undefined) {
+  const stubs = await worktreeApp(worktreePath, sessions, reposReply, undefined, undefined, githubReply)
   navigate(stubs.app, '#/o/r/main/s1')
   await settle()
   return stubs
@@ -7869,11 +7908,13 @@ test('t in a standalone session window selects the Terminal item', async () => {
 
 test('the worktree keys on a session with a trailing slash act on the listed worktree', async () => {
   const sessions = [{ ...worktreeSession, worktree: `${worktreePath}/` }]
-  const { app, posts } = await sessionItemApp(sessions, () => response(JSON.stringify(linkedRepos)))
+  const { app, posts } = await sessionItemApp(sessions, () => response(JSON.stringify(linkedRepos)), prPageReply)
 
   assert.ok(press(app, 'o'))
   await settle()
-  assert.deepEqual(posts, [`api/open/github?path=${encodedWorktree}`])
+  assert.ok(app.calls.includes(`api/github?path=${encodedWorktree}`))
+  assert.deepEqual(app.context.location.assigned, ['https://github.com/o/r/pull/7'])
+  assert.deepEqual(posts, [])
 
   assert.ok(press(app, 'g'))
   assert.equal(app.context.location.hash, worktreeHashOf(worktreePath))

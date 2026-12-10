@@ -278,6 +278,9 @@ mod tests {
         fn remove(&self, _: &str, _: bool) -> Result<(), String> {
             unreachable!()
         }
+        fn page_url(&self, _: &str) -> String {
+            unreachable!()
+        }
     }
 
     #[derive(Default)]

@@ -5133,8 +5133,21 @@ function openCitation(session, file, line, tool) {
   return postOpen(`api/open/${tool}/${sessionPath(session)}?file=${encodeURIComponent(file)}${lineField}`, file, tool)
 }
 
+// Opens the worktree at `path` in `tool`. In a browser, `github` shows the GitHub page of the worktree in this tab.
 function openWorktreeTool(path, tool) {
+  if (tool === 'github' && window.__TAURI__ === undefined) return goToGithubPage(path)
   return postOpen(`api/open/${tool}?path=${encodeURIComponent(path)}`, path, tool)
+}
+
+// Shows the GitHub page of the worktree at `path` in this tab, or tells the user the error.
+async function goToGithubPage(path) {
+  try {
+    const { url, error } = JSON.parse(await fetchText(`api/github?path=${encodeURIComponent(path)}`))
+    if (stringOrNull(url) === null) throw new Error(stringOrNull(error) ?? 'the reply has no URL')
+    location.assign(url)
+  } catch (err) {
+    await tell(`Could not open ${path} on GitHub: ${err.message}`)
+  }
 }
 
 // Posts `url` to open `name` in `tool`, and tells the user when it fails.

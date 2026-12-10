@@ -36,7 +36,7 @@ pub enum Pane {
 /// What a key asks the TUI to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
-    /// Opens `worktree` in `tool`, `zed` or `intellij`.
+    /// Opens `worktree` in `tool`: `zed`, `intellij` or `github`.
     Open {
         tool: &'static str,
         worktree: String,
@@ -49,6 +49,8 @@ pub enum Action {
     Review { author: String, row: Box<Row> },
     /// Opens `worktree` in Jam Board Desktop.
     Board { worktree: String },
+    /// Opens the worktree page of `worktree` in the browser.
+    Page { worktree: String },
     /// Dismisses the mark of the PR `number` in `worktree`.
     Dismiss { worktree: String, number: u64 },
     /// Removes `worktree` and its branch. With `force`, it removes an unmerged worktree too.
@@ -470,7 +472,7 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
             KeyCode::Char('q') => self.dialog = Some(Dialog::Quit),
             KeyCode::Char('?') => self.help = Some(Help::default()),
-            code => return self.item_action(code, command),
+            code => return self.item_action(code, key.modifiers),
         }
 
         None
@@ -494,26 +496,36 @@ impl App {
         None
     }
 
-    /// The action of `code` on the selected line of the focused pane. `command` is whether ⌘ is held.
-    fn item_action(&mut self, code: KeyCode, command: bool) -> Option<Action> {
+    /// The action of `code` with `modifiers` on the selected line of the focused pane.
+    fn item_action(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Option<Action> {
         match self.selected_item()? {
             Item::Main(repo) => {
                 let repo = repo.clone();
-                self.main_action(&repo, code);
 
-                None
+                self.main_action(&repo, code, modifiers)
             }
             Item::Worktree(row) => {
                 let row = row.clone();
 
-                self.row_action(row, code, command)
+                self.row_action(row, code, modifiers)
             }
         }
     }
 
-    /// Applies `code` on the main line of `repo`: `Enter` opens its PRs modal, and `t` asks for the name of a new worktree.
-    fn main_action(&mut self, repo: &RepoRow, code: KeyCode) {
+    /// Applies `code` with `modifiers` on the main line of `repo`: `Enter` opens its PRs modal, `t` asks for the name of a new worktree, and `o` opens the repo on GitHub.
+    fn main_action(
+        &mut self,
+        repo: &RepoRow,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+    ) -> Option<Action> {
         match code {
+            KeyCode::Char('o') if modifiers.is_empty() => {
+                return Some(Action::Open {
+                    tool: "github",
+                    worktree: repo.main.clone(),
+                });
+            }
             KeyCode::Enter => {
                 self.modal = Some(PrList {
                     main: repo.main.clone(),
@@ -532,11 +544,15 @@ impl App {
             }
             _ => {}
         }
+
+        None
     }
 
-    /// The action of the row key `code` on `row`. `command` is whether ⌘ is held.
-    fn row_action(&mut self, row: Row, code: KeyCode, command: bool) -> Option<Action> {
+    /// The action of the row key `code` with `modifiers` on `row`.
+    fn row_action(&mut self, row: Row, code: KeyCode, modifiers: KeyModifiers) -> Option<Action> {
         let worktree = row.worktree.clone();
+        let command = modifiers.contains(KeyModifiers::SUPER);
+        let option = modifiers.contains(KeyModifiers::ALT);
 
         match code {
             KeyCode::Char('z') => Some(Action::Open {
@@ -548,8 +564,10 @@ impl App {
                 worktree,
             }),
             KeyCode::Char('g') => Some(Action::Lazygit { worktree }),
+            KeyCode::Char('o') if command => Some(Action::Page { worktree }),
+            KeyCode::Char('o') if option => Some(Action::Board { worktree }),
+            KeyCode::Char('o') => self.pr_action(&row),
             KeyCode::Enter if command => Some(Action::Board { worktree }),
-            KeyCode::Char('b') => Some(Action::Board { worktree }),
             KeyCode::Enter => Some(Action::Rex {
                 author: row.author.clone(),
                 row: Box::new(row),
@@ -578,6 +596,20 @@ impl App {
             }),
             _ => None,
         }
+    }
+
+    /// The action that opens the open PR of `row` on GitHub. Without one, it shows a notice and gives no action.
+    fn pr_action(&mut self, row: &Row) -> Option<Action> {
+        if row.pr.is_none() {
+            self.notice = Some(format!("{} has no open PR", row.branch));
+
+            return None;
+        }
+
+        Some(Action::Open {
+            tool: "github",
+            worktree: row.worktree.clone(),
+        })
     }
 
     /// The dialog that deletes `row`. It warns on my unmerged row, and forces the delete after the warning or on someone else's row.
@@ -776,6 +808,10 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::SUPER)
     }
 
+    fn option(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::ALT)
+    }
+
     fn ctrl_c() -> KeyEvent {
         KeyEvent::new(Char('c'), KeyModifiers::CONTROL)
     }
@@ -913,7 +949,7 @@ mod tests {
             Char('z'),
             Char('i'),
             Char('g'),
-            Char('b'),
+            Char('o'),
             Char('r'),
             Char('R'),
             Char('d'),
@@ -928,6 +964,8 @@ mod tests {
         }
 
         assert_eq!(app.key(command(Enter)), None);
+        assert_eq!(app.key(command(Char('o'))), None);
+        assert_eq!(app.key(option(Char('o'))), None);
         assert_eq!(app.dialog(), None);
     }
 
@@ -1016,7 +1054,6 @@ mod tests {
             Char('z'),
             Char('i'),
             Char('g'),
-            Char('b'),
             Char('r'),
             Char('R'),
             Char('d'),
@@ -1028,6 +1065,26 @@ mod tests {
         }
 
         assert_eq!(app.key(command(Enter)), None);
+        assert_eq!(app.key(command(Char('o'))), None);
+        assert_eq!(app.key(option(Char('o'))), None);
+    }
+
+    #[test]
+    fn o_on_a_main_line_opens_the_repo_on_github() {
+        let mut app = app(with_repo(board(&["a"], &[]), None));
+
+        for pane in ['1', '2'] {
+            app.key(press(Char(pane)));
+            app.key(press(Up));
+
+            assert_eq!(
+                app.key(press(Char('o'))),
+                Some(Action::Open {
+                    tool: "github",
+                    worktree: MAIN.to_string(),
+                })
+            );
+        }
     }
 
     #[test]
@@ -1310,7 +1367,7 @@ mod tests {
             })
         );
         assert_eq!(
-            app.key(press(Char('b'))),
+            app.key(option(Char('o'))),
             Some(Action::Board {
                 worktree: worktree("a"),
             })
@@ -1321,6 +1378,15 @@ mod tests {
                 worktree: worktree("a"),
             })
         );
+        assert_eq!(
+            app.key(command(Char('o'))),
+            Some(Action::Page {
+                worktree: worktree("a"),
+            })
+        );
+        assert_eq!(app.key(press(Char('o'))), None);
+        assert_eq!(app.notice(), Some("a has no open PR"));
+        assert_eq!(app.key(press(Char('b'))), None);
         assert_eq!(
             app.key(press(Enter)),
             Some(Action::Rex {
@@ -1366,11 +1432,13 @@ mod tests {
             })
         );
         assert_eq!(
-            app.key(press(Char('b'))),
-            Some(Action::Board {
+            app.key(press(Char('o'))),
+            Some(Action::Open {
+                tool: "github",
                 worktree: worktree("b"),
             })
         );
+        assert_eq!(app.notice(), None);
         assert_eq!(
             app.key(press(Enter)),
             Some(Action::Rex {

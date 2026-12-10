@@ -451,6 +451,10 @@ mod tests {
         fn remove(&self, _: &str, _: bool) -> Result<(), String> {
             unreachable!()
         }
+
+        fn page_url(&self, _: &str) -> String {
+            unreachable!()
+        }
     }
 
     fn next_stats(updates: &Receiver<Update>) -> WorktreeStats {

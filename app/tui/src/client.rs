@@ -63,6 +63,9 @@ pub trait Api: Send + Sync {
 
     /// Removes the linked `worktree` and its branch. Without `force`, the server refuses an unmerged worktree.
     fn remove(&self, worktree: &str, force: bool) -> Result<(), String>;
+
+    /// The URL of the dashboard page of `worktree`.
+    fn page_url(&self, worktree: &str) -> String;
 }
 
 /// An `Api` that calls the server on `127.0.0.1:{port}`, with one connection per call.
@@ -197,6 +200,14 @@ impl Api for Client {
         self.post(
             &format!("/api/worktrees/remove?path={path}{force}"),
             LIST_TIMEOUT,
+        )
+    }
+
+    fn page_url(&self, worktree: &str) -> String {
+        format!(
+            "http://127.0.0.1:{}/dashboard.html#/worktree/{}",
+            self.port,
+            encode(worktree)
         )
     }
 }
@@ -629,6 +640,14 @@ mod tests {
 
         assert_eq!(stub.client().repos(), Err("boom".to_string()));
         assert_eq!(stub.client().dismiss("/w", 7), Err("HTTP 404".to_string()));
+    }
+
+    #[test]
+    fn the_page_url_encodes_the_worktree() {
+        assert_eq!(
+            Client::new(8731).page_url("/w/a b"),
+            "http://127.0.0.1:8731/dashboard.html#/worktree/%2Fw%2Fa%20b"
+        );
     }
 
     #[test]

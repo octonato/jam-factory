@@ -32,7 +32,7 @@ const KEYS: [(&str, &str); 14] = [
     ("z", "zed"),
     ("i", "intellij"),
     ("g", "lazygit"),
-    ("b", "board"),
+    ("o", "github"),
     ("r", "review"),
     ("R", "refresh"),
     ("d", "delete"),
@@ -46,9 +46,10 @@ const KEYS: [(&str, &str); 14] = [
 ];
 
 /// The keys the footer lists on a main line, with their labels.
-const MAIN_KEYS: [(&str, &str); 6] = [
+const MAIN_KEYS: [(&str, &str); 7] = [
     ("enter", "PRs"),
     ("t", "worktree"),
+    ("o", "github"),
     ("H", "hidden"),
     ("⌘r", "reload"),
     ("?", "help"),
@@ -771,7 +772,7 @@ mod tests {
     use crate::hidden::Hidden;
     use crate::model::{Review, WorktreeStats};
 
-    const KEY_LIST: &str = "z zed  i intellij  g lazygit  b board  r review  R refresh  d delete  h hide  H hidden  esc dismiss  ⌘r reload  / filter  ? help  q quit";
+    const KEY_LIST: &str = "z zed  i intellij  g lazygit  o github  r review  R refresh  d delete  h hide  H hidden  esc dismiss  ⌘r reload  / filter  ? help  q quit";
 
     const QUIT_TEXT: &str = " Quit jam-board-tui?  Confirm (q), Cancel (n/Esc) ";
 
@@ -1254,7 +1255,7 @@ mod tests {
         let footer = render(&app).last().unwrap().clone();
 
         assert!(
-            footer.contains("enter PRs  t worktree  H hidden  ⌘r reload  ? help  q quit"),
+            footer.contains("enter PRs  t worktree  o github  H hidden  ⌘r reload  ? help  q quit"),
             "{footer}"
         );
     }

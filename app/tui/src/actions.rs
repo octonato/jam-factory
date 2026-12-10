@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Runs the key actions that call the server, Rex, git or Jam Board Desktop.
+//! Runs the key actions that call the server, Rex, git, the browser or Jam Board Desktop.
 
 use std::path::Path;
 
@@ -38,6 +38,7 @@ pub fn run(action: &Action, api: &dyn Api, runner: &dyn Runner) -> Result<Outcom
             .remove(worktree, *force)
             .map(|()| Outcome::Deleted(worktree.clone())),
         Action::Board { worktree } => open_board(runner, worktree).map(done),
+        Action::Page { worktree } => open_url(runner, &api.page_url(worktree)).map(done),
         Action::Rex { author, row } => {
             let (label, window) = session(author, row);
 
@@ -119,6 +120,11 @@ fn session<'a>(author: &str, row: &'a Row) -> (String, &'a str) {
 fn open_board(runner: &dyn Runner, worktree: &str) -> Result<(), String> {
     let url = open_link(Path::new(worktree))?;
 
+    open_url(runner, url.as_str())
+}
+
+/// Opens `url` with the macOS `open` command.
+fn open_url(runner: &dyn Runner, url: &str) -> Result<(), String> {
     runner
         .run("open", &[url.to_string()])
         .map(|_| ())
@@ -226,6 +232,10 @@ mod tests {
                 .push(format!("remove {worktree} {force}"));
             Ok(())
         }
+
+        fn page_url(&self, worktree: &str) -> String {
+            format!("http://board{worktree}")
+        }
     }
 
     /// The row of `/w/feat` on `alice/feat` of `o/r`.
@@ -260,6 +270,23 @@ mod tests {
                 "open".to_string(),
                 vec!["jam-board://open?path=%2Fw".to_string()]
             )]
+        );
+        assert!(api.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn page_opens_the_worktree_page_in_the_browser() {
+        let api = StubApi::default();
+        let runner = StubRunner::default();
+        let action = Action::Page {
+            worktree: "/w".to_string(),
+        };
+
+        assert_eq!(run(&action, &api, &runner), Ok(Outcome::Done));
+
+        assert_eq!(
+            *runner.calls.lock().unwrap(),
+            vec![("open".to_string(), vec!["http://board/w".to_string()])]
         );
         assert!(api.calls.lock().unwrap().is_empty());
     }
