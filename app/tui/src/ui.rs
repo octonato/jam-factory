@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The drawing of the TUI: the three panes, the PRs modal, the footer, the dialogs and the help page.
+//! The drawing of the TUI: the Worktrees and Repos panes, the PRs modal, the footer, the dialogs and the help page.
 
 use jam_board_core::version::BUILD_VERSION;
 use ratatui::Frame;
@@ -73,18 +73,18 @@ const CONFIRM: &str = " Confirm (y), Cancel (n/Esc) ";
 /// The color of the action mark.
 const ORANGE: Color = Color::Rgb(255, 165, 0);
 
-/// The header texts of the table columns of the Own work and Reviews panes.
+/// The header texts of the table columns of the Worktrees pane.
 const HEADER: [&str; 10] = [
     "", "", "Worktree", "PR", "Title", "CI", "Author", "Status", "+", "−",
 ];
 
-/// The index of the worktree column in the rows of the Own work and Reviews panes.
+/// The index of the worktree column in the rows of the Worktrees pane.
 const WORKTREE_COLUMN: usize = 2;
 
-/// The index of the title column in the rows of the Own work and Reviews panes.
+/// The index of the title column in the rows of the Worktrees pane.
 const TITLE_COLUMN: usize = 4;
 
-/// The index of the added lines column in the rows of the Own work and Reviews panes. The deleted lines column follows it.
+/// The index of the added lines column in the rows of the Worktrees pane. The deleted lines column follows it.
 const ADDED_COLUMN: usize = 8;
 
 /// The header texts of the table columns of the Repos pane.
@@ -107,16 +107,14 @@ const PR_ADDED_COLUMN: usize = 6;
 
 /// Draws `app` on `frame`.
 pub fn draw(frame: &mut Frame, app: &App) {
-    let [mine, reviews, repos, footer] = Layout::vertical([
-        Constraint::Fill(1),
+    let [worktrees, repos, footer] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(repos_height(app)),
         Constraint::Length(1),
     ])
     .areas(frame.area());
 
-    draw_pane(frame, app, Pane::Mine, mine);
-    draw_pane(frame, app, Pane::Reviews, reviews);
+    draw_pane(frame, app, Pane::Worktrees, worktrees);
     draw_pane(frame, app, Pane::Repos, repos);
     draw_footer(frame, app, footer);
 
@@ -175,7 +173,7 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect) {
             cells: items.iter().map(repo_cells).collect(),
             fill: None,
         },
-        Pane::Mine | Pane::Reviews => Lines {
+        Pane::Worktrees => Lines {
             header: header(&HEADER, |column| column >= ADDED_COLUMN),
             cells: items
                 .iter()
@@ -230,17 +228,15 @@ fn draw_text(frame: &mut Frame, block: Block, text: &str, area: Rect) {
 
 fn title(pane: Pane) -> &'static str {
     match pane {
-        Pane::Mine => "[1] own work",
-        Pane::Reviews => "[2] reviews",
-        Pane::Repos => "[3] repos",
+        Pane::Worktrees => "[1] worktrees",
+        Pane::Repos => "[2] repos",
     }
 }
 
 /// The text of `pane` without lines.
 fn empty(pane: Pane) -> &'static str {
     match pane {
-        Pane::Mine => "No worktrees",
-        Pane::Reviews => "No PRs under review",
+        Pane::Worktrees => "No worktrees",
         Pane::Repos => "No repos",
     }
 }
@@ -264,7 +260,7 @@ fn border_style(focused: bool) -> Style {
     }
 }
 
-/// The cells of `item` in the Own work or Reviews pane, all dark gray when `hidden`.
+/// The cells of `item` in the Worktrees pane, all dark gray when `hidden`.
 fn item_cells(item: &Item, hidden: bool) -> Vec<Line<'static>> {
     let mut cells = match item {
         Item::Main(repo) => main_cells(repo),
@@ -798,7 +794,7 @@ mod tests {
     }
 
     fn app(board: Option<Board>) -> App {
-        let mut app = App::default();
+        let mut app = App::new(USER.to_string(), Hidden::default());
 
         if let Some(board) = board {
             app.set_board(board);
@@ -892,7 +888,7 @@ mod tests {
         }
     }
 
-    /// A board with two repos in Own work and one in Reviews.
+    /// A board with the rows of three repos. The row of the last repo holds someone else's PR.
     fn board() -> Board {
         let jb_tui = Row {
             marked: true,
@@ -950,8 +946,7 @@ mod tests {
         );
 
         Board {
-            mine: vec![jb_tui, fix_footer, retry_budget],
-            reviews: vec![rate_limit],
+            worktrees: vec![jb_tui, fix_footer, retry_budget, rate_limit],
             repos: vec![
                 jam_factory(),
                 repo_row("akka", "sdk"),
@@ -961,35 +956,40 @@ mod tests {
     }
 
     #[test]
-    fn loading_shows_in_the_three_panes() {
-        let screen = render(&app(None));
+    fn the_two_panes_show_their_titles() {
+        let screen = render(&app(Some(board())));
 
-        assert_eq!(lines_with(&screen, "[1] own work").len(), 1);
-        assert_eq!(lines_with(&screen, "[2] reviews").len(), 1);
-        assert_eq!(lines_with(&screen, "[3] repos").len(), 1);
-        assert_eq!(lines_with(&screen, "Loading…").len(), 3);
+        assert_eq!(lines_with(&screen, "[1] worktrees").len(), 1);
+        assert_eq!(lines_with(&screen, "[2] repos").len(), 1);
+        assert!(lines_with(&screen, "own work").is_empty());
+        assert!(lines_with(&screen, "reviews").is_empty());
+        assert!(index_of(&screen, "[1] worktrees") < index_of(&screen, "[2] repos"));
     }
 
     #[test]
-    fn both_worktree_panes_show_the_header_row() {
+    fn loading_shows_in_both_panes() {
+        let screen = render(&app(None));
+
+        assert_eq!(lines_with(&screen, "[1] worktrees").len(), 1);
+        assert_eq!(lines_with(&screen, "[2] repos").len(), 1);
+        assert_eq!(lines_with(&screen, "Loading…").len(), 2);
+    }
+
+    #[test]
+    fn the_worktrees_pane_shows_the_header_row() {
         let screen = render(&app(Some(board())));
 
-        let reviews = index_of(&screen, "[2] reviews");
-        let headers: Vec<usize> = (0..screen.len())
-            .filter(|&index| screen[index].contains("Author"))
-            .collect();
+        let worktrees = index_of(&screen, "[1] worktrees");
+        let repos = index_of(&screen, "[2] repos");
+        let header = index_of(&screen, "Author");
 
-        assert_eq!(headers.len(), 2, "{screen:#?}");
-        assert!(headers[0] < reviews && reviews < headers[1], "{screen:#?}");
+        assert!(worktrees < header && header < repos, "{screen:#?}");
 
-        for header in headers {
-            let line = &screen[header];
-            let columns: Vec<Option<usize>> =
-                HEADERS.iter().map(|text| column(line, text)).collect();
+        let line = &screen[header];
+        let columns: Vec<Option<usize>> = HEADERS.iter().map(|text| column(line, text)).collect();
 
-            assert!(columns.iter().all(Option::is_some), "{line}");
-            assert!(columns.is_sorted(), "{line}");
-        }
+        assert!(columns.iter().all(Option::is_some), "{line}");
+        assert!(columns.is_sorted(), "{line}");
     }
 
     #[test]
@@ -1064,7 +1064,7 @@ mod tests {
     #[test]
     fn status_texts() {
         let mut board = board();
-        board.reviews.push(row(
+        board.worktrees.push(row(
             "akka",
             "gateway",
             "bob/cache",
@@ -1139,7 +1139,7 @@ mod tests {
 
         assert!(columns.iter().all(Option::is_some), "{header}");
         assert!(columns.is_sorted(), "{header}");
-        assert!(index_of(&screen, "[3] repos") < index_of(&screen, "Terminals"));
+        assert!(index_of(&screen, "[2] repos") < index_of(&screen, "Terminals"));
 
         let jam_factory = line_with(&screen, "Jam Factory");
         assert!(jam_factory.contains("v0.4.0"), "{jam_factory}");
@@ -1193,7 +1193,7 @@ mod tests {
     #[test]
     fn a_main_line_lists_its_keys() {
         let mut app = app(Some(board()));
-        app.key(press(KeyCode::Char('3')));
+        app.key(press(KeyCode::Char('2')));
 
         let footer = render(&app).last().unwrap().clone();
 
@@ -1206,7 +1206,7 @@ mod tests {
     #[test]
     fn the_prs_modal_shows_the_prs_of_its_repo() {
         let mut app = app(Some(board()));
-        app.key(press(KeyCode::Char('3')));
+        app.key(press(KeyCode::Char('2')));
         app.key(press(KeyCode::Enter));
 
         let screen = render(&app);
@@ -1268,7 +1268,7 @@ mod tests {
     #[test]
     fn the_prs_modal_without_a_listing_is_loading() {
         let mut app = app(Some(board()));
-        app.key(press(KeyCode::Char('3')));
+        app.key(press(KeyCode::Char('2')));
         app.key(press(KeyCode::Down));
         app.key(press(KeyCode::Enter));
 
@@ -1281,7 +1281,7 @@ mod tests {
     #[test]
     fn the_new_worktree_dialog_shows_the_name() {
         let mut app = app(Some(board()));
-        app.key(press(KeyCode::Char('3')));
+        app.key(press(KeyCode::Char('2')));
         app.key(press(KeyCode::Char('t')));
         app.key(press(KeyCode::Char('f')));
         app.key(press(KeyCode::Char('x')));
@@ -1419,7 +1419,6 @@ mod tests {
         let screen = render(&app(Some(Board::default())));
 
         assert_eq!(lines_with(&screen, "No worktrees").len(), 1);
-        assert_eq!(lines_with(&screen, "No PRs under review").len(), 1);
         assert_eq!(lines_with(&screen, "No repos").len(), 1);
         assert!(lines_with(&screen, "Loading…").is_empty());
     }

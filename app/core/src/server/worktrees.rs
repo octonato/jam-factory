@@ -13,7 +13,8 @@
 // limitations under the License.
 
 //! Lists the titles and line counts of, creates and removes the linked worktrees of the configured main checkouts.
-//! Routes: `GET /api/worktrees/stats?path=<main checkout>`, `GET /api/worktrees/merged?path=<worktree>`,
+//! Routes: `GET /api/worktrees/stats?path=<main checkout>`, `GET /api/worktrees/stats?worktree=<worktree>`,
+//! `GET /api/worktrees/merged?path=<worktree>`,
 //! `POST /api/worktrees?path=<main checkout>&name=<name>[&issue=<N>]` and `POST /api/worktrees/remove?path=<worktree>[&force=true]`.
 
 use std::fs;
@@ -54,8 +55,13 @@ pub fn get(repos: &dyn RepoList, target: &str) -> Response {
     }
 }
 
-/// Answers `GET /api/worktrees/stats?path=<main checkout>` with the stats of its linked worktrees.
+/// Answers `GET /api/worktrees/stats?worktree=<linked worktree>` with the stats of that worktree,
+/// and `GET /api/worktrees/stats?path=<main checkout>` with the stats of its linked worktrees.
 fn stats_reply(repos: &dyn RepoList, target: &str, runner: &dyn Runner) -> Response {
+    if let Some(path) = query_field(target, "worktree") {
+        return worktree_stats_reply(repos, Path::new(&path), runner);
+    }
+
     let Some(main) = configured_main(repos, target) else {
         return Response::error(404);
     };
@@ -63,20 +69,39 @@ fn stats_reply(repos: &dyn RepoList, target: &str, runner: &dyn Runner) -> Respo
     json_response(&json!({ "worktrees": all_stats(&main, runner) }))
 }
 
+/// Answers `GET /api/worktrees/stats?worktree=<linked worktree>` with the stats of the linked worktree at `path`.
+fn worktree_stats_reply(repos: &dyn RepoList, path: &Path, runner: &dyn Runner) -> Response {
+    let linked = linked_worktree(repos, path)
+        .filter(|(main, worktree)| Path::new(&worktree.path) != Path::new(&main.path));
+
+    let Some((main, worktree)) = linked else {
+        return Response::error(404);
+    };
+
+    let base = base(&main, runner);
+
+    json_response(&json!(stats(&main, &worktree, base.as_deref(), runner)))
+}
+
 /// The stats of each linked worktree of `main`.
 fn all_stats(main: &Repo, runner: &dyn Runner) -> Vec<WorktreeStats> {
-    let base = match &main.branch {
-        Some(branch) => Some(branch.clone()),
-        None => runner
-            .git(Path::new(&main.path), GitMode::Safe, &["rev-parse", "HEAD"])
-            .ok()
-            .map(|sha| sha.trim().to_string()),
-    };
+    let base = base(main, runner);
 
     main.worktrees
         .iter()
         .map(|worktree| stats(main, worktree, base.as_deref(), runner))
         .collect()
+}
+
+/// The branch of the main checkout `main`, or its HEAD sha when its HEAD is detached.
+fn base(main: &Repo, runner: &dyn Runner) -> Option<String> {
+    match &main.branch {
+        Some(branch) => Some(branch.clone()),
+        None => runner
+            .git(Path::new(&main.path), GitMode::Safe, &["rev-parse", "HEAD"])
+            .ok()
+            .map(|sha| sha.trim().to_string()),
+    }
 }
 
 /// The stats of `worktree` of `main` against its fork point from `base`, with no title and no counts when git fails.
@@ -1291,6 +1316,65 @@ mod tests {
         assert_eq!(stats_reply(&repos(&main, None), &linked).status, 404);
         assert_eq!(get(&repos(&main, None), "/api/worktrees/stats").status, 404);
         assert_eq!(get(&repos(&main, None), "/api/worktrees/other").status, 404);
+    }
+
+    /// The `/api/worktrees/stats` reply for the linked worktree at `path` of `repos`.
+    fn worktree_stats_reply(repos: &UserRepos, path: &Path) -> Response {
+        let path = utf8_percent_encode(&path.to_string_lossy(), NON_ALPHANUMERIC).to_string();
+
+        get(repos, &format!("/api/worktrees/stats?worktree={path}"))
+    }
+
+    #[test]
+    fn stats_of_one_worktree_match_its_entry_in_the_repo_stats() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let repos = repos(&main, None);
+
+        commit_file(&main, "a.txt", "one\ntwo\n", "base");
+        let fix = add_worktree(&main, "fix");
+        add_worktree(&main, "other");
+
+        commit_file(&fix, "a.txt", "one\n2\nthree\n", "feat: first");
+        commit(&main, "later main work");
+
+        let response = worktree_stats_reply(&repos, &fix);
+
+        assert_eq!(response.status, 200, "{}", text(&response));
+
+        let reply: Value = serde_json::from_slice(&response.body).unwrap();
+        let all: Value = serde_json::from_slice(&stats_reply(&repos, &main).body).unwrap();
+        let entry = all["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["path"] == fix.to_string_lossy().as_ref())
+            .cloned()
+            .unwrap();
+
+        assert_eq!(reply, entry);
+        assert_eq!(reply["title"], "feat: first");
+    }
+
+    #[test]
+    fn stats_of_an_unknown_worktree_are_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let repos = repos(&main, None);
+
+        add_worktree(&main, "fix");
+
+        let nowhere = worktree_stats_reply(&repos, Path::new("/nowhere"));
+        assert_eq!(nowhere.status, 404, "{}", text(&nowhere));
+
+        let checkout = worktree_stats_reply(&repos, &main);
+        assert_eq!(checkout.status, 404, "{}", text(&checkout));
     }
 
     /// Writes a script in `dir` that creates `dir/marker`, and returns the script and the marker.

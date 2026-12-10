@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The rows of the three panes. Built from the repos, their open PRs, the worktree stats, the GitHub data, the marks and the Rex session labels.
+//! The rows of the Worktrees and Repos panes. Built from the repos, their open PRs, the worktree stats, the GitHub data, the marks and the Rex session labels.
 
 use std::collections::{HashMap, HashSet};
 
-use crate::model::{Mark, Marks, Pr, Repo, RepoGithub, Review, Worktree, WorktreeStats};
+use crate::model::{Marks, Pr, Repo, RepoGithub, Review, Worktree, WorktreeStats};
 use crate::rex;
 
 /// A linked worktree with the open PR its branch holds, if any.
@@ -31,7 +31,7 @@ pub struct Row {
     /// The worktree's branch, or its short sha when HEAD is detached.
     pub branch: String,
     pub pr: Option<Pr>,
-    /// The PR author in the Reviews pane, else the user.
+    /// The PR author, else the user.
     pub author: String,
     /// The worktree's stats, or `None` before the first good read.
     pub stats: Option<WorktreeStats>,
@@ -138,11 +138,10 @@ impl Item<'_> {
     }
 }
 
-/// The rows of the Own work, Reviews and Repos panes.
+/// The rows of the Worktrees and Repos panes.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Board {
-    pub mine: Vec<Row>,
-    pub reviews: Vec<Row>,
+    pub worktrees: Vec<Row>,
     pub repos: Vec<RepoRow>,
 }
 
@@ -203,14 +202,8 @@ pub fn build(
         rows.sort_by(|a, b| a.branch.cmp(&b.branch));
 
         for mut row in rows {
-            let (pane, pane_marks) = if row.pr.as_ref().is_none_or(|pr| pr.author == user) {
-                (&mut board.mine, &marks.own)
-            } else {
-                (&mut board.reviews, &marks.notifications)
-            };
-
-            row.marked = is_marked(&row, pane_marks);
-            pane.push(row);
+            row.marked = is_marked(&row, marks);
+            board.worktrees.push(row);
         }
     }
 
@@ -298,11 +291,13 @@ fn row(
     }
 }
 
-/// Whether `marks` has a mark for the worktree and PR number of `row`.
-fn is_marked(row: &Row, marks: &[Mark]) -> bool {
+/// Whether the notifications or own marks of `marks` hold the worktree and PR number of `row`.
+fn is_marked(row: &Row, marks: &Marks) -> bool {
     row.pr.as_ref().is_some_and(|pr| {
         marks
+            .notifications
             .iter()
+            .chain(&marks.own)
             .any(|mark| mark.worktree == row.worktree && mark.number == pr.number)
     })
 }
@@ -310,7 +305,7 @@ fn is_marked(row: &Row, marks: &[Mark]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Ci, Review};
+    use crate::model::{Ci, Mark, Review};
 
     const USER: &str = "me";
 
@@ -417,6 +412,24 @@ mod tests {
     }
 
     #[test]
+    fn rows_of_mine_and_others_share_one_list() {
+        let repos = [repo("o", "r", vec![on("/w/a", "a"), on("/w/f", "alice/f")])];
+        let prs = prs(vec![(main("o", "r"), vec![pr(2, "alice", "alice/f")])]);
+
+        let board = build(
+            &repos,
+            &prs,
+            &HashMap::new(),
+            &HashMap::new(),
+            &Marks::default(),
+            &HashSet::new(),
+            USER,
+        );
+
+        assert_eq!(paths(&board.worktrees), vec!["/w/a", "/w/f"]);
+    }
+
+    #[test]
     fn worktrees_without_a_pr_or_with_my_pr_are_mine() {
         let repos = [repo("o", "r", vec![on("/w/a", "a"), on("/w/b", "b")])];
         let prs = prs(vec![(main("o", "r"), vec![pr(1, USER, "b")])]);
@@ -432,17 +445,16 @@ mod tests {
         );
 
         assert_eq!(
-            board.mine,
+            board.worktrees,
             vec![
                 row("/w/a", "a", None),
                 row("/w/b", "b", Some(pr(1, USER, "b"))),
             ]
         );
-        assert!(board.reviews.is_empty());
     }
 
     #[test]
-    fn worktrees_with_someone_elses_pr_are_reviews() {
+    fn worktrees_with_someone_elses_pr_are_theirs() {
         let repos = [repo("o", "r", vec![on("/w/f", "alice/f")])];
         let prs = prs(vec![(main("o", "r"), vec![pr(2, "alice", "alice/f")])]);
 
@@ -456,11 +468,11 @@ mod tests {
             USER,
         );
 
-        assert!(board.mine.is_empty());
         assert_eq!(
-            board.reviews,
+            board.worktrees,
             vec![row("/w/f", "alice/f", Some(pr(2, "alice", "alice/f")))]
         );
+        assert_eq!(board.worktrees[0].author, "alice");
     }
 
     #[test]
@@ -478,8 +490,7 @@ mod tests {
             USER,
         );
 
-        assert_eq!(board.mine, vec![row("/w/d", "1234567", None)]);
-        assert!(board.reviews.is_empty());
+        assert_eq!(board.worktrees, vec![row("/w/d", "1234567", None)]);
     }
 
     #[test]
@@ -500,8 +511,7 @@ mod tests {
             USER,
         );
 
-        assert_eq!(paths(&board.mine), vec!["/w/f"]);
-        assert!(board.reviews.is_empty());
+        assert_eq!(paths(&board.worktrees), vec!["/w/f"]);
     }
 
     #[test]
@@ -533,15 +543,12 @@ mod tests {
         };
 
         assert_eq!(
-            numbers(&board.mine),
+            numbers(&board.worktrees),
             vec![
+                ("/w/a-f".to_string(), Some(1)),
                 ("/w/b-f".to_string(), Some(2)),
                 ("/w/c-f".to_string(), None),
             ]
-        );
-        assert_eq!(
-            numbers(&board.reviews),
-            vec![("/w/a-f".to_string(), Some(1))]
         );
     }
 
@@ -580,14 +587,15 @@ mod tests {
         );
 
         assert_eq!(
-            paths(&board.mine),
-            vec!["/w/z-a", "/w/z-c", "/w/a-a", "/w/a-b"]
+            paths(&board.worktrees),
+            vec![
+                "/w/z-a", "/w/z-b", "/w/z-c", "/w/z-y", "/w/a-a", "/w/a-b", "/w/a-x"
+            ]
         );
-        assert_eq!(paths(&board.reviews), vec!["/w/z-b", "/w/z-y", "/w/a-x"]);
     }
 
     #[test]
-    fn marks_come_from_own_for_mine_and_notifications_for_reviews() {
+    fn a_row_is_marked_from_either_mark_list() {
         let repos = [repo(
             "o",
             "r",
@@ -597,6 +605,7 @@ mod tests {
                 on("/w/mine-no-pr", "mine-no-pr"),
                 on("/w/review", "review"),
                 on("/w/review-other", "review-other"),
+                on("/w/stale", "stale"),
             ],
         )];
         let prs = prs(vec![(
@@ -606,13 +615,14 @@ mod tests {
                 pr(2, USER, "mine-other"),
                 pr(3, "alice", "review"),
                 pr(4, "alice", "review-other"),
+                pr(6, "alice", "stale"),
             ],
         )]);
         let marks = Marks {
             notifications: vec![
                 mark("/w/review", 3),
                 mark("/w/mine-other", 2),
-                mark("/w/review-other", 9),
+                mark("/w/stale", 9),
             ],
             own: vec![
                 mark("/w/mine", 1),
@@ -638,18 +648,14 @@ mod tests {
         };
 
         assert_eq!(
-            marked(&board.mine),
+            marked(&board.worktrees),
             vec![
                 ("/w/mine".to_string(), true),
                 ("/w/mine-no-pr".to_string(), false),
-                ("/w/mine-other".to_string(), false),
-            ]
-        );
-        assert_eq!(
-            marked(&board.reviews),
-            vec![
+                ("/w/mine-other".to_string(), true),
                 ("/w/review".to_string(), true),
-                ("/w/review-other".to_string(), false),
+                ("/w/review-other".to_string(), true),
+                ("/w/stale".to_string(), false),
             ]
         );
     }
@@ -676,8 +682,7 @@ mod tests {
             USER,
         );
 
-        assert!(board.mine.is_empty());
-        assert_eq!(paths(&board.reviews), vec!["/w/f"]);
+        assert_eq!(paths(&board.worktrees), vec!["/w/f"]);
     }
 
     #[test]
@@ -823,7 +828,7 @@ mod tests {
         };
 
         assert_eq!(
-            summary(&board.mine),
+            summary(&board.worktrees),
             vec![
                 (
                     "/w/a".to_string(),
@@ -831,18 +836,13 @@ mod tests {
                     Some(stats("/w/a")),
                     true
                 ),
-                ("/w/b".to_string(), USER.to_string(), None, false),
-            ]
-        );
-        assert_eq!(
-            summary(&board.reviews),
-            vec![
                 (
                     "/w/f".to_string(),
                     "alice".to_string(),
                     Some(stats("/w/f")),
                     true
                 ),
+                ("/w/b".to_string(), USER.to_string(), None, false),
                 ("/w/g".to_string(), "bob".to_string(), None, false),
             ]
         );
@@ -864,6 +864,7 @@ mod tests {
         let github = HashMap::from([(
             main("o", "r"),
             RepoGithub {
+                error: None,
                 name: Some("gh-r".to_string()),
                 version: Some("v1.2.0".to_string()),
             },
@@ -914,6 +915,7 @@ mod tests {
             (
                 main("o", "named"),
                 RepoGithub {
+                    error: None,
                     name: Some("gh-named".to_string()),
                     version: None,
                 },
@@ -921,6 +923,7 @@ mod tests {
             (
                 main("o", "github"),
                 RepoGithub {
+                    error: None,
                     name: Some("gh-github".to_string()),
                     version: None,
                 },
@@ -990,7 +993,7 @@ mod tests {
         );
 
         let paths: Vec<String> = board
-            .items(&board.mine, |_| true)
+            .items(&board.worktrees, |_| true)
             .iter()
             .map(|item| item.path().to_string())
             .collect();
@@ -1005,7 +1008,7 @@ mod tests {
                 "/w/b-x".to_string()
             ]
         );
-        assert!(board.items(&board.reviews, |_| true).is_empty());
+        assert!(board.items(&[], |_| true).is_empty());
     }
 
     #[test]
@@ -1026,7 +1029,7 @@ mod tests {
         );
 
         let paths: Vec<String> = board
-            .items(&board.mine, |row| {
+            .items(&board.worktrees, |row| {
                 row.worktree != "/w/a-x" && row.worktree != "/w/b-x"
             })
             .iter()

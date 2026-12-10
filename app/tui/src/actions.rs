@@ -34,7 +34,9 @@ pub fn run(action: &Action, api: &dyn Api, runner: &dyn Runner) -> Result<Outcom
     match action {
         Action::Open { tool, worktree } => api.open(tool, worktree).map(done),
         Action::Dismiss { worktree, number } => api.dismiss(worktree, *number).map(done),
-        Action::Delete { worktree, force } => api.remove(worktree, *force).map(done),
+        Action::Delete { worktree, force } => api
+            .remove(worktree, *force)
+            .map(|()| Outcome::Deleted(worktree.clone())),
         Action::Board { worktree } => open_board(runner, worktree).map(done),
         Action::Rex { author, row } => {
             let (label, window) = session(author, row);
@@ -130,7 +132,7 @@ mod tests {
     use super::*;
     use crate::app::NewWorktree;
     use crate::branch::Reset;
-    use crate::model::{Ci, Marks, Pr, PrsReply, RepoGithub, ReposReply, Review, StatsReply};
+    use crate::model::{Ci, Marks, Pr, PrsReply, RepoGithub, ReposReply, Review, WorktreeStats};
 
     /// A runner that records its calls. It returns the stdout of the first reply whose key matches an arg.
     #[derive(Default)]
@@ -177,7 +179,7 @@ mod tests {
             unreachable!("actions never read the marks")
         }
 
-        fn stats(&self, _main: &str) -> Result<StatsReply, String> {
+        fn worktree_stats(&self, _worktree: &str) -> Result<WorktreeStats, String> {
             unreachable!("actions never read the stats")
         }
 
@@ -281,7 +283,10 @@ mod tests {
 
         assert_eq!(run(&open, &api, &runner), Ok(Outcome::Done));
         assert_eq!(run(&dismiss, &api, &runner), Ok(Outcome::Done));
-        assert_eq!(run(&delete, &api, &runner), Ok(Outcome::Done));
+        assert_eq!(
+            run(&delete, &api, &runner),
+            Ok(Outcome::Deleted("/w/a b".to_string()))
+        );
 
         assert_eq!(
             *api.calls.lock().unwrap(),

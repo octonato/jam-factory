@@ -113,12 +113,6 @@ pub enum Review {
     ChangesRequested,
 }
 
-/// The reply of `GET /api/worktrees/stats`: the stats of the linked worktrees of a main checkout.
-#[derive(Deserialize, Debug, Clone, PartialEq)]
-pub struct StatsReply {
-    pub worktrees: Vec<WorktreeStats>,
-}
-
 /// The title and the line counts of a linked worktree since its fork point, and whether its work is merged.
 #[derive(Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct WorktreeStats {
@@ -134,6 +128,7 @@ pub struct WorktreeStats {
 /// The reply of `GET /api/repos/github`: the GitHub name and the version of a main checkout.
 #[derive(Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct RepoGithub {
+    pub error: Option<String>,
     pub name: Option<String>,
     /// The latest release tag, else the newest tag.
     pub version: Option<String>,

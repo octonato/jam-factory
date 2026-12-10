@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The event loop of the TUI: the terminal, the poll thread and the key actions.
+//! The event loop of the TUI, its worker threads and the key actions.
 
 use std::io;
 use std::panic;
@@ -20,9 +20,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Sender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crossterm::cursor::Show;
 use crossterm::event::{
@@ -37,22 +37,19 @@ use ratatui::{DefaultTerminal, Terminal};
 use crate::actions;
 use crate::app::{Action, App, Outcome};
 use crate::client::{Api, Client};
+use crate::feed::{Feed, Update};
 use crate::hidden::{self, Hidden};
-use crate::poll::{POLL_EVERY, Poller, Snapshot};
+use crate::poll;
+use crate::refresh::{self, Refresher};
 use crate::runner::SystemRunner;
+use crate::stats::{self, StatsRequest};
 use crate::ui;
 
-/// The longest wait for a key before the UI applies new snapshots.
+/// The longest wait for a key before the UI applies worker updates.
 const KEY_WAIT: Duration = Duration::from_millis(250);
 
 /// Whether the TUI turned on the kitty keyboard protocol of the terminal.
 static ENHANCED_KEYS: AtomicBool = AtomicBool::new(false);
-
-/// A request to the poll thread for a cycle now.
-struct Refresh {
-    /// Whether the cycle lists the PRs with `gh` and reads the worktree stats.
-    force: bool,
-}
 
 /// Runs the TUI for the GitHub user `user`, using the server at `port`, until the user quits.
 /// `hidden_file` keeps the hidden worktrees.
@@ -122,27 +119,37 @@ fn failed(error: io::Error) -> String {
     format!("Terminal error: {error}")
 }
 
-/// Draws the TUI, applies keys, snapshots and action results, and runs the actions until `Quit`.
-/// The hidden worktrees come from and go to `hidden_file`.
+/// Draws the TUI, applies worker updates and keys, and saves hidden worktrees in `hidden_file`.
 fn event_loop(
     terminal: &mut DefaultTerminal,
     api: Arc<dyn Api>,
     user: String,
     hidden_file: &Path,
 ) -> Result<(), String> {
-    let (refresh, refreshes) = mpsc::channel();
-    let (snapshot_sender, snapshots) = mpsc::channel();
+    let (cache, requests) = mpsc::channel();
+    let (sender, updates) = mpsc::channel();
     let (result_sender, results) = mpsc::channel();
-
+    let stats = stats::spawn(Arc::clone(&api), sender.clone());
+    let refresher = Refresher::default();
+    let mut feed = Feed::default();
     let mut app = new_app(user.clone(), hidden_file);
 
     thread::spawn({
         let api = Arc::clone(&api);
+        let stats = stats.clone();
 
-        move || poll(api.as_ref(), user, &refreshes, &snapshot_sender)
+        move || poll::poll(api.as_ref(), &SystemRunner, &requests, &sender, &stats)
     });
 
     loop {
+        apply(
+            &mut app,
+            &mut feed,
+            &user,
+            updates.try_iter(),
+            results.try_iter(),
+        );
+
         let frame = terminal
             .draw(|frame| ui::draw(frame, &app))
             .map_err(failed)?;
@@ -155,26 +162,24 @@ fn event_loop(
         {
             match action {
                 Action::Quit => return Ok(()),
-                Action::RefreshPrs => request(&refresh, true),
+                Action::RefreshPrs => {
+                    start_refresh(
+                        &refresher,
+                        Arc::clone(&api),
+                        feed.mains(),
+                        stats.clone(),
+                        cache.clone(),
+                        result_sender.clone(),
+                    );
+                }
                 Action::Lazygit { worktree } => lazygit(terminal, &mut app, &worktree)?,
                 Action::SaveHidden(hidden) => save_hidden(&mut app, hidden_file, &hidden),
                 action => spawn_action(
                     action,
                     Arc::clone(&api),
-                    refresh.clone(),
+                    cache.clone(),
                     result_sender.clone(),
                 ),
-            }
-        }
-
-        for snapshot in snapshots.try_iter() {
-            apply(&mut app, snapshot);
-        }
-
-        for result in results.try_iter() {
-            match result {
-                Ok(outcome) => app.set_outcome(outcome),
-                Err(error) => app.set_action_error(error),
             }
         }
     }
@@ -200,40 +205,58 @@ fn save_hidden(app: &mut App, hidden_file: &Path, hidden: &Hidden) {
     }
 }
 
-/// Sends a snapshot to `snapshots` every `POLL_EVERY`, or at once on a request from `refreshes`.
-fn poll(api: &dyn Api, user: String, refreshes: &Receiver<Refresh>, snapshots: &Sender<Snapshot>) {
-    let mut poller = Poller::new(user);
-    let mut force = false;
+/// Applies worker updates and action results, and rebuilds the board when it changes.
+fn apply(
+    app: &mut App,
+    feed: &mut Feed,
+    user: &str,
+    updates: impl IntoIterator<Item = Update>,
+    results: impl IntoIterator<Item = Result<Outcome, String>>,
+) {
+    let mut changed = false;
 
-    loop {
-        let snapshot = poller.cycle(api, &SystemRunner, Instant::now(), force);
+    for update in updates {
+        changed = true;
 
-        if snapshots.send(snapshot).is_err() {
-            return;
+        match update {
+            Update::Error(error) => app.set_poll_error(error),
+            update => feed.apply(update),
         }
-
-        force = match refreshes.recv_timeout(POLL_EVERY) {
-            Ok(first) => refreshes
-                .try_iter()
-                .fold(first.force, |force, next| force || next.force),
-            Err(RecvTimeoutError::Timeout) => false,
-            Err(RecvTimeoutError::Disconnected) => return,
-        };
     }
-}
 
-/// Asks the poll thread for a cycle now.
-fn request(refresh: &Sender<Refresh>, force: bool) {
-    let _ = refresh.send(Refresh { force });
-}
+    for result in results {
+        match result {
+            Ok(Outcome::Deleted(worktree)) => {
+                feed.forget(&worktree);
+                changed = true;
+            }
+            Ok(outcome) => app.set_outcome(outcome),
+            Err(error) => app.set_action_error(error),
+        }
+    }
 
-/// Shows the board of `snapshot`, when it has one, and its error.
-fn apply(app: &mut App, snapshot: Snapshot) {
-    if let Some(board) = snapshot.board {
+    if changed && let Some(board) = feed.board(user) {
         app.set_board(board);
     }
+}
 
-    app.set_poll_error(snapshot.error);
+fn start_refresh(
+    refresher: &Refresher,
+    api: Arc<dyn Api>,
+    mains: Vec<String>,
+    stats: Sender<StatsRequest>,
+    cache: Sender<()>,
+    results: Sender<Result<Outcome, String>>,
+) -> bool {
+    refresher.start(move || {
+        let _ = stats.send(StatsRequest::ReadAll);
+
+        if let Some(error) = refresh::refresh(api.as_ref(), &mains) {
+            let _ = results.send(Err(error));
+        }
+
+        let _ = cache.send(());
+    })
 }
 
 /// Suspends the TUI to run lazygit in `worktree`. A launch failure goes to the footer.
@@ -256,7 +279,7 @@ fn lazygit(terminal: &mut DefaultTerminal, app: &mut App, worktree: &str) -> Res
 fn spawn_action(
     action: Action,
     api: Arc<dyn Api>,
-    refresh: Sender<Refresh>,
+    cache: Sender<()>,
     results: Sender<Result<Outcome, String>>,
 ) {
     thread::spawn(move || {
@@ -271,76 +294,215 @@ fn spawn_action(
                 | Action::NewWorktree(_)
         );
 
-        if result.is_ok() && changes_board {
-            request(&refresh, false);
-        }
-
+        let refresh = result.is_ok() && changes_board;
         let _ = results.send(result);
+
+        if refresh {
+            let _ = cache.send(());
+        }
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board::Board;
+    use crate::model::{Marks, PrsReply, Repo, RepoGithub, ReposReply, Worktree, WorktreeStats};
+    use std::sync::Mutex;
+    use std::sync::mpsc::{Receiver, SyncSender};
 
-    #[test]
-    fn a_snapshot_without_a_board_keeps_the_board_loading() {
-        let mut app = App::default();
+    const USER: &str = "me";
+    const WAIT: Duration = Duration::from_secs(5);
 
-        apply(
-            &mut app,
-            Snapshot {
-                board: None,
-                error: Some("down".to_string()),
-            },
-        );
-
-        assert_eq!(app.board(), None);
-        assert_eq!(app.error(), Some("down"));
-
-        apply(
-            &mut app,
-            Snapshot {
-                board: Some(Board::default()),
-                error: None,
-            },
-        );
-
-        assert_eq!(app.board(), Some(&Board::default()));
-        assert_eq!(app.error(), None);
+    fn repos() -> Update {
+        Update::Repos(vec![Repo {
+            org: "o".to_string(),
+            repo: "r".to_string(),
+            path: "/m".to_string(),
+            name: None,
+            error: None,
+            worktrees: vec![Worktree {
+                path: "/w/a".to_string(),
+                branch: Some("a".to_string()),
+                head: None,
+            }],
+        }])
     }
 
     #[test]
-    fn each_snapshot_replaces_the_poll_error() {
+    fn an_error_update_sets_the_poll_error_and_other_updates_build_the_board() {
+        let mut app = App::new(USER.to_string(), Hidden::default());
+        let mut feed = Feed::default();
+        apply(
+            &mut app,
+            &mut feed,
+            USER,
+            [Update::Error(Some("down".to_string()))],
+            [],
+        );
+        assert_eq!(app.board(), None);
+        assert_eq!(app.error(), Some("down"));
+        apply(&mut app, &mut feed, USER, [repos()], []);
+        assert_eq!(app.board().unwrap().worktrees[0].worktree, "/w/a");
+        assert_eq!(app.error(), Some("down"));
+        apply(&mut app, &mut feed, USER, [Update::Error(None)], []);
+        assert_eq!(app.error(), None);
+        assert_eq!(app.board().unwrap().worktrees.len(), 1);
+    }
+
+    #[test]
+    fn a_deleted_outcome_removes_the_row_at_once() {
+        let mut app = App::new(USER.to_string(), Hidden::default());
+        let mut feed = Feed::default();
+        apply(&mut app, &mut feed, USER, [repos()], []);
+        apply(
+            &mut app,
+            &mut feed,
+            USER,
+            [],
+            [Ok(Outcome::Deleted("/w/a".to_string()))],
+        );
+        assert!(app.board().unwrap().worktrees.is_empty());
+        apply(
+            &mut app,
+            &mut feed,
+            USER,
+            [
+                repos(),
+                Update::Stats(WorktreeStats {
+                    path: "/w/a".to_string(),
+                    ..WorktreeStats::default()
+                }),
+            ],
+            [],
+        );
+        assert!(app.board().unwrap().worktrees.is_empty());
+    }
+
+    #[test]
+    fn an_action_error_survives_a_later_good_update() {
         let mut app = App::default();
+        let mut feed = Feed::default();
+        apply(
+            &mut app,
+            &mut feed,
+            USER,
+            [],
+            [Err("Cannot run zed".to_string())],
+        );
+        apply(
+            &mut app,
+            &mut feed,
+            USER,
+            [repos(), Update::Error(None)],
+            [],
+        );
+        assert_eq!(app.error(), Some("Cannot run zed"));
+    }
 
-        for error in [Some("down"), Some("boom"), None] {
-            apply(
-                &mut app,
-                Snapshot {
-                    board: Some(Board::default()),
-                    error: error.map(str::to_string),
-                },
-            );
+    #[test]
+    fn action_outcomes_still_reach_the_app() {
+        let mut app = App::default();
+        apply(
+            &mut app,
+            &mut Feed::default(),
+            USER,
+            [],
+            [Ok(Outcome::Notice("Done".to_string()))],
+        );
+        assert_eq!(app.notice(), Some("Done"));
+    }
 
-            assert_eq!(app.error(), error);
+    struct RefreshApi {
+        calls: Mutex<Vec<String>>,
+        started: SyncSender<()>,
+        release: Mutex<Receiver<()>>,
+    }
+
+    impl Api for RefreshApi {
+        fn prs(&self, main: &str, cached: bool) -> Result<PrsReply, String> {
+            assert!(!cached);
+            self.calls.lock().unwrap().push(format!("list {main}"));
+            self.started.send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+            Ok(PrsReply {
+                prs: None,
+                error: Some("not logged in".to_string()),
+            })
+        }
+        fn github(&self, main: &str, cached: bool) -> Result<Option<RepoGithub>, String> {
+            assert!(!cached);
+            self.calls.lock().unwrap().push(format!("fetch {main}"));
+            Ok(None)
+        }
+        fn repos(&self) -> Result<ReposReply, String> {
+            unreachable!()
+        }
+        fn marks(&self) -> Result<Marks, String> {
+            unreachable!()
+        }
+        fn worktree_stats(&self, _: &str) -> Result<WorktreeStats, String> {
+            unreachable!()
+        }
+        fn checkout(&self, _: &str, _: u64) -> Result<String, String> {
+            unreachable!()
+        }
+        fn add_worktree(&self, _: &str, _: &str) -> Result<String, String> {
+            unreachable!()
+        }
+        fn open(&self, _: &str, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        fn dismiss(&self, _: &str, _: u64) -> Result<(), String> {
+            unreachable!()
+        }
+        fn remove(&self, _: &str, _: bool) -> Result<(), String> {
+            unreachable!()
         }
     }
 
     #[test]
-    fn an_action_error_survives_a_later_good_snapshot() {
-        let mut app = App::default();
-        app.set_action_error("Cannot run zed".to_string());
-
-        apply(
-            &mut app,
-            Snapshot {
-                board: Some(Board::default()),
-                error: None,
-            },
+    fn refresh_requests_stats_once_and_a_cache_cycle_after_finishing() {
+        let (started, running) = mpsc::sync_channel(0);
+        let (release, blocker) = mpsc::channel();
+        let api = Arc::new(RefreshApi {
+            calls: Mutex::new(Vec::new()),
+            started,
+            release: Mutex::new(blocker),
+        });
+        let refresher = Refresher::default();
+        let (stats, stats_requests) = mpsc::channel();
+        let (cache, cycles) = mpsc::channel();
+        let (sender, results) = mpsc::channel();
+        assert!(start_refresh(
+            &refresher,
+            api.clone(),
+            vec!["/m".to_string()],
+            stats.clone(),
+            cache.clone(),
+            sender.clone()
+        ));
+        running.recv_timeout(WAIT).unwrap();
+        assert!(matches!(
+            stats_requests.recv_timeout(WAIT).unwrap(),
+            StatsRequest::ReadAll
+        ));
+        assert!(cycles.try_recv().is_err());
+        assert!(!start_refresh(
+            &refresher,
+            api.clone(),
+            vec!["/m".to_string()],
+            stats,
+            cache,
+            sender
+        ));
+        assert!(stats_requests.try_recv().is_err());
+        release.send(()).unwrap();
+        assert_eq!(
+            results.recv_timeout(WAIT).unwrap(),
+            Err("/m: not logged in".to_string())
         );
-
-        assert_eq!(app.error(), Some("Cannot run zed"));
+        cycles.recv_timeout(WAIT).unwrap();
+        assert_eq!(*api.calls.lock().unwrap(), ["list /m", "fetch /m"]);
+        assert!(cycles.try_recv().is_err());
     }
 }

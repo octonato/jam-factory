@@ -26,7 +26,7 @@ pub const SECTIONS: [Section; 4] = [
         title: "Board",
         keys: &[
             ("?", "Show this help"),
-            ("1 2 3", "Focus the Own work, Reviews or Repos pane"),
+            ("1 2", "Focus the Worktrees or Repos pane"),
             ("↑ ↓ k j", "Move the selection"),
             ("⌘r", "List the PRs of every repo now"),
             ("q", "Quit, after a confirmation"),

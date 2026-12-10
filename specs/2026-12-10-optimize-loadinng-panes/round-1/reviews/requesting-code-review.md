@@ -1,0 +1,7 @@
+- **should-fix — Apply cached GitHub fields even when the reply reports an error.** `app/tui/src/poll.rs:121–129` discards every `RepoGithub` reply whose `error` is set. However, `app/core/src/server/repo_github.rs:219–245` deliberately retains the last good name/version when GraphQL fails and returns them alongside the error.
+
+  Concrete failure: the server caches `name="Project", version="v2"`, then its next background GraphQL call fails. Starting a fresh TUI now receives those retained fields plus `"graphql down"`, but drops the fields and displays the fallback repository name with no version until a completely successful fetch. The previous poller consumed this cached data.
+
+  Suggested fix: report `github.error` while still sending the usable `Update::Github`. Add a regression test starting with an empty `Feed` and an errored cached reply containing valid name/version. The existing `poll.rs:475` test starts with populated frontend state and supplies empty fields on failure, so it misses this scenario. The server test at `repo_github.rs:701–726` already demonstrates the real reply shape.
+
+Read the full commit range and surrounding cache, scheduler, deletion, pane and route code. `git diff --check` passes. No files changed; no tests executed.

@@ -21,7 +21,7 @@ use std::time::Duration;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::de::DeserializeOwned;
 
-use crate::model::{Marks, PathReply, PrsReply, RepoGithub, ReposReply, StatsReply};
+use crate::model::{Marks, PathReply, PrsReply, RepoGithub, ReposReply, WorktreeStats};
 
 /// The read timeout of every call but the ones that run `gh` or change worktrees.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -40,11 +40,11 @@ pub trait Api: Send + Sync {
     /// The open PRs of the main checkout `main`. Reads the server's cache when `cached`, else lists with `gh`.
     fn prs(&self, main: &str, cached: bool) -> Result<PrsReply, String>;
 
-    /// The action marks of both panes.
+    /// The action marks of the worktrees.
     fn marks(&self) -> Result<Marks, String>;
 
-    /// The stats of the linked worktrees of the main checkout `main`.
-    fn stats(&self, main: &str) -> Result<StatsReply, String>;
+    /// The stats of the linked worktree `worktree`.
+    fn worktree_stats(&self, worktree: &str) -> Result<WorktreeStats, String>;
 
     /// The GitHub data of the main checkout `main`, or `None` when the server has none cached. Reads the server's cache when `cached`, else fetches with `gh`.
     fn github(&self, main: &str, cached: bool) -> Result<Option<RepoGithub>, String>;
@@ -143,10 +143,13 @@ impl Api for Client {
         self.get("/api/notifications", TIMEOUT)
     }
 
-    fn stats(&self, main: &str) -> Result<StatsReply, String> {
-        let path = encode(main);
+    fn worktree_stats(&self, worktree: &str) -> Result<WorktreeStats, String> {
+        let path = encode(worktree);
 
-        self.get(&format!("/api/worktrees/stats?path={path}"), LIST_TIMEOUT)
+        self.get(
+            &format!("/api/worktrees/stats?worktree={path}"),
+            LIST_TIMEOUT,
+        )
     }
 
     fn github(&self, main: &str, cached: bool) -> Result<Option<RepoGithub>, String> {
@@ -440,27 +443,23 @@ mod tests {
     }
 
     #[test]
-    fn stats_parse_the_reply() {
-        let body = r#"{"worktrees":[{"path":"/w/a","title":"feat: a","additions":3,"deletions":1,"merged":true}]}"#;
+    fn worktree_stats_parses_one_entry() {
+        let body = r#"{"path":"/w/a","title":"feat: a","additions":3,"deletions":1,"merged":true}"#;
         let stub = Stub::serve(vec![ok(body)]);
 
-        let reply = stub.client().stats("/m");
-
         assert_eq!(
-            reply,
-            Ok(StatsReply {
-                worktrees: vec![WorktreeStats {
-                    path: "/w/a".to_string(),
-                    title: Some("feat: a".to_string()),
-                    additions: Some(3),
-                    deletions: Some(1),
-                    merged: true,
-                }],
+            stub.client().worktree_stats("/w/a"),
+            Ok(WorktreeStats {
+                path: "/w/a".to_string(),
+                title: Some("feat: a".to_string()),
+                additions: Some(3),
+                deletions: Some(1),
+                merged: true,
             })
         );
-        assert!(
-            stub.request()
-                .starts_with("GET /api/worktrees/stats?path=%2Fm HTTP/1.1\r\n")
+        assert_eq!(
+            target(&stub.request()),
+            "/api/worktrees/stats?worktree=%2Fw%2Fa"
         );
     }
 
@@ -580,6 +579,7 @@ mod tests {
             Ok(Some(RepoGithub {
                 name: Some("r".to_string()),
                 version: Some("v1.2.0".to_string()),
+                error: None,
             }))
         );
         assert!(

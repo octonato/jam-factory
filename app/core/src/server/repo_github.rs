@@ -32,7 +32,7 @@ use super::repos::{Repo, RepoList};
 const QUERY: &str = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { name latestRelease { tagName } refs(refPrefix: \"refs/tags/\", first: 1, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) { nodes { name } } } }";
 
 /// The GitHub data the server fetched since it started.
-static CACHE: LazyLock<GithubCache> = LazyLock::new(GithubCache::default);
+pub static CACHE: LazyLock<GithubCache> = LazyLock::new(GithubCache::default);
 
 /// The GitHub data of a main checkout.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -153,8 +153,31 @@ pub fn get_with(
     }
 }
 
-/// Fetches and caches the GitHub data of `main`, with the cached value of each part whose call fails.
-/// A checkout without a git remote gets null data and no error.
+/// Fetches and caches the GitHub data of each main checkout of `repos` with a cached PR listing in `prs`.
+/// Counts the PRs of the cached listing and never runs `gh pr list`.
+pub fn poll(
+    repos: &dyn RepoList,
+    runner: &dyn Runner,
+    prs: &PrCache,
+    cache: &GithubCache,
+    now: &dyn Fn() -> String,
+) {
+    let Ok(paths) = repos.paths() else {
+        return;
+    };
+
+    for path in paths {
+        let main = path.display().to_string();
+
+        let Some(listed) = prs.list(&main) else {
+            continue;
+        };
+
+        fetch_with(&main, runner, cache, now, || Ok(listed.len()));
+    }
+}
+
+/// Fetches and caches the GitHub data of `main`, listing its PRs with `gh pr list`.
 fn fetch(
     main: &Repo,
     runner: &dyn Runner,
@@ -162,7 +185,21 @@ fn fetch(
     cache: &GithubCache,
     now: &dyn Fn() -> String,
 ) -> RepoGithub {
-    if !has_remote(Path::new(&main.path), runner) {
+    fetch_with(&main.path, runner, cache, now, || {
+        prs::list_prs(main, runner, prs).map(|listed| listed.len())
+    })
+}
+
+/// Fetches and caches the GitHub data of the main checkout `main`, with its PR count from `count`.
+/// Keeps the cached value of each part whose call fails. A checkout without a git remote gets null data and no error.
+fn fetch_with(
+    main: &str,
+    runner: &dyn Runner,
+    cache: &GithubCache,
+    now: &dyn Fn() -> String,
+    count: impl FnOnce() -> Result<usize, String>,
+) -> RepoGithub {
+    if !has_remote(Path::new(main), runner) {
         let reply = RepoGithub {
             name: None,
             version: None,
@@ -171,15 +208,15 @@ fn fetch(
             fetched_at: now(),
         };
 
-        cache.store(&main.path, &reply);
+        cache.store(main, &reply);
 
         return reply;
     }
 
-    let last = cache.get(&main.path);
+    let last = cache.get(main);
     let mut errors = Vec::new();
 
-    let (name, version) = match repo_info(Path::new(&main.path), runner) {
+    let (name, version) = match repo_info(Path::new(main), runner) {
         Ok(info) => info,
         Err(error) => {
             errors.push(error);
@@ -189,8 +226,8 @@ fn fetch(
         }
     };
 
-    let count = match prs::list_prs(main, runner, prs) {
-        Ok(listed) => Some(listed.len()),
+    let count = match count() {
+        Ok(count) => Some(count),
         Err(error) => {
             errors.push(error);
             last.as_ref().and_then(|last| last.prs)
@@ -205,7 +242,7 @@ fn fetch(
         fetched_at: now(),
     };
 
-    cache.store(&main.path, &reply);
+    cache.store(main, &reply);
 
     reply
 }
@@ -237,7 +274,7 @@ fn repo_info(dir: &Path, runner: &dyn Runner) -> Result<(Option<String>, Option<
 }
 
 /// The current UTC time as `%Y-%m-%dT%H:%M:%SZ`.
-fn utc_now() -> String {
+pub fn utc_now() -> String {
     chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
@@ -628,6 +665,65 @@ mod tests {
         assert_eq!(
             reply,
             json!({ "name": "n", "version": "v2", "prs": 1, "error": null, "fetchedAt": NOW })
+        );
+    }
+
+    #[test]
+    fn poll_fills_the_cache_from_one_graphql_query_per_listed_repo() {
+        let main = PathBuf::from("/s/o/r/main");
+        let unlisted = PathBuf::from("/s/o/u/main");
+        let repos = FixedRepos(vec![main.clone(), unlisted.clone()]);
+        let alice = json!({ "login": "alice" });
+        let listing = json!([listed(1, alice.clone(), 1), listed(2, alice, 2)]);
+        let runner = StubRunner::new(vec![Ok(REMOTE.to_string()), Ok(RELEASE.to_string())]);
+        let prs = PrCache::default();
+        let cache = GithubCache::default();
+
+        prs.store(
+            &main.to_string_lossy(),
+            &prs::parse_prs(&listing.to_string()).unwrap(),
+        );
+
+        poll(&repos, &runner, &prs, &cache, &now);
+
+        assert_eq!(
+            json!(cache.get(&main.to_string_lossy())),
+            json!({ "name": "n", "version": "v2", "prs": 2, "error": null, "fetchedAt": NOW })
+        );
+        assert_eq!(cache.get(&unlisted.to_string_lossy()), None);
+        assert_eq!(runner.calls(), [git_remote(&main), graphql(&main)]);
+    }
+
+    #[test]
+    fn poll_keeps_the_cached_name_and_version_when_the_query_fails() {
+        let main = PathBuf::from("/s/o/r/main");
+        let repos = FixedRepos(vec![main.clone()]);
+        let listing = json!([listed(1, json!({ "login": "alice" }), 1)]);
+        let runner = StubRunner::new(vec![
+            Ok(REMOTE.to_string()),
+            Err("graphql down".to_string()),
+        ]);
+        let prs = PrCache::default();
+        let cache = GithubCache::default();
+        let cached = RepoGithub {
+            name: Some("n".to_string()),
+            version: Some("v2".to_string()),
+            prs: Some(3),
+            error: None,
+            fetched_at: "2026-12-05T08:00:00Z".to_string(),
+        };
+
+        prs.store(
+            &main.to_string_lossy(),
+            &prs::parse_prs(&listing.to_string()).unwrap(),
+        );
+        cache.store(&main.to_string_lossy(), &cached);
+
+        poll(&repos, &runner, &prs, &cache, &now);
+
+        assert_eq!(
+            json!(cache.get(&main.to_string_lossy())),
+            json!({ "name": "n", "version": "v2", "prs": 1, "error": "graphql down", "fetchedAt": NOW })
         );
     }
 

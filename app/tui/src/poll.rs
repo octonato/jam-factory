@@ -12,436 +12,274 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The poll cycle that reads the board from `jam-factory-server` and the Rex session labels from `rex`.
+//! The cache cycle that reads the local board data and the Rex session labels.
 
-use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::time::Duration;
 
-use crate::board::{Board, build};
 use crate::client::Api;
-use crate::model::{Marks, Pr, PrsReply, Repo, RepoGithub, WorktreeStats};
+use crate::feed::Update;
+use crate::model::Repo;
 use crate::rex;
 use crate::runner::Runner;
+use crate::stats::StatsRequest;
 
-/// The time between two poll cycles.
+/// The time between two cache cycles.
 pub const POLL_EVERY: Duration = Duration::from_secs(5);
 
-/// The time between two PR listings with `gh`.
-pub const PRS_EVERY: Duration = Duration::from_secs(5 * 60);
-
-/// The time between two reads of the worktree stats and of the GitHub data.
-pub const STATS_EVERY: Duration = Duration::from_secs(30);
-
-/// The board of a poll cycle, with the first error of the cycle.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Snapshot {
-    /// The board, or `None` before the first good reply from `/api/repos`.
-    pub board: Option<Board>,
-    pub error: Option<String>,
-}
-
-/// Polls the server and keeps the last good reply of each call.
-pub struct Poller {
-    user: String,
-    /// The main checkouts, or `None` before the first good reply.
-    repos: Option<Vec<Repo>>,
-    /// The open PRs of each main checkout, keyed by its path.
-    prs: HashMap<String, Vec<Pr>>,
-    /// The stats of each linked worktree, keyed by its path.
-    stats: HashMap<String, WorktreeStats>,
-    /// The GitHub data of each main checkout, keyed by its path.
-    github: HashMap<String, RepoGithub>,
-    /// The paths of the main checkouts whose GitHub data was fetched with `gh`.
-    github_fetched: HashSet<String>,
-    marks: Marks,
-    /// When the last PR listing with `gh` started, or the first good cycle, or `None` before it.
-    listed_at: Option<Instant>,
-    /// When the last stats read started, or `None` before it.
-    stats_read_at: Option<Instant>,
-    /// The paths of the main checkouts whose last PR listing with `gh` failed.
-    failed_listings: HashSet<String>,
-}
-
-impl Poller {
-    /// A poller of the board of the GitHub user `user`, with no reply yet.
-    pub fn new(user: String) -> Poller {
-        Poller {
-            user,
-            repos: None,
-            prs: HashMap::new(),
-            stats: HashMap::new(),
-            github: HashMap::new(),
-            github_fetched: HashSet::new(),
-            marks: Marks::default(),
-            listed_at: None,
-            stats_read_at: None,
-            failed_listings: HashSet::new(),
-        }
-    }
-
-    /// Reads the repos, their PRs, the worktree stats, the GitHub data, the marks and the Rex session labels at `now`.
-    /// Lists the PRs with `gh` and reads the stats and the GitHub data when `force` or when they are due.
-    pub fn cycle(
-        &mut self,
-        api: &dyn Api,
-        runner: &dyn Runner,
-        now: Instant,
-        force: bool,
-    ) -> Snapshot {
-        let mut errors = Vec::new();
-
-        let read_repos = match repos(api) {
-            Ok(repos) => {
-                self.repos = Some(repos);
-                true
-            }
-            Err(error) => {
-                errors.push(error);
-                false
-            }
-        };
-
-        errors.extend(self.repos.iter().flatten().filter_map(repo_error));
-
-        let list = force
-            || self
-                .listed_at
-                .is_some_and(|at| now.duration_since(at) >= PRS_EVERY);
-
-        for repo in self
-            .repos
-            .iter()
-            .flatten()
-            .filter(|repo| repo.error.is_none())
-        {
-            match prs(api, repo, list, &mut self.failed_listings) {
-                Ok(Some(prs)) => {
-                    self.prs.insert(repo.path.clone(), prs);
-                }
-                Ok(None) => {}
-                Err(error) => errors.push(error),
-            }
-        }
-
-        if read_repos && (list || self.listed_at.is_none()) {
-            self.listed_at = Some(now);
-        }
-
-        self.read_stats(api, now, force);
-
-        match api.marks() {
-            Ok(marks) => self.marks = marks,
-            Err(error) => errors.push(error),
-        }
-
-        let rex = rex::session_labels(runner).unwrap_or_default();
-
-        let board = self.repos.as_ref().map(|repos| {
-            build(
-                repos,
-                &self.prs,
-                &self.stats,
-                &self.github,
-                &self.marks,
-                &rex,
-                &self.user,
-            )
-        });
-
-        Snapshot {
-            board,
-            error: errors.into_iter().next(),
-        }
-    }
-
-    /// Reads the stats and the GitHub data of each repo at `now`, when `force` or when they are due. Keeps the last values of a repo whose read fails.
-    fn read_stats(&mut self, api: &dyn Api, now: Instant, force: bool) {
-        let Some(repos) = &self.repos else {
-            return;
-        };
-
-        let due = force
-            || self
-                .stats_read_at
-                .is_none_or(|at| now.duration_since(at) >= STATS_EVERY);
-
-        if !due {
-            return;
-        }
-
-        for repo in repos.iter().filter(|repo| repo.error.is_none()) {
-            if let Ok(reply) = api.stats(&repo.path) {
-                let entries = reply.worktrees.into_iter();
-
-                self.stats
-                    .extend(entries.map(|stats| (stats.path.clone(), stats)));
-            }
-
-            if let Some(github) = github(api, &repo.path, force, &mut self.github_fetched) {
-                self.github.insert(repo.path.clone(), github);
-            }
-        }
-
-        self.stats_read_at = Some(now);
-    }
-}
-
-/// The GitHub data of the main checkout `main`. Fetches it with `gh` when `force`, or when the server has none cached and `fetched` lacks `main`.
-fn github(
+/// Runs one cache cycle and sends each reply as an update.
+pub fn cycle(
     api: &dyn Api,
-    main: &str,
-    force: bool,
-    fetched: &mut HashSet<String>,
-) -> Option<RepoGithub> {
-    if !force && let Some(cached) = api.github(main, true).ok().flatten() {
-        return Some(cached);
-    }
+    runner: &dyn Runner,
+    updates: &Sender<Update>,
+    stats: &Sender<StatsRequest>,
+) {
+    let _ = cache_cycle(api, runner, updates, stats);
+}
 
-    let first = fetched.insert(main.to_string());
+/// Runs a cycle at start, every `POLL_EVERY` and on each request until a channel closes.
+pub fn poll(
+    api: &dyn Api,
+    runner: &dyn Runner,
+    requests: &Receiver<()>,
+    updates: &Sender<Update>,
+    stats: &Sender<StatsRequest>,
+) {
+    loop {
+        if cache_cycle(api, runner, updates, stats).is_err() {
+            return;
+        }
 
-    if force || first {
-        api.github(main, false).ok().flatten()
-    } else {
-        None
+        match requests.recv_timeout(POLL_EVERY) {
+            Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
     }
 }
 
-/// Returns the main checkouts, without the worktrees in temp folders. Returns the error when the call fails or the config is invalid.
-fn repos(api: &dyn Api) -> Result<Vec<Repo>, String> {
-    let reply = api.repos()?;
-
-    match reply.error {
+fn cache_cycle(
+    api: &dyn Api,
+    runner: &dyn Runner,
+    updates: &Sender<Update>,
+    stats: &Sender<StatsRequest>,
+) -> Result<(), ()> {
+    let mut errors = Vec::new();
+    let repos = api.repos().and_then(|reply| match reply.error {
         Some(error) => Err(error),
         None => Ok(reply
             .repos
             .into_iter()
             .map(Repo::without_temp_worktrees)
-            .collect()),
-    }
-}
+            .collect::<Vec<_>>()),
+    });
+    let repos = match repos {
+        Ok(repos) => {
+            updates.send(Update::Repos(repos.clone())).map_err(|_| ())?;
 
-/// The reason the worktrees of `repo` cannot be listed, named after the repo.
-fn repo_error(repo: &Repo) -> Option<String> {
-    let error = repo.error.as_ref()?;
+            let worktrees = repos
+                .iter()
+                .filter(|repo| repo.error.is_none())
+                .flat_map(|repo| {
+                    repo.worktrees
+                        .iter()
+                        .filter(|worktree| worktree.path != repo.path)
+                })
+                .map(|worktree| worktree.path.clone())
+                .collect();
+            stats
+                .send(StatsRequest::Worktrees(worktrees))
+                .map_err(|_| ())?;
 
-    Some(format!("{}/{}: {error}", repo.org, repo.repo))
-}
+            repos
+        }
+        Err(error) => {
+            errors.push(error);
+            Vec::new()
+        }
+    };
 
-/// Returns the open PRs of `repo`, or `None` when the server has none cached and no listing ran. Lists them with `gh` when `list` is set. Also lists them when the server has none cached and `failed_listings` lacks `repo`.
-fn prs(
-    api: &dyn Api,
-    repo: &Repo,
-    list: bool,
-    failed_listings: &mut HashSet<String>,
-) -> Result<Option<Vec<Pr>>, String> {
-    if !list {
-        let cached = reply_prs(repo, api.prs(&repo.path, true)?)?;
+    errors.extend(
+        repos
+            .iter()
+            .filter_map(|repo| repo.error.as_ref().map(|error| named(repo, error))),
+    );
 
-        if cached.is_some() || failed_listings.contains(&repo.path) {
-            return Ok(cached);
+    for repo in repos.iter().filter(|repo| repo.error.is_none()) {
+        match api.prs(&repo.path, true) {
+            Ok(reply) => match reply.error {
+                Some(error) => errors.push(named(repo, &error)),
+                None => {
+                    if let Some(prs) = reply.prs {
+                        updates
+                            .send(Update::Prs {
+                                main: repo.path.clone(),
+                                prs,
+                            })
+                            .map_err(|_| ())?;
+                    }
+                }
+            },
+            Err(error) => errors.push(error),
+        }
+
+        match api.github(&repo.path, true) {
+            Ok(Some(github)) => {
+                if let Some(error) = &github.error {
+                    errors.push(named(repo, error));
+                }
+
+                updates
+                    .send(Update::Github {
+                        main: repo.path.clone(),
+                        github,
+                    })
+                    .map_err(|_| ())?;
+            }
+            Ok(None) => {}
+            Err(error) => errors.push(error),
         }
     }
 
-    let listed = api
-        .prs(&repo.path, false)
-        .and_then(|reply| reply_prs(repo, reply));
-
-    if listed.is_ok() {
-        failed_listings.remove(&repo.path);
-    } else {
-        failed_listings.insert(repo.path.clone());
+    match api.marks() {
+        Ok(marks) => updates.send(Update::Marks(marks)).map_err(|_| ())?,
+        Err(error) => errors.push(error),
     }
 
-    listed
+    updates
+        .send(Update::Rex(rex::session_labels(runner).unwrap_or_default()))
+        .map_err(|_| ())?;
+    updates
+        .send(Update::Error(errors.into_iter().next()))
+        .map_err(|_| ())
 }
 
-/// Returns the PRs of `reply`, or its error prefixed with `repo`.
-fn reply_prs(repo: &Repo, reply: PrsReply) -> Result<Option<Vec<Pr>>, String> {
-    match reply.error {
-        Some(error) => Err(format!("{}/{}: {error}", repo.org, repo.repo)),
-        None => Ok(reply.prs),
-    }
+fn named(repo: &Repo, error: &str) -> String {
+    format!("{}/{}: {error}", repo.org, repo.repo)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::mem;
-    use std::sync::{Mutex, MutexGuard};
+    use std::collections::HashSet;
+    use std::sync::mpsc::{self, Receiver};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use std::time::Duration;
 
     use serde_json::json;
 
     use super::*;
-    use crate::board::Row;
-    use crate::model::{Ci, Mark, PrsReply, ReposReply, Review, StatsReply, Worktree};
+    use crate::client::Api;
+    use crate::feed::{Feed, Update};
+    use crate::model::{
+        Ci, Mark, Marks, Pr, PrsReply, Repo, RepoGithub, ReposReply, Review, Worktree,
+        WorktreeStats,
+    };
+    use crate::runner::Runner;
+    use crate::stats::StatsRequest;
 
     const USER: &str = "me";
-
-    const MAIN: &str = "/s/o/r/main";
-
     const UNREACHABLE: &str = "jam-factory-server not reachable on port 9";
+    const WAIT: Duration = Duration::from_secs(5);
 
-    /// The server state the stub serves, with the calls it received.
     #[derive(Default)]
     struct Server {
         down: bool,
         repos: Vec<Repo>,
-        repos_error: Option<String>,
-        cached: Option<Vec<Pr>>,
-        listed: Vec<Pr>,
-        list_error: Option<String>,
+        config_error: Option<String>,
+        prs: Option<Vec<Pr>>,
+        prs_error: Option<String>,
+        prs_failure: Option<String>,
+        github: Option<RepoGithub>,
+        github_failure: Option<String>,
         marks: Marks,
-        stats: Vec<WorktreeStats>,
-        stats_error: Option<String>,
-        /// The GitHub data the server has cached.
-        github_cached: Option<RepoGithub>,
-        /// The GitHub data a fetch gives and caches.
-        github: RepoGithub,
+        marks_failure: Option<String>,
         calls: Vec<String>,
-        /// The main checkout of each stats call.
-        stats_calls: Vec<String>,
-        /// Each GitHub call, as `cached {main}` or `fetch {main}`.
-        github_calls: Vec<String>,
     }
 
-    /// An `Api` that serves a `Server`. A listing fills the cache when it succeeds.
     #[derive(Default)]
-    struct StubApi {
-        server: Mutex<Server>,
-    }
+    struct StubApi(Mutex<Server>);
 
     impl StubApi {
-        /// Changes the served state with `change`.
         fn set(&self, change: impl FnOnce(&mut Server)) {
-            change(&mut self.server.lock().unwrap());
+            change(&mut self.0.lock().unwrap());
         }
 
-        /// The calls since the last `take_calls`, without the stats calls.
-        fn take_calls(&self) -> Vec<String> {
-            mem::take(&mut self.server.lock().unwrap().calls)
+        fn calls(&self) -> Vec<String> {
+            std::mem::take(&mut self.0.lock().unwrap().calls)
         }
 
-        /// The main checkouts of the stats calls since the last `take_stats_calls`.
-        fn take_stats_calls(&self) -> Vec<String> {
-            mem::take(&mut self.server.lock().unwrap().stats_calls)
-        }
-
-        /// The GitHub calls since the last `take_github_calls`.
-        fn take_github_calls(&self) -> Vec<String> {
-            mem::take(&mut self.server.lock().unwrap().github_calls)
-        }
-
-        /// Records `call` and fails when the server is down.
-        fn reach(&self, call: String) -> Result<MutexGuard<'_, Server>, String> {
-            let mut server = self.server.lock().unwrap();
+        fn read<T>(
+            &self,
+            call: String,
+            reply: impl FnOnce(&Server) -> Result<T, String>,
+        ) -> Result<T, String> {
+            let mut server = self.0.lock().unwrap();
             server.calls.push(call);
 
             if server.down {
                 Err(UNREACHABLE.to_string())
             } else {
-                Ok(server)
+                reply(&server)
             }
         }
     }
 
     impl Api for StubApi {
         fn repos(&self) -> Result<ReposReply, String> {
-            let server = self.reach("repos".to_string())?;
-
-            Ok(ReposReply {
-                error: server.repos_error.clone(),
-                repos: server.repos.clone(),
+            self.read("repos".to_string(), |s| {
+                Ok(ReposReply {
+                    error: s.config_error.clone(),
+                    repos: s.repos.clone(),
+                })
             })
         }
 
         fn prs(&self, main: &str, cached: bool) -> Result<PrsReply, String> {
-            let call = if cached { "cached" } else { "list" };
-            let mut server = self.reach(format!("{call} {main}"))?;
-
-            if cached {
-                return Ok(PrsReply {
-                    error: None,
-                    prs: server.cached.clone(),
-                });
-            }
-
-            if let Some(error) = server.list_error.clone() {
-                return Ok(PrsReply {
-                    error: Some(error),
-                    prs: Some(Vec::new()),
-                });
-            }
-
-            server.cached = Some(server.listed.clone());
-
-            Ok(PrsReply {
-                error: None,
-                prs: Some(server.listed.clone()),
-            })
-        }
-
-        fn marks(&self) -> Result<Marks, String> {
-            let server = self.reach("marks".to_string())?;
-
-            Ok(server.marks.clone())
-        }
-
-        fn stats(&self, main: &str) -> Result<StatsReply, String> {
-            let mut server = self.server.lock().unwrap();
-            server.stats_calls.push(main.to_string());
-
-            if server.down {
-                return Err(UNREACHABLE.to_string());
-            }
-
-            if let Some(error) = server.stats_error.clone() {
-                return Err(error);
-            }
-
-            Ok(StatsReply {
-                worktrees: server.stats.clone(),
+            let call = if cached { "cached-prs" } else { "list" };
+            self.read(format!("{call} {main}"), |s| match &s.prs_failure {
+                Some(error) => Err(error.clone()),
+                None => Ok(PrsReply {
+                    error: s.prs_error.clone(),
+                    prs: s.prs.clone(),
+                }),
             })
         }
 
         fn github(&self, main: &str, cached: bool) -> Result<Option<RepoGithub>, String> {
-            let mut server = self.server.lock().unwrap();
-            let call = if cached { "cached" } else { "fetch" };
-            server.github_calls.push(format!("{call} {main}"));
-
-            if server.down {
-                return Err(UNREACHABLE.to_string());
-            }
-
-            if cached {
-                return Ok(server.github_cached.clone());
-            }
-
-            server.github_cached = Some(server.github.clone());
-
-            Ok(Some(server.github.clone()))
+            let call = if cached { "cached-github" } else { "fetch" };
+            self.read(format!("{call} {main}"), |s| match &s.github_failure {
+                Some(error) => Err(error.clone()),
+                None => Ok(s.github.clone()),
+            })
         }
 
-        fn checkout(&self, _main: &str, _number: u64) -> Result<String, String> {
-            unreachable!("the poller never checks out a PR")
+        fn marks(&self) -> Result<Marks, String> {
+            self.read("marks".to_string(), |s| match &s.marks_failure {
+                Some(error) => Err(error.clone()),
+                None => Ok(s.marks.clone()),
+            })
         }
 
-        fn add_worktree(&self, _main: &str, _name: &str) -> Result<String, String> {
-            unreachable!("the poller never adds a worktree")
+        fn worktree_stats(&self, _: &str) -> Result<WorktreeStats, String> {
+            unreachable!()
         }
-
-        fn open(&self, _tool: &str, _worktree: &str) -> Result<(), String> {
-            unreachable!("the poller never opens a worktree")
+        fn checkout(&self, _: &str, _: u64) -> Result<String, String> {
+            unreachable!()
         }
-
-        fn dismiss(&self, _worktree: &str, _number: u64) -> Result<(), String> {
-            unreachable!("the poller never dismisses a mark")
+        fn add_worktree(&self, _: &str, _: &str) -> Result<String, String> {
+            unreachable!()
         }
-
-        fn remove(&self, _worktree: &str, _force: bool) -> Result<(), String> {
-            unreachable!("the poller never removes a worktree")
+        fn open(&self, _: &str, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        fn dismiss(&self, _: &str, _: u64) -> Result<(), String> {
+            unreachable!()
+        }
+        fn remove(&self, _: &str, _: bool) -> Result<(), String> {
+            unreachable!()
         }
     }
 
-    /// A runner that answers `rex api call session.list` with a session for each of `labels`, or fails when `failing`. It counts its calls.
     #[derive(Default)]
     struct StubRunner {
         labels: Vec<&'static str>,
@@ -449,627 +287,377 @@ mod tests {
         calls: Mutex<usize>,
     }
 
-    impl StubRunner {
-        /// A runner with a session for each of `labels`.
-        fn with(labels: &[&'static str]) -> StubRunner {
-            StubRunner {
-                labels: labels.to_vec(),
-                ..StubRunner::default()
-            }
-        }
-
-        /// A runner that fails every call.
-        fn failing() -> StubRunner {
-            StubRunner {
-                failing: true,
-                ..StubRunner::default()
-            }
-        }
-
-        fn calls(&self) -> usize {
-            *self.calls.lock().unwrap()
-        }
-    }
-
     impl Runner for StubRunner {
         fn run(&self, program: &str, args: &[String]) -> Result<String, String> {
             *self.calls.lock().unwrap() += 1;
-
-            if self.failing {
-                return Err(format!("Cannot run {program}: not found"));
-            }
-
             assert_eq!(program, "rex");
             assert_eq!(args[..3], ["api", "call", "session.list"]);
+
+            if self.failing {
+                return Err("rex not found".to_string());
+            }
 
             let sessions: Vec<_> = self
                 .labels
                 .iter()
-                .zip(1..)
-                .map(|(label, id)| json!({ "session_id": id, "label": label }))
+                .enumerate()
+                .map(|(id, label)| json!({ "session_id": id, "label": label }))
                 .collect();
 
             Ok(json!({ "sessions": sessions }).to_string())
         }
     }
 
-    /// The main checkout `o/r` at `MAIN` with a linked worktree `/w/{branch}` on each of `branches`.
-    fn repo(branches: &[&str]) -> Repo {
+    fn repo() -> Repo {
         Repo {
             org: "o".to_string(),
             repo: "r".to_string(),
-            path: MAIN.to_string(),
+            path: "/m".to_string(),
             name: None,
             error: None,
-            worktrees: branches
-                .iter()
-                .map(|branch| Worktree {
-                    path: format!("/w/{branch}"),
-                    branch: Some(branch.to_string()),
+            worktrees: ["/m", "/w/a", "/w/f"]
+                .into_iter()
+                .map(|path| Worktree {
+                    path: path.to_string(),
+                    branch: Some(path.rsplit('/').next().unwrap().to_string()),
                     head: None,
                 })
                 .collect(),
         }
     }
 
-    /// The open PR `number` by `author` on `branch`.
-    fn pr(number: u64, author: &str, branch: &str) -> Pr {
-        Pr {
-            number,
-            title: format!("PR {number}"),
-            author: author.to_string(),
-            branch: branch.to_string(),
-            draft: false,
-            ci: Ci::None,
-            review: Review::None,
-            additions: 0,
-            deletions: 0,
-            review_requested: false,
-        }
-    }
-
-    /// The stats of `/w/{branch}` with the title `title`.
-    fn stats(branch: &str, title: &str) -> WorktreeStats {
-        WorktreeStats {
-            path: format!("/w/{branch}"),
-            title: Some(title.to_string()),
-            ..WorktreeStats::default()
-        }
-    }
-
-    /// The marks with the review mark of the PR `number` in `/w/{branch}`.
-    fn review_mark(branch: &str, number: u64) -> Marks {
-        Marks {
-            notifications: vec![Mark {
-                repo: MAIN.to_string(),
-                number,
-                worktree: format!("/w/{branch}"),
-            }],
-            own: vec![],
-        }
-    }
-
-    /// The calls of a cycle that reads the cache, or lists the PRs when `list`.
-    fn cycle_calls(list: bool) -> Vec<String> {
-        let prs = if list { "list" } else { "cached" };
-
-        vec![
-            "repos".to_string(),
-            format!("{prs} {MAIN}"),
-            "marks".to_string(),
-        ]
-    }
-
-    /// The board of `snapshot`, which must have one.
-    fn board(snapshot: &Snapshot) -> &Board {
-        snapshot.board.as_ref().expect("a board")
-    }
-
-    /// The worktree path, PR number and mark of each of `rows`.
-    fn summary(rows: &[Row]) -> Vec<(String, Option<u64>, bool)> {
-        rows.iter()
-            .map(|row| {
-                let number = row.pr.as_ref().map(|pr| pr.number);
-                (row.worktree.clone(), number, row.marked)
-            })
-            .collect()
-    }
-
-    /// A stub with the worktrees `/w/a` and `/w/f`, alice's PR 1 on `f` and its review mark.
     fn populated() -> StubApi {
         let api = StubApi::default();
-
-        api.set(|server| {
-            server.repos = vec![repo(&["a", "f"])];
-            server.listed = vec![pr(1, "alice", "f")];
-            server.marks = review_mark("f", 1);
+        api.set(|s| {
+            s.repos = vec![repo()];
+            s.prs = Some(vec![Pr {
+                number: 7,
+                title: "Feat".to_string(),
+                author: "alice".to_string(),
+                branch: "f".to_string(),
+                draft: false,
+                ci: Ci::Passing,
+                review: Review::Approved,
+                additions: 3,
+                deletions: 1,
+                review_requested: true,
+            }]);
+            s.github = Some(RepoGithub {
+                name: Some("Project".to_string()),
+                version: Some("v2".to_string()),
+                error: None,
+            });
+            s.marks.notifications = vec![Mark {
+                repo: "/m".to_string(),
+                number: 7,
+                worktree: "/w/f".to_string(),
+            }];
         });
-
         api
     }
 
-    /// The calls of a cycle that finds no cached PRs and lists them.
-    fn uncached_calls() -> Vec<String> {
-        vec![
-            "repos".to_string(),
-            format!("cached {MAIN}"),
-            format!("list {MAIN}"),
-            "marks".to_string(),
-        ]
+    fn read_cycle(api: &dyn Api, runner: &dyn Runner) -> (Vec<Update>, Vec<StatsRequest>) {
+        let (sender, updates) = mpsc::channel();
+        let (stats, requests) = mpsc::channel();
+        cycle(api, runner, &sender, &stats);
+        (updates.try_iter().collect(), requests.try_iter().collect())
     }
 
-    #[test]
-    fn the_first_cycle_reads_the_cache_and_lists_prs_after_five_minutes() {
-        let api = populated();
-        api.set(|server| server.cached = Some(vec![pr(1, "alice", "f")]));
-        let mut poller = Poller::new(USER.to_string());
-        let runner = StubRunner::default();
-        let start = Instant::now();
-
-        let first = poller.cycle(&api, &runner, start, false);
-
-        assert_eq!(api.take_calls(), cycle_calls(false));
-        assert_eq!(first.error, None);
-        assert_eq!(
-            summary(&board(&first).reviews),
-            vec![("/w/f".to_string(), Some(1), true)]
-        );
-
-        poller.cycle(&api, &runner, start + PRS_EVERY - POLL_EVERY, false);
-
-        assert_eq!(api.take_calls(), cycle_calls(false));
-
-        poller.cycle(&api, &runner, start + PRS_EVERY, false);
-
-        assert_eq!(api.take_calls(), cycle_calls(true));
-    }
-
-    #[test]
-    fn the_first_cycle_lists_prs_when_the_cache_is_empty() {
-        let api = populated();
-        let mut poller = Poller::new(USER.to_string());
-        let runner = StubRunner::default();
-        let start = Instant::now();
-
-        let first = poller.cycle(&api, &runner, start, false);
-
-        assert_eq!(api.take_calls(), uncached_calls());
-        assert_eq!(first.error, None);
-        assert_eq!(
-            summary(&board(&first).mine),
-            vec![("/w/a".to_string(), None, false)]
-        );
-        assert_eq!(
-            summary(&board(&first).reviews),
-            vec![("/w/f".to_string(), Some(1), true)]
-        );
-
-        api.set(|server| server.cached = Some(vec![pr(2, "alice", "f")]));
-
-        let second = poller.cycle(&api, &runner, start + POLL_EVERY, false);
-
-        assert_eq!(api.take_calls(), cycle_calls(false));
-        assert_eq!(
-            summary(&board(&second).reviews),
-            vec![("/w/f".to_string(), Some(2), false)]
-        );
-
-        poller.cycle(&api, &runner, start + PRS_EVERY - POLL_EVERY, false);
-
-        assert_eq!(api.take_calls(), cycle_calls(false));
-    }
-
-    #[test]
-    fn a_null_cache_or_force_or_five_minutes_lists_prs() {
-        let api = populated();
-        let mut poller = Poller::new(USER.to_string());
-        let runner = StubRunner::default();
-        let start = Instant::now();
-
-        poller.cycle(&api, &runner, start, false);
-        api.take_calls();
-
-        api.set(|server| server.cached = None);
-        poller.cycle(&api, &runner, start + POLL_EVERY, false);
-
-        assert_eq!(
-            api.take_calls(),
-            vec![
-                "repos".to_string(),
-                format!("cached {MAIN}"),
-                format!("list {MAIN}"),
-                "marks".to_string(),
-            ]
-        );
-
-        let forced = start + 2 * POLL_EVERY;
-        poller.cycle(&api, &runner, forced, true);
-
-        assert_eq!(api.take_calls(), cycle_calls(true));
-
-        poller.cycle(&api, &runner, forced + PRS_EVERY - POLL_EVERY, false);
-
-        assert_eq!(api.take_calls(), cycle_calls(false));
-
-        poller.cycle(&api, &runner, forced + PRS_EVERY, false);
-
-        assert_eq!(api.take_calls(), cycle_calls(true));
-    }
-
-    #[test]
-    fn a_failed_listing_reads_only_the_cache_until_five_minutes_pass() {
-        let api = populated();
-        let mut poller = Poller::new(USER.to_string());
-        let runner = StubRunner::default();
-        let start = Instant::now();
-
-        api.set(|server| server.list_error = Some("not logged in".to_string()));
-
-        let failed = poller.cycle(&api, &runner, start, false);
-
-        assert_eq!(api.take_calls(), uncached_calls());
-        assert_eq!(failed.error.as_deref(), Some("o/r: not logged in"));
-
-        for after in [
-            POLL_EVERY,
-            2 * POLL_EVERY,
-            3 * POLL_EVERY,
-            PRS_EVERY - POLL_EVERY,
-        ] {
-            poller.cycle(&api, &runner, start + after, false);
-
-            assert_eq!(api.take_calls(), cycle_calls(false));
+    fn apply(feed: &mut Feed, updates: Vec<Update>) -> Option<String> {
+        let mut error = None;
+        for update in updates {
+            match update {
+                Update::Error(value) => error = value,
+                update => feed.apply(update),
+            }
         }
-
-        let relisted = poller.cycle(&api, &runner, start + PRS_EVERY, false);
-
-        assert_eq!(api.take_calls(), cycle_calls(true));
-        assert_eq!(relisted.error.as_deref(), Some("o/r: not logged in"));
-
-        poller.cycle(&api, &runner, start + PRS_EVERY + POLL_EVERY, false);
-
-        assert_eq!(api.take_calls(), cycle_calls(false));
+        error
     }
 
     #[test]
-    fn a_null_cache_after_a_failed_listing_keeps_the_last_prs() {
+    fn a_cycle_calls_only_cached_and_local_routes() {
         let api = populated();
-        let mut poller = Poller::new(USER.to_string());
         let runner = StubRunner::default();
-        let start = Instant::now();
+        for _ in 0..3 {
+            read_cycle(&api, &runner);
+            assert_eq!(
+                api.calls(),
+                ["repos", "cached-prs /m", "cached-github /m", "marks"]
+            );
+        }
+        assert_eq!(*runner.calls.lock().unwrap(), 3);
+    }
 
-        let before = poller.cycle(&api, &runner, start, false);
-        api.take_calls();
+    #[test]
+    fn the_repos_update_comes_first_and_the_error_last() {
+        let (updates, stats) = read_cycle(&populated(), &StubRunner::default());
+        assert!(matches!(updates.first(), Some(Update::Repos(_))));
+        assert_eq!(updates.last(), Some(&Update::Error(None)));
+        assert_eq!(stats.len(), 1);
+        assert!(matches!(&stats[0], StatsRequest::Worktrees(paths) if paths == &["/w/a", "/w/f"]));
+        assert!(matches!(&updates[1], Update::Prs { main, .. } if main == "/m"));
+        assert!(matches!(&updates[2], Update::Github { main, .. } if main == "/m"));
+        assert!(matches!(&updates[3], Update::Marks(_)));
+        assert!(matches!(&updates[4], Update::Rex(_)));
+    }
 
-        api.set(|server| {
-            server.cached = None;
-            server.list_error = Some("not logged in".to_string());
-        });
-
-        let failed = poller.cycle(&api, &runner, start + POLL_EVERY, false);
-
+    #[test]
+    fn a_down_server_sends_only_marks_rex_and_the_error() {
+        let api = populated();
+        api.set(|s| s.down = true);
+        let (updates, stats) = read_cycle(&api, &StubRunner::default());
+        assert_eq!(api.calls(), ["repos", "marks"]);
         assert_eq!(
-            api.take_calls(),
+            updates,
             vec![
-                "repos".to_string(),
-                format!("cached {MAIN}"),
-                format!("list {MAIN}"),
-                "marks".to_string(),
+                Update::Rex(HashSet::new()),
+                Update::Error(Some(UNREACHABLE.to_string()))
             ]
         );
-        assert_eq!(failed.board, before.board);
-        assert_eq!(failed.error.as_deref(), Some("o/r: not logged in"));
-
-        let later = poller.cycle(&api, &runner, start + 2 * POLL_EVERY, false);
-
-        assert_eq!(api.take_calls(), cycle_calls(false));
-        assert_eq!(later.board, before.board);
+        assert!(stats.is_empty());
     }
 
     #[test]
-    fn an_unreachable_server_keeps_the_last_board_and_reports_it() {
+    fn the_worktrees_in_temp_folders_are_left_out() {
         let api = populated();
-        let mut poller = Poller::new(USER.to_string());
-        let runner = StubRunner::default();
-        let start = Instant::now();
-
-        let before = poller.cycle(&api, &runner, start, false);
-        api.take_calls();
-
-        api.set(|server| server.down = true);
-
-        let during = poller.cycle(&api, &runner, start + POLL_EVERY, false);
-
-        assert_eq!(api.take_calls(), cycle_calls(false));
-        assert_eq!(during.board, before.board);
-        assert_eq!(during.error.as_deref(), Some(UNREACHABLE));
-
-        let later = poller.cycle(&api, &runner, start + PRS_EVERY, false);
-
-        assert_eq!(api.take_calls(), cycle_calls(true));
-        assert_eq!(later.board, before.board);
-        assert_eq!(later.error.as_deref(), Some(UNREACHABLE));
-
-        api.set(|server| server.down = false);
-
-        let back = poller.cycle(&api, &runner, start + PRS_EVERY + POLL_EVERY, false);
-
-        assert_eq!(api.take_calls(), cycle_calls(true));
-        assert_eq!(back.board, before.board);
-        assert_eq!(back.error, None);
-    }
-
-    #[test]
-    fn a_successful_cycle_clears_the_error() {
-        let api = populated();
-        let mut poller = Poller::new(USER.to_string());
-        let runner = StubRunner::default();
-        let start = Instant::now();
-
-        poller.cycle(&api, &runner, start, false);
-
-        api.set(|server| server.down = true);
-        poller.cycle(&api, &runner, start + POLL_EVERY, false);
-
-        api.set(|server| {
-            server.down = false;
-            server.repos = vec![repo(&["a", "b", "f"])];
-            server.cached = None;
-            server.marks = Marks::default();
-        });
-        api.take_calls();
-
-        let after = poller.cycle(&api, &runner, start + 2 * POLL_EVERY, false);
-
-        assert_eq!(after.error, None);
-        assert_eq!(
-            api.take_calls(),
-            vec![
-                "repos".to_string(),
-                format!("cached {MAIN}"),
-                format!("list {MAIN}"),
-                "marks".to_string(),
-            ]
-        );
-        assert_eq!(
-            summary(&board(&after).mine),
-            vec![
-                ("/w/a".to_string(), None, false),
-                ("/w/b".to_string(), None, false),
-            ]
-        );
-        assert_eq!(
-            summary(&board(&after).reviews),
-            vec![("/w/f".to_string(), Some(1), false)]
-        );
-    }
-
-    #[test]
-    fn reply_errors_are_reported_and_keep_the_last_values() {
-        let api = populated();
-        let mut poller = Poller::new(USER.to_string());
-        let runner = StubRunner::default();
-        let start = Instant::now();
-
-        let before = poller.cycle(&api, &runner, start, false);
-
-        api.set(|server| server.list_error = Some("not logged in".to_string()));
-
-        let failed_listing = poller.cycle(&api, &runner, start, true);
-
-        assert_eq!(failed_listing.board, before.board);
-        assert_eq!(failed_listing.error.as_deref(), Some("o/r: not logged in"));
-
-        api.set(|server| server.repos_error = Some("bad config".to_string()));
-
-        let failed_repos = poller.cycle(&api, &runner, start, false);
-
-        assert_eq!(failed_repos.board, before.board);
-        assert_eq!(failed_repos.error.as_deref(), Some("bad config"));
-    }
-
-    #[test]
-    fn the_board_leaves_out_the_worktrees_in_temp_folders() {
-        let api = populated();
-        let mut poller = Poller::new(USER.to_string());
-        let runner = StubRunner::default();
-
-        api.set(|server| {
-            server.repos[0].worktrees.push(Worktree {
+        api.set(|s| {
+            s.repos[0].worktrees.push(Worktree {
                 path: "/private/var/folders/xy/T/agent/r".to_string(),
                 branch: Some("worktree-agent".to_string()),
                 head: None,
             });
         });
-
-        let snapshot = poller.cycle(&api, &runner, Instant::now(), false);
-
-        assert_eq!(
-            summary(&board(&snapshot).mine),
-            vec![("/w/a".to_string(), None, false)]
-        );
-        assert_eq!(
-            summary(&board(&snapshot).reviews),
-            vec![("/w/f".to_string(), Some(1), true)]
-        );
+        let (updates, stats) = read_cycle(&api, &StubRunner::default());
+        assert!(matches!(&updates[0], Update::Repos(repos) if repos == &[repo()]));
+        assert!(matches!(&stats[0], StatsRequest::Worktrees(paths) if paths == &["/w/a", "/w/f"]));
     }
 
     #[test]
-    fn a_repo_that_cannot_list_its_worktrees_is_reported_and_not_polled_for_prs() {
+    fn a_repo_that_cannot_list_its_worktrees_gets_no_calls_and_reports_its_error() {
         let api = populated();
-        let mut poller = Poller::new(USER.to_string());
-        let runner = StubRunner::default();
-
-        api.set(|server| server.repos[0].error = Some("not a git repository".to_string()));
-
-        let snapshot = poller.cycle(&api, &runner, Instant::now(), false);
-
-        assert_eq!(api.take_calls(), vec!["repos", "marks"]);
-        assert_eq!(snapshot.board, Some(Board::default()));
-        assert_eq!(snapshot.error.as_deref(), Some("o/r: not a git repository"));
+        api.set(|s| s.repos[0].error = Some("not a git repository".to_string()));
+        let (updates, stats) = read_cycle(&api, &StubRunner::default());
+        assert_eq!(api.calls(), ["repos", "marks"]);
+        assert_eq!(
+            updates.last(),
+            Some(&Update::Error(Some(
+                "o/r: not a git repository".to_string()
+            )))
+        );
+        assert!(matches!(&stats[0], StatsRequest::Worktrees(paths) if paths.is_empty()));
     }
 
     #[test]
-    fn there_is_no_board_before_the_first_good_repos_reply() {
+    fn an_empty_pr_cache_sends_no_prs_update() {
         let api = populated();
-        let mut poller = Poller::new(USER.to_string());
-        let runner = StubRunner::default();
-        let start = Instant::now();
-
-        api.set(|server| server.down = true);
-
-        let down = poller.cycle(&api, &runner, start, false);
-
-        assert_eq!(down.board, None);
-        assert_eq!(down.error.as_deref(), Some(UNREACHABLE));
-
-        api.set(|server| {
-            server.down = false;
-            server.repos_error = Some("bad config".to_string());
+        api.set(|s| {
+            s.prs = None;
+            s.github = None;
         });
-
-        let invalid = poller.cycle(&api, &runner, start + POLL_EVERY, false);
-
-        assert_eq!(invalid.board, None);
-        assert_eq!(invalid.error.as_deref(), Some("bad config"));
-
-        api.set(|server| server.repos_error = None);
-
-        let up = poller.cycle(&api, &runner, start + 2 * POLL_EVERY, false);
-
-        assert_eq!(up.error, None);
+        let (updates, _) = read_cycle(&api, &StubRunner::default());
+        assert!(
+            !updates
+                .iter()
+                .any(|update| matches!(update, Update::Prs { .. } | Update::Github { .. }))
+        );
         assert_eq!(
-            summary(&board(&up).mine),
-            vec![("/w/a".to_string(), None, false)]
+            api.calls(),
+            ["repos", "cached-prs /m", "cached-github /m", "marks"]
         );
     }
 
     #[test]
-    fn stats_are_read_on_the_first_cycle_on_force_and_every_30_seconds() {
+    fn failed_calls_keep_the_last_values_and_a_good_cycle_clears_the_error() {
         let api = populated();
-        let mut poller = Poller::new(USER.to_string());
         let runner = StubRunner::default();
-        let start = Instant::now();
+        let mut feed = Feed::default();
+        assert_eq!(apply(&mut feed, read_cycle(&api, &runner).0), None);
+        let before = feed.board(USER).unwrap();
 
-        for (after, force, read) in [
-            (Duration::ZERO, false, true),
-            (POLL_EVERY, false, false),
-            (STATS_EVERY, false, true),
-            (STATS_EVERY + Duration::from_secs(1), true, true),
-        ] {
-            poller.cycle(&api, &runner, start + after, force);
+        for failure in ["prs", "github", "marks", "repos", "config"] {
+            api.set(|s| {
+                s.prs_failure = (failure == "prs").then(|| "prs down".to_string());
+                s.github_failure = (failure == "github").then(|| "github down".to_string());
+                s.marks_failure = (failure == "marks").then(|| "marks down".to_string());
+                s.down = failure == "repos";
+                s.config_error = (failure == "config").then(|| "bad config".to_string());
+            });
+            assert!(apply(&mut feed, read_cycle(&api, &runner).0).is_some());
+            assert_eq!(feed.board(USER), Some(before.clone()), "{failure}");
+        }
+        api.set(|s| {
+            s.down = false;
+            s.config_error = None;
+        });
+        assert_eq!(apply(&mut feed, read_cycle(&api, &runner).0), None);
+        assert_eq!(feed.board(USER), Some(before));
+    }
 
-            let expected = if read { vec![MAIN.to_string()] } else { vec![] };
+    #[test]
+    fn reply_errors_preserve_the_cached_prs_and_github() {
+        let api = populated();
+        let mut feed = Feed::default();
+        let runner = StubRunner::default();
+        apply(&mut feed, read_cycle(&api, &runner).0);
+        let before = feed.board(USER);
+        api.set(|s| {
+            s.prs = Some(Vec::new());
+            s.prs_error = Some("not logged in".to_string());
+        });
+        assert_eq!(
+            apply(&mut feed, read_cycle(&api, &runner).0).as_deref(),
+            Some("o/r: not logged in")
+        );
+        assert_eq!(feed.board(USER), before);
+        api.set(|s| {
+            s.prs_error = None;
+            s.prs = before.as_ref().map(|board| {
+                board
+                    .worktrees
+                    .iter()
+                    .filter_map(|row| row.pr.clone())
+                    .collect()
+            });
+            s.github = Some(RepoGithub {
+                error: Some("graphql down".to_string()),
+                ..RepoGithub::default()
+            });
+        });
+        assert_eq!(
+            apply(&mut feed, read_cycle(&api, &runner).0).as_deref(),
+            Some("o/r: graphql down")
+        );
+        assert_eq!(feed.board(USER), before);
+    }
 
-            assert_eq!(api.take_stats_calls(), expected, "{after:?}");
+    #[test]
+    fn a_failed_github_reply_publishes_retained_metadata_at_start() {
+        let api = populated();
+        api.set(|s| {
+            s.github.as_mut().unwrap().error = Some("graphql down".to_string());
+        });
+        let mut feed = Feed::default();
+
+        assert_eq!(
+            apply(&mut feed, read_cycle(&api, &StubRunner::default()).0).as_deref(),
+            Some("o/r: graphql down")
+        );
+
+        let board = feed.board(USER).unwrap();
+
+        assert_eq!(board.repos[0].name, "Project");
+        assert_eq!(board.repos[0].version.as_deref(), Some("v2"));
+    }
+
+    #[test]
+    fn no_board_is_built_while_the_server_or_config_is_unavailable_at_start() {
+        let api = populated();
+        let runner = StubRunner::default();
+        let mut feed = Feed::default();
+        api.set(|s| s.down = true);
+        assert_eq!(
+            apply(&mut feed, read_cycle(&api, &runner).0).as_deref(),
+            Some(UNREACHABLE)
+        );
+        assert_eq!(feed.board(USER), None);
+        api.set(|s| {
+            s.down = false;
+            s.config_error = Some("bad config".to_string());
+        });
+        assert_eq!(
+            apply(&mut feed, read_cycle(&api, &runner).0).as_deref(),
+            Some("bad config")
+        );
+        assert_eq!(feed.board(USER), None);
+        api.set(|s| s.config_error = None);
+        assert_eq!(apply(&mut feed, read_cycle(&api, &runner).0), None);
+        assert_eq!(feed.board(USER).unwrap().worktrees.len(), 2);
+    }
+
+    #[test]
+    fn repo_errors_take_precedence_over_pr_and_marks_errors() {
+        let api = populated();
+        api.set(|s| {
+            let mut broken = repo();
+            broken.error = Some("not a git repository".to_string());
+            s.repos.push(broken);
+            s.prs_error = Some("prs failed".to_string());
+            s.marks_failure = Some("marks failed".to_string());
+        });
+        assert_eq!(
+            read_cycle(&api, &StubRunner::default()).0.last(),
+            Some(&Update::Error(Some(
+                "o/r: not a git repository".to_string()
+            )))
+        );
+    }
+
+    #[test]
+    fn rex_runs_every_cycle_and_a_failure_clears_its_labels_without_an_error() {
+        let api = populated();
+        let runner = StubRunner {
+            labels: vec!["me@o/r/a", "alice@o/r/f"],
+            ..StubRunner::default()
+        };
+        let mut feed = Feed::default();
+        for _ in 0..2 {
+            assert_eq!(apply(&mut feed, read_cycle(&api, &runner).0), None);
+            assert!(
+                feed.board(USER)
+                    .unwrap()
+                    .worktrees
+                    .iter()
+                    .all(|row| row.rex)
+            );
+        }
+        assert_eq!(*runner.calls.lock().unwrap(), 2);
+        let failed = StubRunner {
+            failing: true,
+            ..StubRunner::default()
+        };
+        assert_eq!(apply(&mut feed, read_cycle(&api, &failed).0), None);
+        assert!(
+            feed.board(USER)
+                .unwrap()
+                .worktrees
+                .iter()
+                .all(|row| !row.rex)
+        );
+    }
+
+    fn finish_cycle(updates: &Receiver<Update>) {
+        loop {
+            if matches!(updates.recv_timeout(WAIT).unwrap(), Update::Error(_)) {
+                return;
+            }
         }
     }
 
     #[test]
-    fn github_is_fetched_once_then_read_from_the_cache_until_force() {
-        let api = populated();
-        api.set(|server| {
-            server.github = RepoGithub {
-                name: Some("r".to_string()),
-                version: Some("v1".to_string()),
-            };
+    fn poll_runs_at_start_and_on_request_and_stops_when_a_channel_closes() {
+        let api = Arc::new(populated());
+        let (requests, receiver) = mpsc::channel();
+        let (sender, updates) = mpsc::channel();
+        let (stats, _stats_requests) = mpsc::channel();
+        let worker = thread::spawn({
+            let api = Arc::clone(&api);
+            move || {
+                poll(
+                    api.as_ref(),
+                    &StubRunner::default(),
+                    &receiver,
+                    &sender,
+                    &stats,
+                )
+            }
         });
-        let mut poller = Poller::new(USER.to_string());
-        let runner = StubRunner::default();
-        let start = Instant::now();
-
-        let version = |snapshot: &Snapshot| board(snapshot).repos[0].version.clone();
-        let cached = format!("cached {MAIN}");
-        let fetch = format!("fetch {MAIN}");
-
-        let first = poller.cycle(&api, &runner, start, false);
-
-        assert_eq!(api.take_github_calls(), vec![cached.clone(), fetch.clone()]);
-        assert_eq!(version(&first), Some("v1".to_string()));
-
-        poller.cycle(&api, &runner, start + POLL_EVERY, false);
-
-        assert!(api.take_github_calls().is_empty());
-
-        api.set(|server| server.github_cached = None);
-        let uncached = poller.cycle(&api, &runner, start + STATS_EVERY, false);
-
-        assert_eq!(api.take_github_calls(), vec![cached]);
-        assert_eq!(version(&uncached), Some("v1".to_string()));
-
-        api.set(|server| server.github.version = Some("v2".to_string()));
-        let forced = poller.cycle(&api, &runner, start + STATS_EVERY, true);
-
-        assert_eq!(api.take_github_calls(), vec![fetch]);
-        assert_eq!(version(&forced), Some("v2".to_string()));
-    }
-
-    #[test]
-    fn a_failed_stats_read_keeps_the_last_stats_and_sets_no_error() {
-        let api = populated();
-        api.set(|server| server.stats = vec![stats("a", "feat: a")]);
-        let mut poller = Poller::new(USER.to_string());
-        let runner = StubRunner::default();
-        let start = Instant::now();
-
-        let before = poller.cycle(&api, &runner, start, false);
-
-        assert_eq!(board(&before).mine[0].stats, Some(stats("a", "feat: a")));
-
-        api.set(|server| {
-            server.stats = vec![stats("a", "feat: changed")];
-            server.stats_error = Some("boom".to_string());
-        });
-        api.take_stats_calls();
-
-        let failed = poller.cycle(&api, &runner, start + STATS_EVERY, false);
-
-        assert_eq!(api.take_stats_calls(), vec![MAIN.to_string()]);
-        assert_eq!(failed.error, None);
-        assert_eq!(board(&failed).mine[0].stats, Some(stats("a", "feat: a")));
-        assert_eq!(failed.board, before.board);
-    }
-
-    #[test]
-    fn rex_runs_every_cycle_and_a_failure_sets_no_error() {
-        let api = populated();
-        let mut poller = Poller::new(USER.to_string());
-        let runner = StubRunner::with(&["me@o/r/a", "alice@o/r/f"]);
-        let start = Instant::now();
-
-        let rex_marks = |snapshot: &Snapshot| -> Vec<(String, bool)> {
-            let board = board(snapshot);
-
-            board
-                .mine
-                .iter()
-                .chain(&board.reviews)
-                .map(|row| (row.worktree.clone(), row.rex))
-                .collect()
-        };
-
-        let first = poller.cycle(&api, &runner, start, false);
-
-        assert_eq!(runner.calls(), 1);
-        assert_eq!(first.error, None);
-        assert_eq!(
-            rex_marks(&first),
-            vec![("/w/a".to_string(), true), ("/w/f".to_string(), true)]
-        );
-
-        poller.cycle(&api, &runner, start + POLL_EVERY, false);
-
-        assert_eq!(runner.calls(), 2);
-
-        let failing = StubRunner::failing();
-
-        let failed = poller.cycle(&api, &failing, start + 2 * POLL_EVERY, false);
-
-        assert_eq!(failing.calls(), 1);
-        assert_eq!(failed.error, None);
-        assert_eq!(
-            rex_marks(&failed),
-            vec![("/w/a".to_string(), false), ("/w/f".to_string(), false)]
-        );
+        finish_cycle(&updates);
+        assert_eq!(api.calls().len(), 4);
+        requests.send(()).unwrap();
+        finish_cycle(&updates);
+        assert_eq!(api.calls().len(), 4);
+        drop(updates);
+        requests.send(()).unwrap();
+        worker.join().unwrap();
     }
 }

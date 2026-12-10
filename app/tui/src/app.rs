@@ -25,11 +25,9 @@ use crate::model::Pr;
 /// A pane of the TUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Pane {
-    /// The Own work pane.
+    /// The Worktrees pane.
     #[default]
-    Mine,
-    /// The Reviews pane.
-    Reviews,
+    Worktrees,
     /// The Repos pane.
     Repos,
 }
@@ -91,6 +89,8 @@ pub struct NewWorktree {
 pub enum Outcome {
     /// Nothing.
     Done,
+    /// The path of a deleted worktree.
+    Deleted(String),
     /// A notice in the footer.
     Notice(String),
     /// The dialog that confirms a branch reset.
@@ -167,8 +167,7 @@ pub struct App {
     user: String,
     board: Option<Board>,
     focus: Pane,
-    mine: Option<Selection>,
-    reviews: Option<Selection>,
+    worktrees: Option<Selection>,
     repos: Option<Selection>,
     dialog: Option<Dialog>,
     modal: Option<PrList>,
@@ -274,7 +273,7 @@ impl App {
     /// Shows the `outcome` of a finished action. A reset dialog opens only when no dialog is open.
     pub fn set_outcome(&mut self, outcome: Outcome) {
         match outcome {
-            Outcome::Done => {}
+            Outcome::Done | Outcome::Deleted(_) => {}
             Outcome::Notice(notice) => self.notice = Some(notice),
             Outcome::ConfirmReset(reset) => {
                 if self.dialog.is_none() {
@@ -409,9 +408,8 @@ impl App {
 
         match key.code {
             KeyCode::Char('r') if command => return Some(Action::RefreshPrs),
-            KeyCode::Char('1') => self.focus = Pane::Mine,
-            KeyCode::Char('2') => self.focus = Pane::Reviews,
-            KeyCode::Char('3') => self.focus = Pane::Repos,
+            KeyCode::Char('1') => self.focus = Pane::Worktrees,
+            KeyCode::Char('2') => self.focus = Pane::Repos,
             KeyCode::Char('H') => {
                 self.hidden.toggle_shown();
                 self.reselect_panes();
@@ -511,9 +509,9 @@ impl App {
         }
     }
 
-    /// The dialog that deletes `row`. It warns on an unmerged row of the Own work pane, and forces the delete after the warning or in the Reviews pane.
+    /// The dialog that deletes `row`. It warns on my unmerged row, and forces the delete after the warning or on someone else's row.
     fn delete_dialog(&self, row: Row) -> Dialog {
-        let own = self.focus == Pane::Mine;
+        let own = row.author == self.user;
         let merged = row.stats.as_ref().is_some_and(|stats| stats.merged);
         let unmerged = own && !merged;
 
@@ -531,10 +529,9 @@ impl App {
             return;
         };
 
-        self.mine = reselect(self.mine.take(), &items(board, Pane::Mine, &self.hidden));
-        self.reviews = reselect(
-            self.reviews.take(),
-            &items(board, Pane::Reviews, &self.hidden),
+        self.worktrees = reselect(
+            self.worktrees.take(),
+            &items(board, Pane::Worktrees, &self.hidden),
         );
         self.repos = reselect(self.repos.take(), &items(board, Pane::Repos, &self.hidden));
     }
@@ -546,8 +543,7 @@ impl App {
         };
 
         let selection = match self.focus {
-            Pane::Mine => &mut self.mine,
-            Pane::Reviews => &mut self.reviews,
+            Pane::Worktrees => &mut self.worktrees,
             Pane::Repos => &mut self.repos,
         };
 
@@ -566,8 +562,7 @@ impl App {
 
     fn selection(&self, pane: Pane) -> Option<&Selection> {
         match pane {
-            Pane::Mine => self.mine.as_ref(),
-            Pane::Reviews => self.reviews.as_ref(),
+            Pane::Worktrees => self.worktrees.as_ref(),
             Pane::Repos => self.repos.as_ref(),
         }
     }
@@ -578,8 +573,7 @@ fn items<'a>(board: &'a Board, pane: Pane, hidden: &Hidden) -> Vec<Item<'a>> {
     let visible = |row: &Row| !hidden.hides(&row.worktree);
 
     match pane {
-        Pane::Mine => board.items(&board.mine, visible),
-        Pane::Reviews => board.items(&board.reviews, visible),
+        Pane::Worktrees => board.items(&board.worktrees, visible),
         Pane::Repos => board.repos.iter().map(Item::Main).collect(),
     }
 }
@@ -715,15 +709,16 @@ mod tests {
         }
     }
 
-    /// A board for tests, without repo rows. Each name in `mine` gets a row without a PR. Each name in `reviews` gets a row with a PR by alice.
-    fn board(mine: &[&str], reviews: &[&str]) -> Board {
+    /// A board for tests, without repo rows. Each name in `mine` gets a row without a PR. Each name in `others` then gets a row with a PR by alice.
+    fn board(mine: &[&str], others: &[&str]) -> Board {
+        let mine = mine.iter().map(|name| row(name, None));
+        let others = others
+            .iter()
+            .zip(1..)
+            .map(|(name, number)| row(name, Some(pr(number, "alice"))));
+
         Board {
-            mine: mine.iter().map(|name| row(name, None)).collect(),
-            reviews: reviews
-                .iter()
-                .zip(1..)
-                .map(|(name, number)| row(name, Some(pr(number, "alice"))))
-                .collect(),
+            worktrees: mine.chain(others).collect(),
             repos: vec![],
         }
     }
@@ -788,7 +783,7 @@ mod tests {
         assert_eq!(app.dialog(), None);
     }
 
-    /// The unmarked row of `name` in Own work, with stats that say whether its work is `merged`.
+    /// The unmarked row of `name` without a PR, with stats that say whether its work is `merged`.
     fn with_merged(name: &str, merged: bool) -> Row {
         Row {
             stats: Some(WorktreeStats {
@@ -815,31 +810,42 @@ mod tests {
     }
 
     #[test]
-    fn focus_starts_on_mine_and_follows_1_2_and_3() {
-        let mut app = app(board(&["a"], &["x"]));
+    fn focus_follows_1_and_2_and_3_does_nothing() {
+        let mut app = app(with_repo(board(&["a"], &["x"]), None));
 
-        assert_eq!(app.focus(), Pane::Mine);
+        assert_eq!(app.focus(), Pane::Worktrees);
 
         assert_eq!(app.key(press(Char('2'))), None);
-        assert_eq!(app.focus(), Pane::Reviews);
+        assert_eq!(app.focus(), Pane::Repos);
 
         assert_eq!(app.key(press(Char('3'))), None);
         assert_eq!(app.focus(), Pane::Repos);
 
         assert_eq!(app.key(press(Char('1'))), None);
-        assert_eq!(app.focus(), Pane::Mine);
+        assert_eq!(app.focus(), Pane::Worktrees);
+
+        assert_eq!(app.key(press(Char('3'))), None);
+        assert_eq!(app.focus(), Pane::Worktrees);
+        assert_eq!(app.dialog(), None);
+        assert_eq!(app.modal(), None);
     }
 
     #[test]
     fn the_selection_starts_on_the_first_worktree_and_reaches_the_main_line() {
         let mut app = app(with_repo(board(&["a", "b"], &[]), None));
 
-        assert_eq!(selected_worktree(&app, Pane::Mine), Some(worktree("a")));
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(worktree("a"))
+        );
 
         app.key(press(Up));
 
-        assert_eq!(app.selected(Pane::Mine), Some(0));
-        assert_eq!(selected_worktree(&app, Pane::Mine), Some(MAIN.to_string()));
+        assert_eq!(app.selected(Pane::Worktrees), Some(0));
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(MAIN.to_string())
+        );
         assert!(matches!(app.selected_item(), Some(Item::Main(_))));
     }
 
@@ -847,7 +853,7 @@ mod tests {
     fn the_repos_pane_lists_the_main_lines() {
         let mut app = app(with_repo(board(&["a"], &[]), None));
 
-        app.key(press(Char('3')));
+        app.key(press(Char('2')));
 
         assert_eq!(app.selected(Pane::Repos), Some(0));
         assert_eq!(selected_worktree(&app, Pane::Repos), Some(MAIN.to_string()));
@@ -856,7 +862,7 @@ mod tests {
     #[test]
     fn row_keys_do_nothing_on_a_main_line() {
         let mut app = app(with_repo(board(&["a"], &[]), None));
-        app.key(press(Char('3')));
+        app.key(press(Char('2')));
 
         for code in [
             Char('z'),
@@ -881,7 +887,7 @@ mod tests {
         let prs = vec![pr(7, "alice"), pr(8, "bob")];
         let mut app = app(with_repo(board(&["a"], &[]), Some(prs)));
 
-        for pane in ['1', '3'] {
+        for pane in ['1', '2'] {
             app.key(press(Char(pane)));
             app.key(press(Up));
 
@@ -898,10 +904,10 @@ mod tests {
     fn the_prs_modal_moves_and_checks_out_with_c_or_r() {
         let repo = repo_row(Some(vec![pr(7, "alice"), pr(8, "bob")]));
         let mut app = app(with_repo(board(&[], &[]), repo.prs.clone()));
-        app.key(press(Char('3')));
+        app.key(press(Char('2')));
         app.key(press(Enter));
 
-        for code in [Down, Char('j'), Char('z'), Char('d'), Char('2'), Char('q')] {
+        for code in [Down, Char('j'), Char('z'), Char('d'), Char('1'), Char('q')] {
             assert_eq!(app.key(press(code)), None, "{code:?}");
         }
 
@@ -928,7 +934,7 @@ mod tests {
     #[test]
     fn the_prs_modal_without_prs_stays_open_on_c() {
         let mut app = app(with_repo(board(&[], &[]), None));
-        app.key(press(Char('3')));
+        app.key(press(Char('2')));
         app.key(press(Enter));
 
         assert_eq!(app.modal().and_then(PrList::selected), None);
@@ -942,7 +948,7 @@ mod tests {
             board(&[], &[]),
             Some(vec![pr(7, "alice"), pr(8, "bob")]),
         ));
-        app.key(press(Char('3')));
+        app.key(press(Char('2')));
         app.key(press(Enter));
         app.key(press(Down));
 
@@ -961,7 +967,7 @@ mod tests {
     #[test]
     fn t_on_a_main_line_asks_for_a_name_and_enter_creates_the_worktree() {
         let mut app = app(with_repo(board(&[], &[]), None));
-        app.key(press(Char('3')));
+        app.key(press(Char('2')));
 
         assert_eq!(app.key(press(Char('t'))), None);
 
@@ -1001,26 +1007,31 @@ mod tests {
 
     #[test]
     fn arrows_move_and_stop_at_the_ends() {
-        let mut app = app(board(&["a", "b", "c"], &["x", "y"]));
+        let mut app = app(board(&["a", "b"], &["x"]));
 
-        assert_eq!(app.selected(Pane::Mine), Some(0));
+        assert_eq!(app.selected(Pane::Worktrees), Some(0));
         app.key(press(Up));
-        assert_eq!(app.selected(Pane::Mine), Some(0));
+        assert_eq!(app.selected(Pane::Worktrees), Some(0));
 
         app.key(press(Down));
-        assert_eq!(app.selected(Pane::Mine), Some(1));
+        assert_eq!(app.selected(Pane::Worktrees), Some(1));
 
         app.key(press(Down));
         app.key(press(Down));
-        assert_eq!(app.selected(Pane::Mine), Some(2));
+        assert_eq!(app.selected(Pane::Worktrees), Some(2));
 
         app.key(press(Up));
-        assert_eq!(app.selected(Pane::Mine), Some(1));
+        assert_eq!(app.selected(Pane::Worktrees), Some(1));
 
+        app.set_board(with_repo(board(&["a", "b"], &["x"]), None));
         app.key(press(Char('2')));
         app.key(press(Down));
-        assert_eq!(app.selected(Pane::Reviews), Some(1));
-        assert_eq!(app.selected(Pane::Mine), Some(1));
+
+        assert_eq!(app.selected(Pane::Repos), Some(0));
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(worktree("b"))
+        );
     }
 
     #[test]
@@ -1030,29 +1041,30 @@ mod tests {
         app.key(press(Char('j')));
         app.key(press(Char('j')));
         app.key(press(Char('j')));
-        assert_eq!(app.selected(Pane::Mine), Some(2));
+        assert_eq!(app.selected(Pane::Worktrees), Some(2));
 
         app.key(press(Char('k')));
-        assert_eq!(app.selected(Pane::Mine), Some(1));
+        assert_eq!(app.selected(Pane::Worktrees), Some(1));
 
         app.key(press(Char('k')));
         app.key(press(Char('k')));
-        assert_eq!(app.selected(Pane::Mine), Some(0));
+        assert_eq!(app.selected(Pane::Worktrees), Some(0));
     }
 
     #[test]
     fn the_selection_follows_its_worktree_across_boards() {
         let mut app = app(board(&["b", "c"], &["x", "y", "z"]));
         app.key(press(Down));
-        app.key(press(Char('2')));
+        app.key(press(Down));
         app.key(press(Down));
 
-        app.set_board(board(&["a", "b", "c"], &["y", "z"]));
+        app.set_board(board(&["a", "b", "c"], &["x", "y"]));
 
-        assert_eq!(app.selected(Pane::Mine), Some(2));
-        assert_eq!(selected_worktree(&app, Pane::Mine), Some(worktree("c")));
-        assert_eq!(app.selected(Pane::Reviews), Some(0));
-        assert_eq!(selected_worktree(&app, Pane::Reviews), Some(worktree("y")));
+        assert_eq!(app.selected(Pane::Worktrees), Some(4));
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(worktree("y"))
+        );
     }
 
     #[test]
@@ -1061,10 +1073,16 @@ mod tests {
         app.key(press(Down));
 
         app.set_board(board(&["a", "c"], &[]));
-        assert_eq!(selected_worktree(&app, Pane::Mine), Some(worktree("c")));
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(worktree("c"))
+        );
 
         app.set_board(board(&["a", "b", "c"], &[]));
-        assert_eq!(selected_worktree(&app, Pane::Mine), Some(worktree("c")));
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(worktree("c"))
+        );
     }
 
     #[test]
@@ -1075,7 +1093,7 @@ mod tests {
 
         app.set_board(board(&["a", "b"], &[]));
 
-        assert_eq!(app.selected(Pane::Mine), Some(1));
+        assert_eq!(app.selected(Pane::Worktrees), Some(1));
         assert_eq!(
             app.key(press(Char('z'))),
             Some(Action::Open {
@@ -1086,11 +1104,11 @@ mod tests {
 
         app.set_board(board(&["a"], &[]));
 
-        assert_eq!(app.selected(Pane::Mine), Some(0));
+        assert_eq!(app.selected(Pane::Worktrees), Some(0));
 
         app.set_board(board(&[], &[]));
 
-        assert_eq!(app.selected(Pane::Mine), None);
+        assert_eq!(app.selected(Pane::Worktrees), None);
         assert_eq!(app.key(press(Char('z'))), None);
     }
 
@@ -1099,19 +1117,19 @@ mod tests {
         let mut app = App::default();
 
         assert_eq!(app.board(), None);
-        assert_eq!(app.selected(Pane::Mine), None);
+        assert_eq!(app.selected(Pane::Worktrees), None);
         assert_no_row_action(&mut app);
 
         app.set_board(board(&["a"], &[]));
         app.key(press(Char('2')));
 
-        assert_eq!(app.selected(Pane::Reviews), None);
+        assert_eq!(app.selected(Pane::Repos), None);
         assert_no_row_action(&mut app);
-        assert_eq!(app.selected(Pane::Reviews), None);
+        assert_eq!(app.selected(Pane::Repos), None);
 
-        app.set_board(board(&["a"], &["x", "y"]));
+        app.set_board(with_repo(board(&["a"], &[]), None));
 
-        assert_eq!(app.selected(Pane::Reviews), Some(0));
+        assert_eq!(app.selected(Pane::Repos), Some(0));
     }
 
     #[test]
@@ -1119,8 +1137,7 @@ mod tests {
         let mine = row("a", None);
         let review = row("b", Some(pr(7, "alice")));
         let mut app = app(Board {
-            mine: vec![mine.clone()],
-            reviews: vec![review.clone()],
+            worktrees: vec![mine.clone(), review.clone()],
             repos: vec![],
         });
 
@@ -1178,7 +1195,7 @@ mod tests {
             })
         );
 
-        app.key(press(Char('2')));
+        app.key(press(Down));
 
         assert_eq!(
             app.key(press(Char('z'))),
@@ -1239,10 +1256,13 @@ mod tests {
             app.key(press(Char('h'))),
             Some(Action::SaveHidden(Hidden::new([worktree("b")])))
         );
-        assert_eq!(selected_worktree(&app, Pane::Mine), Some(worktree("c")));
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(worktree("c"))
+        );
 
         let paths: Vec<String> = app
-            .items(Pane::Mine)
+            .items(Pane::Worktrees)
             .iter()
             .map(|item| item.path().to_string())
             .collect();
@@ -1252,12 +1272,22 @@ mod tests {
 
     #[test]
     fn hidden_rows_stay_hidden_across_boards() {
-        let mut app = App::new(USER.to_string(), Hidden::new([worktree("a")]));
-        app.set_board(board(&["a", "b"], &["a"]));
+        let mut app = App::new(
+            USER.to_string(),
+            Hidden::new([worktree("a"), worktree("x")]),
+        );
+        app.set_board(board(&["a", "b"], &["x"]));
 
-        assert_eq!(selected_worktree(&app, Pane::Mine), Some(worktree("b")));
-        assert!(app.items(Pane::Reviews).is_empty());
-        assert_eq!(app.selected(Pane::Reviews), None);
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(worktree("b"))
+        );
+        assert_eq!(app.items(Pane::Worktrees).len(), 1);
+
+        app.set_board(board(&["a"], &["x"]));
+
+        assert!(app.items(Pane::Worktrees).is_empty());
+        assert_eq!(app.selected(Pane::Worktrees), None);
     }
 
     #[test]
@@ -1267,14 +1297,17 @@ mod tests {
 
         assert_eq!(app.key(press(Char('H'))), None);
         assert!(app.hidden().shown());
-        assert_eq!(app.items(Pane::Mine).len(), 2);
+        assert_eq!(app.items(Pane::Worktrees).len(), 2);
 
         app.key(press(Up));
 
         let mut unhidden = Hidden::default();
         unhidden.toggle_shown();
 
-        assert_eq!(selected_worktree(&app, Pane::Mine), Some(worktree("a")));
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(worktree("a"))
+        );
         assert_eq!(
             app.key(press(Char('h'))),
             Some(Action::SaveHidden(unhidden))
@@ -1283,7 +1316,7 @@ mod tests {
         app.key(press(Char('H')));
 
         assert!(!app.hidden().shown());
-        assert_eq!(app.items(Pane::Mine).len(), 2);
+        assert_eq!(app.items(Pane::Worktrees).len(), 2);
     }
 
     #[test]
@@ -1292,19 +1325,19 @@ mod tests {
 
         app.key(press(Char('h')));
 
-        assert!(app.items(Pane::Mine).is_empty());
-        assert_eq!(app.selected(Pane::Mine), None);
+        assert!(app.items(Pane::Worktrees).is_empty());
+        assert_eq!(app.selected(Pane::Worktrees), None);
         assert_eq!(app.items(Pane::Repos).len(), 1);
 
         app.key(press(Char('H')));
 
-        assert_eq!(app.items(Pane::Mine).len(), 2);
+        assert_eq!(app.items(Pane::Worktrees).len(), 2);
     }
 
     #[test]
     fn h_does_nothing_on_a_main_line() {
         let mut app = app(with_repo(board(&["a"], &[]), None));
-        app.key(press(Char('3')));
+        app.key(press(Char('2')));
 
         assert_eq!(app.key(press(Char('h'))), None);
         assert_eq!(app.hidden(), &Hidden::default());
@@ -1313,8 +1346,7 @@ mod tests {
     #[test]
     fn d_on_my_unmerged_worktree_warns_and_forces() {
         let mut app = app(Board {
-            mine: vec![with_merged("a", false), row("b", None)],
-            reviews: vec![],
+            worktrees: vec![with_merged("a", false), row("b", None)],
             repos: vec![],
         });
 
@@ -1339,8 +1371,7 @@ mod tests {
     #[test]
     fn d_on_my_merged_worktree_neither_warns_nor_forces() {
         let mut app = app(Board {
-            mine: vec![with_merged("a", true)],
-            reviews: vec![],
+            worktrees: vec![with_merged("a", true)],
             repos: vec![],
         });
 
@@ -1366,10 +1397,31 @@ mod tests {
     }
 
     #[test]
-    fn d_on_a_review_forces_without_a_warning() {
-        let mut app = app(board(&[], &["x"]));
-        app.key(press(Char('2')));
+    fn delete_warns_only_on_my_unmerged_row() {
+        let theirs = Row {
+            pr: Some(pr(1, "alice")),
+            author: "alice".to_string(),
+            ..with_merged("x", false)
+        };
+        let mut app = app(Board {
+            worktrees: vec![with_merged("a", false), theirs],
+            repos: vec![],
+        });
 
+        app.key(press(Char('d')));
+
+        assert_eq!(
+            app.dialog(),
+            Some(&Dialog::Delete {
+                worktree: worktree("a"),
+                branch: "a".to_string(),
+                unmerged: true,
+                force: true,
+            })
+        );
+
+        app.key(press(Esc));
+        app.key(press(Down));
         app.key(press(Char('d')));
 
         assert_eq!(
@@ -1445,8 +1497,7 @@ mod tests {
             ..row("x", Some(pr(4, "alice")))
         };
         let mut app = app(Board {
-            mine: vec![marked, marked_without_pr, unmarked],
-            reviews: vec![review],
+            worktrees: vec![marked, marked_without_pr, unmarked, review],
             repos: vec![],
         });
 
@@ -1464,7 +1515,7 @@ mod tests {
         app.key(press(Down));
         assert_eq!(app.key(press(Esc)), None);
 
-        app.key(press(Char('2')));
+        app.key(press(Down));
         assert_eq!(
             app.key(press(Esc)),
             Some(Action::Dismiss {
@@ -1494,8 +1545,7 @@ mod tests {
             ..row("a", Some(pr(1, USER)))
         };
         let mut app = app(Board {
-            mine: vec![marked, row("b", None)],
-            reviews: vec![],
+            worktrees: vec![marked, row("b", None)],
             repos: vec![],
         });
 
@@ -1507,8 +1557,8 @@ mod tests {
         }
 
         assert_eq!(app.dialog(), None);
-        assert_eq!(app.focus(), Pane::Mine);
-        assert_eq!(app.selected(Pane::Mine), Some(0));
+        assert_eq!(app.focus(), Pane::Worktrees);
+        assert_eq!(app.selected(Pane::Worktrees), Some(0));
 
         assert_eq!(app.key(press(Esc)), None);
         assert_eq!(app.help(), None);
@@ -1524,7 +1574,7 @@ mod tests {
         app.key(press(Char('j')));
 
         assert_eq!(app.help().map(Help::top), Some(2));
-        assert_eq!(app.selected(Pane::Mine), Some(0));
+        assert_eq!(app.selected(Pane::Worktrees), Some(0));
 
         app.key(press(Up));
 
@@ -1539,7 +1589,7 @@ mod tests {
     #[test]
     fn the_help_opens_over_the_prs_modal_and_esc_returns_to_it() {
         let mut app = app(with_repo(board(&[], &[]), Some(vec![pr(7, "alice")])));
-        app.key(press(Char('3')));
+        app.key(press(Char('2')));
         app.key(press(Enter));
 
         assert_eq!(app.key(press(Char('?'))), None);
@@ -1567,8 +1617,7 @@ mod tests {
             ..row("a", Some(pr(1, USER)))
         };
         let mut app = app(Board {
-            mine: vec![marked, row("b", None)],
-            reviews: vec![],
+            worktrees: vec![marked, row("b", None)],
             repos: vec![],
         });
         app.key(press(Char('q')));
@@ -1578,8 +1627,8 @@ mod tests {
             assert_eq!(app.dialog(), Some(&Dialog::Quit));
         }
 
-        assert_eq!(app.focus(), Pane::Mine);
-        assert_eq!(app.selected(Pane::Mine), Some(0));
+        assert_eq!(app.focus(), Pane::Worktrees);
+        assert_eq!(app.selected(Pane::Worktrees), Some(0));
 
         assert_eq!(app.key(press(Char('n'))), None);
         assert_eq!(app.dialog(), None);
@@ -1662,7 +1711,7 @@ mod tests {
         }
 
         assert_eq!(app.dialog(), None);
-        assert_eq!(app.selected(Pane::Mine), Some(0));
+        assert_eq!(app.selected(Pane::Worktrees), Some(0));
         assert_eq!(app.error(), Some("boom"));
     }
 }

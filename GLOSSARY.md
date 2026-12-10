@@ -96,15 +96,13 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Jam Board TUI**: The terminal app `jam-board-tui`. It shows my worktrees and the PRs I review, and opens them in my tools.
 
-**Own work pane**: The top pane of the Jam Board TUI. It lists my worktrees, with or without a PR.
-
-**Reviews pane**: The middle pane of the Jam Board TUI. It lists the worktrees that hold other people's PRs.
+**Worktrees pane**: The top pane of the Jam Board TUI. It lists every linked worktree, mine and the ones that hold other people's PRs, under the main line of its repo.
 
 **Repos pane**: The bottom pane of the Jam Board TUI. It lists the main line of each repo, with its PR, worktree and Rex session counts and its version.
 
-**Main line**: The line of a repo's main branch in a Jam Board TUI pane. In the Own work and Reviews panes, it heads the rows of its repo. It opens the PRs modal and creates worktrees.
+**Main line**: The line of a repo's main branch in a Jam Board TUI pane. In the Worktrees pane, it heads the rows of its repo. It opens the PRs modal and creates worktrees.
 
-**Hidden worktree**: A worktree that the Jam Board TUI leaves out of the Own work and Reviews panes. A main line whose rows are all hidden is left out too. `~/.jam-factory/tui-hidden.json` keeps the hidden worktrees.
+**Hidden worktree**: A worktree that the Jam Board TUI leaves out of the Worktrees pane. A main line whose rows are all hidden is left out too. `~/.jam-factory/tui-hidden.json` keeps the hidden worktrees.
 
 **PRs modal**: The Jam Board TUI dialog that lists the open PRs of a repo. It checks out a PR into a worktree and opens it in Rex, and can start a review there.
 

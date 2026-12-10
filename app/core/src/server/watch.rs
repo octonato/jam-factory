@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 use super::api::{json_response, query_field, same_origin, segments};
 use super::http::{Request, Response};
 use super::prs::{self, Pr, PrCache, Runner, SystemRunner, list_prs, pr_number};
+use super::repo_github;
 use super::repos::{self, Repo, RepoList};
 use super::worktrees::linked_worktree;
 use crate::store::Store;
@@ -741,6 +742,13 @@ fn run(watches: &Watches, store: &dyn Store, repos: &dyn RepoList, stop: &Atomic
     let runner = SystemRunner { bin: None };
 
     watches.poll_github(repos, &runner, &prs::CACHE);
+    repo_github::poll(
+        repos,
+        &runner,
+        &prs::CACHE,
+        &repo_github::CACHE,
+        &repo_github::utc_now,
+    );
     let mut polled = Instant::now();
 
     while !stop.load(Ordering::SeqCst) {
@@ -748,6 +756,13 @@ fn run(watches: &Watches, store: &dyn Store, repos: &dyn RepoList, stop: &Atomic
 
         if added || polled.elapsed() >= POLL_EVERY {
             watches.poll_github(repos, &runner, &prs::CACHE);
+            repo_github::poll(
+                repos,
+                &runner,
+                &prs::CACHE,
+                &repo_github::CACHE,
+                &repo_github::utc_now,
+            );
             polled = Instant::now();
         }
 
