@@ -22,6 +22,7 @@ use crate::app::{Action, Outcome};
 use crate::board::Row;
 use crate::branch::{self, Check};
 use crate::client::Api;
+use crate::model::is_temp_worktree;
 use crate::rex;
 use crate::runner::Runner;
 
@@ -71,6 +72,14 @@ pub fn run(action: &Action, api: &dyn Api, runner: &dyn Runner) -> Result<Outcom
             review,
         } => {
             let worktree = api.checkout(main, pr.number)?;
+
+            if is_temp_worktree(&worktree) {
+                return Ok(Outcome::Notice(format!(
+                    "PR #{} is checked out in an agent worktree at {worktree}",
+                    pr.number
+                )));
+            }
+
             let label = rex::label(&pr.author, org, repo, &pr.branch);
             let window = rex::last_segment(&pr.branch);
 
@@ -151,6 +160,8 @@ mod tests {
     #[derive(Default)]
     struct StubApi {
         calls: Mutex<Vec<String>>,
+        /// The path a checkout gives, or `/s/o/r/feat` when `None`.
+        checked_out: Option<&'static str>,
     }
 
     impl Api for StubApi {
@@ -179,7 +190,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("checkout {main} {number}"));
-            Ok("/s/o/r/feat".to_string())
+            Ok(self.checked_out.unwrap_or("/s/o/r/feat").to_string())
         }
 
         fn add_worktree(&self, main: &str, name: &str) -> Result<String, String> {
@@ -438,6 +449,23 @@ mod tests {
             "/s/o/r/feat"
         );
         assert!(calls.iter().all(|(_, args)| args[0] != "run"), "{calls:?}");
+    }
+
+    #[test]
+    fn checkout_into_an_agent_worktree_gives_a_notice_and_opens_no_rex_session() {
+        let api = StubApi {
+            checked_out: Some("/tmp/agent/r"),
+            ..StubApi::default()
+        };
+        let runner = empty_rex();
+
+        assert_eq!(
+            run(&checkout(true), &api, &runner),
+            Ok(Outcome::Notice(
+                "PR #7 is checked out in an agent worktree at /tmp/agent/r".to_string()
+            ))
+        );
+        assert!(runner.calls.lock().unwrap().is_empty());
     }
 
     #[test]

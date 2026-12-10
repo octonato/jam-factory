@@ -206,13 +206,17 @@ fn github(
     }
 }
 
-/// Returns the main checkouts. Returns the error when the call fails or the config is invalid.
+/// Returns the main checkouts, without the worktrees in temp folders. Returns the error when the call fails or the config is invalid.
 fn repos(api: &dyn Api) -> Result<Vec<Repo>, String> {
     let reply = api.repos()?;
 
     match reply.error {
         Some(error) => Err(error),
-        None => Ok(reply.repos),
+        None => Ok(reply
+            .repos
+            .into_iter()
+            .map(Repo::without_temp_worktrees)
+            .collect()),
     }
 }
 
@@ -862,6 +866,32 @@ mod tests {
 
         assert_eq!(failed_repos.board, before.board);
         assert_eq!(failed_repos.error.as_deref(), Some("bad config"));
+    }
+
+    #[test]
+    fn the_board_leaves_out_the_worktrees_in_temp_folders() {
+        let api = populated();
+        let mut poller = Poller::new(USER.to_string());
+        let runner = StubRunner::default();
+
+        api.set(|server| {
+            server.repos[0].worktrees.push(Worktree {
+                path: "/private/var/folders/xy/T/agent/r".to_string(),
+                branch: Some("worktree-agent".to_string()),
+                head: None,
+            });
+        });
+
+        let snapshot = poller.cycle(&api, &runner, Instant::now(), false);
+
+        assert_eq!(
+            summary(&board(&snapshot).mine),
+            vec![("/w/a".to_string(), None, false)]
+        );
+        assert_eq!(
+            summary(&board(&snapshot).reviews),
+            vec![("/w/f".to_string(), Some(1), true)]
+        );
     }
 
     #[test]

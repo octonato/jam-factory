@@ -36,12 +36,35 @@ pub struct Repo {
     pub worktrees: Vec<Worktree>,
 }
 
+impl Repo {
+    /// This repo without its worktrees in temp folders.
+    pub fn without_temp_worktrees(mut self) -> Repo {
+        self.worktrees
+            .retain(|worktree| !is_temp_worktree(&worktree.path));
+
+        self
+    }
+}
+
 /// A linked worktree with its branch, or with its short sha when its HEAD is detached.
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 pub struct Worktree {
     pub path: String,
     pub branch: Option<String>,
     pub head: Option<String>,
+}
+
+/// The path prefixes of the temp folders that hold agent worktrees.
+const TEMP_FOLDERS: [&str; 4] = [
+    "/tmp/",
+    "/private/tmp/",
+    "/var/folders/",
+    "/private/var/folders/",
+];
+
+/// Returns true when `path` starts with one of `TEMP_FOLDERS`.
+pub fn is_temp_worktree(path: &str) -> bool {
+    TEMP_FOLDERS.iter().any(|folder| path.starts_with(folder))
 }
 
 /// The reply of `GET /api/prs` and `GET /api/prs/cached`, with `prs: None` before the first listing.
@@ -137,4 +160,51 @@ pub struct Mark {
     pub repo: String,
     pub number: u64,
     pub worktree: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A linked worktree at `path` on the branch `f`.
+    fn worktree(path: &str) -> Worktree {
+        Worktree {
+            path: path.to_string(),
+            branch: Some("f".to_string()),
+            head: None,
+        }
+    }
+
+    #[test]
+    fn a_worktree_in_a_temp_folder_is_a_temp_worktree() {
+        for path in [
+            "/tmp/agent/r",
+            "/private/tmp/agent/r",
+            "/var/folders/xy/T/agent/r",
+            "/private/var/folders/xy/T/agent/r",
+        ] {
+            assert!(is_temp_worktree(path), "{path}");
+        }
+
+        for path in ["/s/o/r/f", "/tmpfoo/r", "/home/me/tmp/r", "/var/lib/r"] {
+            assert!(!is_temp_worktree(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn without_temp_worktrees_keeps_the_other_worktrees() {
+        let repo = Repo {
+            org: "o".to_string(),
+            repo: "r".to_string(),
+            path: "/s/o/r/main".to_string(),
+            name: None,
+            error: None,
+            worktrees: vec![worktree("/s/o/r/f"), worktree("/tmp/agent/r")],
+        };
+
+        assert_eq!(
+            repo.without_temp_worktrees().worktrees,
+            vec![worktree("/s/o/r/f")]
+        );
+    }
 }
