@@ -16,7 +16,6 @@
 
 pub mod api;
 pub mod attention;
-pub mod commit;
 pub mod dashboard;
 #[cfg(test)]
 mod fake_store;

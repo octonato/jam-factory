@@ -23,6 +23,10 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Spec folder**: The folder of a repo, set by `specDir` in its `repos` entry, that receives the Markdown files of its committed sessions.
 
+**PR setting**: The choice, set by `prEnabled` in a repo's `repos` entry, of how its branches reach the base. With `true`, the default, a branch goes through a PR. With `false`, `/jam:finalize-session` squash-merges it into the base.
+
+**Deferred walk**: The step of `/jam:finalize-session` that goes through the session's deferred findings, one by one. For each one, I decide to fix it, dismiss it, keep it or open an issue for it. A kept finding is marked reviewed, and later walks skip it.
+
 ## Jam Board
 
 **Jam Board**: The desktop app that shows sessions, worktrees, PRs and GitHub pages. `jam-factory-server` serves its pages.

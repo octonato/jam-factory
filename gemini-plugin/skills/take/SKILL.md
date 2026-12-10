@@ -217,7 +217,7 @@ Show me:
 - the deferred findings without an issue, from `deferred.md`
 - the session, as `factory:{org}/{repo}/{branch}/{session id}/`
 
-If any deferred finding has no issue, tell me that `/jam:gh-issue-create` opens one. Tell me to run `/jam:review` to review the branch again, or `/jam:review --fix` to review it and fix the findings. Remind me that the branch is ready for me to push, merge or open a PR.
+If any deferred finding has no issue, tell me that `/jam:gh-issue-create` opens one. Tell me to run `/jam:review` to review the branch again, or `/jam:review --fix` to review it and fix the findings. Tell me that `/jam:finalize-session` walks the deferred entries, archives the session and finishes the branch.
 
 ## Rules
 

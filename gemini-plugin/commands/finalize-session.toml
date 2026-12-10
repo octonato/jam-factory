@@ -1,0 +1,6 @@
+description = "Finish the branch: walk through the session's deferred entries, archive the session with its spec files, then write the PR description or squash-merge into the base, as the repo's prEnabled says. Never pushes."
+prompt = '''
+Activate and follow the `finalize-session` skill. Treat the following text as the arguments supplied with the invocation:
+
+{{args}}
+'''

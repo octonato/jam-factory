@@ -138,13 +138,14 @@ pub struct SignInHostsError {
     pub reason: String,
 }
 
-/// One entry of `repos`: a local `org/repo` with its main checkout, its GitHub name, its spec folder and its display name.
+/// One entry of `repos`: a local `org/repo` with its main checkout, its GitHub name, its spec folder, its PR setting and its display name.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RepoEntry {
     pub key: String,
     pub location: PathBuf,
     pub github: String,
     pub spec_dir: Option<String>,
+    pub pr_enabled: bool,
     pub name: Option<String>,
 }
 
@@ -160,6 +161,8 @@ struct RepoConfig {
     github: Option<String>,
     #[serde(rename = "specDir")]
     spec_dir: Option<String>,
+    #[serde(rename = "prEnabled")]
+    pr_enabled: Option<bool>,
     name: Option<String>,
 }
 
@@ -361,6 +364,7 @@ fn repo_entry(home: &Path, key: String, value: Value) -> Result<RepoEntry, Strin
         location,
         github,
         spec_dir: config.spec_dir,
+        pr_enabled: config.pr_enabled.unwrap_or(true),
         name: config.name,
     })
 }
@@ -765,6 +769,7 @@ mod tests {
                 location: home.path().join("Sources/a/b/main"),
                 github: "a/b".to_string(),
                 spec_dir: None,
+                pr_enabled: true,
                 name: None,
             }]
         );
@@ -775,7 +780,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         write_config(
             home.path(),
-            r#"{ "repos": { "x/r": { "location": "~/c/x/r/main", "github": "o/n", "specDir": "specs", "name": "Runtime" } } }"#,
+            r#"{ "repos": { "x/r": { "location": "~/c/x/r/main", "github": "o/n", "specDir": "specs", "prEnabled": false, "name": "Runtime" } } }"#,
         );
 
         let entries = resolve_repo_entries(home.path()).unwrap();
@@ -787,8 +792,51 @@ mod tests {
                 location: home.path().join("c/x/r/main"),
                 github: "o/n".to_string(),
                 spec_dir: Some("specs".to_string()),
+                pr_enabled: false,
                 name: Some("Runtime".to_string()),
             }]
+        );
+    }
+
+    #[test]
+    fn pr_enabled_defaults_to_true() {
+        let home = tempfile::tempdir().unwrap();
+        write_config(
+            home.path(),
+            r#"{ "repos": { "x/r": { "location": "~/c/x/r/main" } } }"#,
+        );
+
+        let entries = resolve_repo_entries(home.path()).unwrap();
+
+        assert!(entries[0].pr_enabled);
+    }
+
+    #[test]
+    fn pr_enabled_reads_false() {
+        let home = tempfile::tempdir().unwrap();
+        write_config(
+            home.path(),
+            r#"{ "repos": { "x/r": { "location": "~/c/x/r/main", "prEnabled": false } } }"#,
+        );
+
+        let entries = resolve_repo_entries(home.path()).unwrap();
+
+        assert!(!entries[0].pr_enabled);
+    }
+
+    #[test]
+    fn pr_enabled_of_another_type_is_an_error() {
+        let home = tempfile::tempdir().unwrap();
+        let config = write_config(
+            home.path(),
+            r#"{ "repos": { "x/r": { "location": "~/c/x/r/main", "prEnabled": "no" } } }"#,
+        );
+
+        let err = resolve_repo_entries(home.path()).unwrap_err();
+
+        assert!(
+            err.to_string().contains(&config.display().to_string()),
+            "{err}"
         );
     }
 

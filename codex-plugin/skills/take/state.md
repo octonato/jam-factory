@@ -164,7 +164,7 @@ A vibe session may append two sections:
 # Tasks: {id}
 
 ### T1: {title}
-- source: {plan task 1 | round 1 F2 | request}
+- source: {plan task 1 | round 1 F2 | request | deferred E1}
 - status: {open | done | failed}
 - commit: {none | {path}@{short hash}, one per git repository the task changed}
 
@@ -200,11 +200,16 @@ A vibe session holds one task, `T1`, with the source `request`. Its text points 
 - round: {N} (F{n})
 - location: {path:line, as the report gave it}
 - issue: {URL | none}
+- reviewed: yes
 
 {The problem, as the report stated it.}
 
 **Suggested fix:** {as the report gave it}
 ```
+
+The line `- reviewed: yes` is optional. `$jam:finalize-session` adds it when I keep the entry or open an issue for it.
+
+An entry or task ID is never reused, including after `$jam:finalize-session` removes the entry.
 
 ## round-N/triage.md
 

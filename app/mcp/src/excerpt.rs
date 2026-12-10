@@ -21,6 +21,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use jam_factory_store::StoreError;
+use jam_factory_store::commit::CommitError;
 use jam_factory_store::git::GitMode;
 
 const FILE_START: &str = "diff --git ";
@@ -63,6 +64,12 @@ pub enum ExcerptError {
 
     /// The repo path is empty, absolute, or has a `.` or `..` segment.
     BadPath(String),
+
+    /// The config file cannot be read or holds a bad value.
+    Config(String),
+
+    /// The session was not committed and archived.
+    Commit(CommitError),
 }
 
 impl ExcerptError {
@@ -73,6 +80,10 @@ impl ExcerptError {
             ExcerptError::EmptyDiff(_) => "empty_diff",
             ExcerptError::BadRange(_) => "bad_range",
             ExcerptError::BadPath(_) => "bad_path",
+            ExcerptError::Config(_) => "bad_config",
+            ExcerptError::Commit(CommitError::Refused(_)) => "refused",
+            ExcerptError::Commit(CommitError::Failed(_)) => "commit_failed",
+            ExcerptError::Commit(CommitError::NotArchived(_)) => "not_archived",
         }
     }
 }
@@ -84,7 +95,13 @@ impl fmt::Display for ExcerptError {
             ExcerptError::GitFailed(message)
             | ExcerptError::EmptyDiff(message)
             | ExcerptError::BadRange(message)
-            | ExcerptError::BadPath(message) => f.write_str(message),
+            | ExcerptError::BadPath(message)
+            | ExcerptError::Config(message)
+            | ExcerptError::Commit(
+                CommitError::Refused(message)
+                | CommitError::Failed(message)
+                | CommitError::NotArchived(message),
+            ) => f.write_str(message),
         }
     }
 }
@@ -92,6 +109,12 @@ impl fmt::Display for ExcerptError {
 impl From<StoreError> for ExcerptError {
     fn from(error: StoreError) -> ExcerptError {
         ExcerptError::Store(error)
+    }
+}
+
+impl From<CommitError> for ExcerptError {
+    fn from(error: CommitError) -> ExcerptError {
+        ExcerptError::Commit(error)
     }
 }
 
@@ -553,6 +576,13 @@ pub(crate) mod tests {
             (ExcerptError::EmptyDiff("x".to_string()), "empty_diff"),
             (ExcerptError::BadRange("x".to_string()), "bad_range"),
             (ExcerptError::BadPath("x".to_string()), "bad_path"),
+            (ExcerptError::Config("x".to_string()), "bad_config"),
+            (CommitError::Refused("x".to_string()).into(), "refused"),
+            (CommitError::Failed("x".to_string()).into(), "commit_failed"),
+            (
+                CommitError::NotArchived("x".to_string()).into(),
+                "not_archived",
+            ),
         ];
 
         for (error, code) in errors {

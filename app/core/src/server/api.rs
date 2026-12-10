@@ -16,16 +16,17 @@
 
 use std::path::{Path, PathBuf};
 
-use jam_factory_store::{SessionRef, StoreError};
+use jam_factory_store::commit::{self, CommitError, Git, SessionFiles};
+use jam_factory_store::git::GitMode;
+use jam_factory_store::{FileRead, SessionRef, StoreError};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 
-use super::commit::{self, CommitError};
 use super::github;
 use super::http::{Request, Response};
 use super::issues;
 use super::open;
-use super::prs;
+use super::prs::{self, Runner};
 use super::refresh;
 use super::repo_github;
 use super::repos::{RepoList, is_worktree, repos_json};
@@ -221,12 +222,48 @@ fn commit_archive(
     let runner = prs::SystemRunner { bin: None };
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
 
-    match commit::commit_and_archive(store, repos, &runner, &session, &today) {
-        Ok(()) => Response::new(204, TEXT, Vec::new()),
+    let committed = repos
+        .spec_dirs()
+        .map_err(CommitError::Refused)
+        .and_then(|spec_dirs| {
+            let files = BoardFiles(store);
+            let git = RunnerGit(&runner);
+
+            commit::commit_and_archive(&files, &spec_dirs, &git, &session, &today)
+        });
+
+    match committed {
+        Ok(_) => Response::new(204, TEXT, Vec::new()),
         Err(CommitError::Refused(reason)) => Response::new(409, TEXT, reason.into_bytes()),
         Err(CommitError::Failed(reason) | CommitError::NotArchived(reason)) => {
             Response::new(500, TEXT, reason.into_bytes())
         }
+    }
+}
+
+/// The session files of a board store.
+struct BoardFiles<'a>(&'a dyn Store);
+
+impl SessionFiles for BoardFiles<'_> {
+    fn list_files(&self, s: &SessionRef) -> Result<Vec<String>, StoreError> {
+        self.0.list_files(s)
+    }
+
+    fn read_file(&self, s: &SessionRef, path: &str) -> Result<FileRead, StoreError> {
+        self.0.read_file(s, path)
+    }
+
+    fn archive_session(&self, s: &SessionRef) -> Result<(), StoreError> {
+        self.0.archive_session(s)
+    }
+}
+
+/// Runs git with a board runner.
+struct RunnerGit<'a>(&'a dyn Runner);
+
+impl Git for RunnerGit<'_> {
+    fn git(&self, dir: &Path, mode: GitMode, args: &[&str]) -> Result<String, String> {
+        self.0.git(dir, mode, args)
     }
 }
 

@@ -12,13 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The MCP tools, each one store call or one worktree excerpt appended to a session file.
+//! The MCP tools, each one store call, one config read, one worktree excerpt appended to a session file, or one commit and archive of a session.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use jam_factory_store::commit::{self, SystemGit};
 use jam_factory_store::sessions::SESSION_FILE;
-use jam_factory_store::{Category, SessionFilter, SessionRef, Store, StoreError};
+use jam_factory_store::{Category, SessionFilter, SessionRef, Store, StoreError, root};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
@@ -44,6 +46,16 @@ pub struct SessionArgs {
 
     /// The session id, such as `walk-20261104-0912-3f00486`.
     session: String,
+}
+
+/// A repo named by its org and its repo.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RepoArgs {
+    /// The org name.
+    org: String,
+
+    /// The repo name.
+    repo: String,
 }
 
 /// The arguments of `list_sessions`.
@@ -491,6 +503,51 @@ impl FactoryServer {
         })
         .await
     }
+
+    #[tool(
+        description = "Returns the `repos` entry of `org/repo` in `~/.jam-factory/config.json`: `location`, `github`, `specDir` and `prEnabled`, with their defaults. Fails with `not_found` when it has no entry."
+    )]
+    async fn repo_config(&self, Parameters(args): Parameters<RepoArgs>) -> CallToolResult {
+        let home = self.home.clone();
+
+        self.run(move |_| {
+            let key = format!("{}/{}", args.org, args.repo);
+
+            let entries = root::resolve_repo_entries(&home)
+                .map_err(|error| ExcerptError::Config(error.to_string()))?;
+
+            let Some(entry) = entries.into_iter().find(|entry| entry.key == key) else {
+                return Err(StoreError::NotFound(format!("{key} has no repos entry")).into());
+            };
+
+            Ok(json!({
+                "location": entry.location.display().to_string(),
+                "github": entry.github,
+                "specDir": entry.spec_dir,
+                "prEnabled": entry.pr_enabled,
+            }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Commits the session's Markdown files to `{specDir}/{date}-{branch}` on its branch, then archives it, as Jam Board's Commit and archive does. Returns the `folder`. Fails with `refused` when nothing changed, `commit_failed` when the changes were undone, `not_archived` when the commit stays but the session is live, and `forbidden` when the session's worktree is not a configured checkout."
+    )]
+    async fn commit_session(&self, Parameters(args): Parameters<SessionArgs>) -> CallToolResult {
+        let home = self.home.clone();
+
+        self.run(move |store| {
+            let s = args.session_ref()?;
+            worktree(store, &home, &s)?;
+
+            let spec_dirs = spec_dirs(&home)?;
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+
+            let folder = commit::commit_and_archive(store, &spec_dirs, &SystemGit, &s, &today)?;
+            Ok(json!({ "folder": folder }))
+        })
+        .await
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -517,6 +574,17 @@ fn worktree(store: &Store, home: &Path, s: &SessionRef) -> Result<Worktree, Exce
     let allowed = access::allowed_worktree(home, s.org(), s.repo(), Path::new(worktree))?;
 
     Ok(allowed)
+}
+
+/// Returns the `specDir` of each `repos` key in the config of `home` that has one.
+fn spec_dirs(home: &Path) -> Result<BTreeMap<String, String>, ExcerptError> {
+    let entries = root::resolve_repo_entries(home)
+        .map_err(|error| ExcerptError::Config(error.to_string()))?;
+
+    Ok(entries
+        .into_iter()
+        .filter_map(|entry| Some((entry.key, entry.spec_dir?)))
+        .collect())
 }
 
 /// Returns the hunks of `diff` that meet `lines`, or `empty_diff` when none does.
@@ -618,7 +686,8 @@ mod tests {
     }
 
     fn session_data(server: &FactoryServer, session: &Value) -> Value {
-        let s = SessionRef::new("o", "r", "main", session["session"].as_str().unwrap()).unwrap();
+        let branch = session["branch"].as_str().unwrap();
+        let s = SessionRef::new("o", "r", branch, session["session"].as_str().unwrap()).unwrap();
         let read = server.store.read_file(&s, SESSION_FILE).unwrap();
 
         serde_json::from_str(&read.content).unwrap()
@@ -635,6 +704,69 @@ mod tests {
         merged.extend(fields(more));
 
         Value::Object(merged)
+    }
+
+    /// Returns a temp home whose config gives `o/r` the spec folder `specs`.
+    fn spec_home() -> tempfile::TempDir {
+        let home = home(&[]);
+        let config = json!({ "repos": { "o/r": { "specDir": "specs" } } });
+        fs::write(
+            home.path().join(".jam-factory/config.json"),
+            config.to_string(),
+        )
+        .unwrap();
+
+        home
+    }
+
+    /// Checks out the new branch `o/feature` in `dir`, with a local identity and no signing.
+    fn feature_branch(dir: &Path) {
+        git(dir, &["checkout", "-q", "-b", "o/feature"]);
+
+        for (key, value) in [
+            ("user.name", "t"),
+            ("user.email", "t@t"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(dir, &["config", key, value]);
+        }
+    }
+
+    /// Starts the build session `o/r/feature` of the branch `o/feature` through the store, with `worktree` and a `spec.md`.
+    fn build_session(server: &FactoryServer, worktree: &Path) -> Value {
+        let fields = fields(json!({
+            "flow": "build",
+            "branch": "o/feature",
+            "worktree": worktree.to_str().unwrap(),
+        }));
+
+        let started = server
+            .store
+            .start_session(
+                "o",
+                "r",
+                "feature",
+                Category::Session,
+                "3f00486",
+                None,
+                &fields,
+            )
+            .unwrap();
+
+        let s = started.session;
+        server
+            .store
+            .write_file(&s, "spec.md", "# Spec\n", None)
+            .unwrap();
+
+        json!({ "org": "o", "repo": "r", "branch": "feature", "session": s.session() })
+    }
+
+    /// Returns the output of `git args` in the git repo `dir`, without its trailing newline.
+    fn git_out(dir: &Path, args: &[&str]) -> String {
+        let out = excerpt::git(&main_worktree(dir), args).unwrap();
+
+        out.trim_end().to_string()
     }
 
     fn start_args(worktree: &Path) -> Value {
@@ -830,5 +962,112 @@ mod tests {
 
         assert_eq!(reply(result).unwrap_err(), "forbidden");
         assert_eq!(session_files(&server, &session), [SESSION_FILE]);
+    }
+
+    #[tokio::test]
+    async fn repo_config_gives_the_entry_with_defaults() {
+        let home = home(&["o/r"]);
+        let main = checkout(home.path(), "o/r");
+        let server = server(home.path());
+
+        let result = server
+            .repo_config(params(json!({ "org": "o", "repo": "r" })))
+            .await;
+
+        assert_eq!(
+            reply(result).unwrap(),
+            json!({
+                "location": main.to_str().unwrap(),
+                "github": "o/r",
+                "specDir": null,
+                "prEnabled": true,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn repo_config_of_a_missing_repo_is_not_found() {
+        let home = home(&["o/r"]);
+        let server = server(home.path());
+
+        let result = server
+            .repo_config(params(json!({ "org": "x", "repo": "y" })))
+            .await;
+
+        assert_eq!(reply(result).unwrap_err(), "not_found");
+    }
+
+    #[tokio::test]
+    async fn repo_config_with_a_bad_config_is_bad_config() {
+        let home = home(&[]);
+        fs::write(
+            home.path().join(".jam-factory/config.json"),
+            json!({ "repos": { "o/r": { "prEnabled": 3 } } }).to_string(),
+        )
+        .unwrap();
+        let server = server(home.path());
+
+        let result = server
+            .repo_config(params(json!({ "org": "o", "repo": "r" })))
+            .await;
+
+        assert_eq!(reply(result).unwrap_err(), "bad_config");
+    }
+
+    #[tokio::test]
+    async fn commit_session_commits_and_archives() {
+        let home = spec_home();
+        let main = checkout(home.path(), "o/r");
+        feature_branch(&main);
+        let server = server(home.path());
+        let session = build_session(&server, &main);
+
+        let result = server.commit_session(params(session.clone())).await;
+
+        let today = chrono::Local::now().format("%Y-%m-%d");
+        assert_eq!(
+            reply(result).unwrap(),
+            json!({ "folder": format!("specs/{today}-feature") })
+        );
+        assert_eq!(
+            git_out(&main, &["log", "-1", "--format=%s"]),
+            "docs: add the session files of feature"
+        );
+        assert_eq!(session_data(&server, &session)["archived"], true);
+    }
+
+    #[tokio::test]
+    async fn commit_session_without_spec_dir_is_refused() {
+        let home = home(&["o/r"]);
+        let main = checkout(home.path(), "o/r");
+        feature_branch(&main);
+        let server = server(home.path());
+        let session = build_session(&server, &main);
+
+        let result = server.commit_session(params(session.clone())).await;
+
+        assert_eq!(reply(result).unwrap_err(), "refused");
+        assert!(!main.join("specs").exists());
+        assert_eq!(session_data(&server, &session)["archived"], false);
+    }
+
+    #[tokio::test]
+    async fn commit_session_on_an_unconfigured_worktree_is_forbidden() {
+        let home = spec_home();
+        checkout(home.path(), "o/r");
+        let other = tempfile::tempdir().unwrap();
+        git(other.path(), &["init", "-q"]);
+        commit(other.path(), "one\n");
+        feature_branch(other.path());
+        let server = server(home.path());
+        let session = build_session(&server, other.path());
+        let before = git_out(other.path(), &["rev-parse", "HEAD"]);
+
+        let result = server.commit_session(params(session.clone())).await;
+
+        assert_eq!(reply(result).unwrap_err(), "forbidden");
+        assert_eq!(git_out(other.path(), &["rev-parse", "HEAD"]), before);
+        assert!(!other.path().join("specs").exists());
+        assert_eq!(session_data(&server, &session)["archived"], false);
     }
 }

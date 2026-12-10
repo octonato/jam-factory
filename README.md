@@ -190,6 +190,7 @@ Each key is two non-empty parts split by one `/`. Each value is an object with t
 - `location`: the path of the main checkout, `~/Sources/{key}/main` by default. A leading `~` expands to your home folder. The path must be absolute after expansion.
 - `github`: the repo's GitHub `owner/name`, the key by default. It must be two non-empty parts split by one `/`.
 - `specDir`: the folder, relative to the worktree root, that receives the session files. It must not be empty or absolute, and it must not hold a `..` segment. Without it, the repo never commits session files. [Commit and archive](#commit-and-archive) describes it.
+- `prEnabled`: `true` when you open a PR for the repo's branches, `false` when you merge them into the base yourself. `true` by default. `/jam:finalize-session` reads it.
 - `name`: the title of the repo tile. Without it, the tile shows the GitHub name. It must not be blank.
 
 An empty object, such as `"akka/sdk": {}`, lists the repo at `~/Sources/akka/sdk/main` with the GitHub name `akka/sdk`. The key must match the folders of `location`: the name of the folder above the checkout's parent, then the parent's name. `~/Code/akka/runtime/main` gives `akka/runtime`, so it fits only the key `akka/runtime`. Jam Board lists the repos in the key order of the file.
@@ -449,6 +450,18 @@ Add your own instructions after the mode flag: `/jam:feedback -i skip the bot co
 
 `/jam:feedback` accepts one mode flag and instructions. A bare number or PR URL is not a PR selector; the factory finds the branch's open PR itself. Review and unfinished sessions cannot import new feedback. Resume an interrupted import with `/jam:resume`; its durable capture is processed in the same round without losing or re-importing sources. The factory commits selected fixes through the existing loop and never pushes, merges, posts comments or opens PRs.
 
+### Finish the branch
+
+When your build or vibe session reaches `done`, run `/jam:finalize-session`. It takes no argument. It stops when HEAD is detached, when the current branch is the base, or when a git repository of the worktree has uncommitted changes. The branch's live session must be at `done`, with no open or failed task and no pending feedback import. Otherwise it tells you to run `/jam:resume`. On a branch with no live session, it skips the first two steps.
+
+1. **Deferred walk**: it asks whether to walk through the deferred entries you have not reviewed. For each one, it shows the finding, gives its assessment and asks you to pick `Fix`, `Dismiss`, `Keep` or `Issue`. `Fix` turns the entry into a task. `Dismiss` moves it to `decisions.md`. `Keep` marks it `- reviewed: yes`, and later walks skip it. `Issue` opens a GitHub issue in the browser, then marks the entry the same way. After a `Fix`, it stops: run `/jam:resume` to implement the tasks without a new verify round, then run `/jam:finalize-session` again.
+2. **Archive**: with a `specDir`, it commits the session's Markdown files and archives the session through the `commit_session` tool, as [Commit and archive](#commit-and-archive) does. Without one, it only archives the session.
+3. **Finish**: it reads the repo's `prEnabled` through the `repo_config` tool.
+   - `true` or absent: it drafts a PR title and description. Once you approve them, it writes them to `.nogit/pr-description.yaml` in the worktree, with the keys `title` and `description`. You open the PR.
+   - `false`: it drafts a squash commit message and asks you to confirm the merge. It then runs `git merge --squash` and `git commit` in the main checkout, with your git config. The main checkout must have the base checked out and no uncommitted changes. On a conflict or a failed commit, it runs `git reset --merge` there and stops.
+
+It never pushes, and never deletes the branch or the worktree.
+
 ### Review sessions
 
 When the branch has a done build or vibe session, `/jam:review` adds a round to that session. It runs the session's verify stage, sets `stage: triage` and stops. `/jam:review --fix` goes on to triage the findings and commit their fixes. Run it later to fix a round you already reviewed. A commit hash narrows the round to `<hash>^..HEAD`.
@@ -567,7 +580,7 @@ Adapted from the `teach` skill of https://github.com/mattpocock/skills (MIT). Se
 
 ```
 ~/.jam-factory/
-  config.json                    optional: { "root": "<root>", "port": <port>, "mcpPort": <port>, "allowedHosts": ["<host>", ...], "repos": { "<org/repo>": { "location": "<path>", "github": "<owner/name>", "specDir": "<folder>", "name": "<title>" }, ... }, "githubUser": "<login>", "githubSignInHosts": ["<host>", ...], "terminalWrapper": ["<command>", "<argument>", ...] }
+  config.json                    optional: { "root": "<root>", "port": <port>, "mcpPort": <port>, "allowedHosts": ["<host>", ...], "repos": { "<org/repo>": { "location": "<path>", "github": "<owner/name>", "specDir": "<folder>", "prEnabled": false, "name": "<title>" }, ... }, "githubUser": "<login>", "githubSignInHosts": ["<host>", ...], "terminalWrapper": ["<command>", "<argument>", ...] }
 <root>/                          ~/.jam-factory/factory by default
   <org>/<repo>/sessions/<branch>/<session id>/
     session.json                 the session's mode, stage, round and counts
@@ -651,6 +664,8 @@ Jam Board refuses when the session's worktree is missing or has another branch c
 
 `jam-factory-server` runs git with your git config. When your commits are signed and signing needs a prompt, the server cannot show it, so the commit fails.
 
+`/jam:finalize-session` runs the same commit through the `commit_session` tool.
+
 ## Commands
 
 The examples below use Claude Code and Antigravity syntax: `/jam:take`, `/jam:review`, and so on. In Codex, use `$jam:take` and `$jam:review`; in Gemini, use `/take` and `/review`. The same arguments and flags apply.
@@ -673,6 +688,7 @@ The examples below use Claude Code and Antigravity syntax: `/jam:take`, `/jam:re
 | `/jam:take` | Runs one session through the factory: spec, plan, implement, verify and triage. The `jam-factory` MCP server keeps its session files. Run it on a feature branch, in the main checkout or in a worktree. Pass a description or a GitHub issue to start the branch's session. Pass nothing to start it from the conversation. It runs on its own and asks only when the request is unclear. Add `-a` to never ask, or `-i` to approve every step. It never merges or pushes. |
 | `/jam:resume` | Resumes the branch's build or vibe session at the stage it reached, or a review session interrupted while fixing. It finishes an interrupted feedback import first. Add `-a` to never ask, or `-i` to approve every step. It never merges or pushes. |
 | `/jam:feedback` | Imports new feedback from the branch's open GitHub PR into its done build or vibe session, as a new round. On a branch with no live session, it starts a vibe session for the feedback. Actionable feedback becomes a report, then goes through triage and the fix loop. Add `-a` to never ask, or `-i` to decide every remaining finding, including nits. Add free-text instructions to steer the import or add findings of your own. Resume an interrupted import with `/jam:resume`. It never pushes, merges or posts comments. |
+| `/jam:finalize-session` | Finishes the branch. It walks you through the session's deferred entries and archives the session with its spec files. Then it writes the PR description to `.nogit/pr-description.yaml`, or squash-merges the branch into the base, as the repo's `prEnabled` says. It merges only after you confirm. It never pushes. |
 | `/jam:just-vibe` | Runs a quick task through the factory as a vibe session: no spec, no plan, no review. The `jam-factory` MCP server keeps its session files. Run it on a feature branch, in the main checkout or in a worktree. Pass a description or a GitHub issue. Pass nothing to start from the conversation. It asks for clarification only when the request is unclear. Add `-a` to never ask, or `-i` to confirm the request first. Resume it with `/jam:resume`. It commits the work and never merges or pushes. |
 | `/jam:review` | Reviews the current branch as a factory round that Jam Board shows. When the branch has a done build or vibe session, the round goes into that session and stops before triage. Otherwise it reviews the branch's open PR, or the PR you name, as a review session, and writes the PR comment to round-N/submit.md without the findings already on the PR. Add `--full` to review the whole PR on a later round of a review session. Pass a commit hash to review from that commit. It never posts the comment. Add `--fix` to triage the findings and commit their fixes, on any branch. With `--fix` and no PR argument, a branch with no live session gets a vibe session for the round instead. Add `-a` to never ask, or `-i` to pick extra reviewers. |
 | `/jam:independent-reviewer` | Independent, read-only code review of a PR, a commit range or the current branch. A fresh subagent reviews the change and never learns how it was built. It returns the report in chat. |
@@ -709,6 +725,7 @@ The plugin keeps its files in `.nogit/`, in the current working directory:
 
 - `.nogit/*.md`: summaries saved with `/jam:save`
 - `.nogit/bg/`: output of background agents started with `/jam:subagent`
+- `.nogit/pr-description.yaml`: the PR title and description written by `/jam:finalize-session`
 
 These files are for you, not for the project. Add `.nogit/` to your global gitignore so no project commits them:
 

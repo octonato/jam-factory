@@ -14,6 +14,7 @@
 
 //! The factory folder that holds the sessions of every org.
 
+pub mod commit;
 pub mod error;
 pub mod files;
 pub mod git;

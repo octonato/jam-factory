@@ -18,19 +18,59 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use jam_factory_store::git::GitMode;
-use jam_factory_store::sessions::SESSION_FILE;
-use jam_factory_store::{Category, SessionEntry, SessionRef, StoreError};
 use serde_json::Value;
 
-use super::api::worktree;
-use super::prs::Runner;
-use super::repos::RepoList;
-use crate::store::Store;
+use crate::error::StoreError;
+use crate::files::{FileRead, Store};
+use crate::git::GitMode;
+use crate::name::{Category, SessionRef};
+use crate::sessions::{SESSION_FILE, SessionEntry};
 
 /// The flows whose sessions can be committed.
 const FLOWS: [&str; 2] = ["build", "vibe"];
+
+/// Lists, reads and archives the files of a session.
+pub trait SessionFiles {
+    /// Lists the relative paths of the files in the session `s`.
+    fn list_files(&self, s: &SessionRef) -> Result<Vec<String>, StoreError>;
+
+    /// Reads the file at `path` in the session `s`.
+    fn read_file(&self, s: &SessionRef, path: &str) -> Result<FileRead, StoreError>;
+
+    /// Sets `archived: true` in the `session.json` of `s`.
+    fn archive_session(&self, s: &SessionRef) -> Result<(), StoreError>;
+}
+
+/// Runs git in a folder and waits for it to exit.
+pub trait Git {
+    /// Runs git with the options and the environment of `mode` and `args` in `dir`, giving its stdout, or its trimmed stderr on failure.
+    fn git(&self, dir: &Path, mode: GitMode, args: &[&str]) -> Result<String, String>;
+}
+
+/// Runs git with `GitMode::command`.
+pub struct SystemGit;
+
+impl Git for SystemGit {
+    fn git(&self, dir: &Path, mode: GitMode, args: &[&str]) -> Result<String, String> {
+        run_in(mode.command(), dir, args)
+    }
+}
+
+impl SessionFiles for Store {
+    fn list_files(&self, s: &SessionRef) -> Result<Vec<String>, StoreError> {
+        Store::list_files(self, s)
+    }
+
+    fn read_file(&self, s: &SessionRef, path: &str) -> Result<FileRead, StoreError> {
+        Store::read_file(self, s, path)
+    }
+
+    fn archive_session(&self, s: &SessionRef) -> Result<(), StoreError> {
+        Store::archive_session(self, s).map(drop)
+    }
+}
 
 /// Why a session was not committed and archived.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,16 +129,16 @@ pub fn folder_name(
     }
 }
 
-/// Commits the Markdown files of the session `s` to `{specDir}/{today}-{branch}` in its worktree, then archives it.
+/// Commits the Markdown files of the session `s` to `{specDir}/{today}-{branch}` in its worktree, archives it, and gives the committed folder.
 pub fn commit_and_archive(
-    store: &dyn Store,
-    repos: &dyn RepoList,
-    runner: &dyn Runner,
+    files: &dyn SessionFiles,
+    spec_dirs: &BTreeMap<String, String>,
+    git: &dyn Git,
     s: &SessionRef,
     today: &str,
-) -> Result<(), CommitError> {
-    let target = target(store, repos, runner, s)?;
-    let files = markdown_files(store, s)?;
+) -> Result<String, CommitError> {
+    let target = target(files, spec_dirs, git, s)?;
+    let markdown = markdown_files(files, s)?;
 
     let existing = folder_names(&target.worktree.join(&target.spec_dir))?;
     let (name, rename) = folder_name(&existing, today, &target.branch);
@@ -113,42 +153,42 @@ pub fn commit_and_archive(
     let message = format!("docs: add the session files of {}", target.branch);
 
     if let Some((old, _)) = &rename {
-        ensure_unchanged(runner, &target.worktree, old)?;
+        ensure_unchanged(git, &target.worktree, old)?;
     }
 
     commit(
-        runner,
+        git,
         &target.worktree,
         &folder,
         rename.as_ref(),
-        &files,
+        &markdown,
         &message,
     )
     .map_err(CommitError::Failed)?;
 
-    store.archive_session(s).map_err(|error| {
+    files.archive_session(s).map_err(|error| {
         CommitError::NotArchived(format!(
             "The files were committed, but the session was not archived: {error}"
         ))
-    })
+    })?;
+
+    Ok(folder)
 }
 
 /// The target of the session `s`, or the reason it cannot be committed.
 fn target(
-    store: &dyn Store,
-    repos: &dyn RepoList,
-    runner: &dyn Runner,
+    files: &dyn SessionFiles,
+    spec_dirs: &BTreeMap<String, String>,
+    git: &dyn Git,
     s: &SessionRef,
 ) -> Result<Target, CommitError> {
-    let text = store
+    let text = files
         .read_file(s, SESSION_FILE)
         .map_err(|error| CommitError::Failed(error.to_string()))?
         .content;
 
     let data: Value = serde_json::from_str(&text)
         .map_err(|error| CommitError::Refused(format!("{SESSION_FILE} is not JSON: {error}")))?;
-
-    let spec_dirs = repos.spec_dirs().map_err(CommitError::Refused)?;
 
     let key = repo_key(s.org(), s.repo());
     let Some(spec_dir) = spec_dirs.get(&key) else {
@@ -170,7 +210,7 @@ fn target(
         error: None,
     });
 
-    if !entry.is_some_and(|entry| committable(&entry, &spec_dirs)) {
+    if !entry.is_some_and(|entry| committable(&entry, spec_dirs)) {
         return Err(refused("Only build and vibe sessions can be committed"));
     }
 
@@ -182,7 +222,7 @@ fn target(
         return Err(refused("The session has no branch"));
     };
 
-    let head = runner
+    let head = git
         .git(
             &worktree,
             GitMode::Safe,
@@ -207,16 +247,19 @@ fn target(
 }
 
 /// The paths and contents of the `.md` files of the session `s`, without dot files.
-fn markdown_files(store: &dyn Store, s: &SessionRef) -> Result<Vec<(String, String)>, CommitError> {
+fn markdown_files(
+    files: &dyn SessionFiles,
+    s: &SessionRef,
+) -> Result<Vec<(String, String)>, CommitError> {
     let failed = |error: StoreError| CommitError::Failed(error.to_string());
 
-    let paths = store.list_files(s).map_err(failed)?;
+    let paths = files.list_files(s).map_err(failed)?;
 
     paths
         .into_iter()
         .filter(|path| is_markdown(path))
         .map(|path| {
-            let file = store.read_file(s, &path).map_err(failed)?;
+            let file = files.read_file(s, &path).map_err(failed)?;
             Ok((path, file.content))
         })
         .collect()
@@ -256,7 +299,7 @@ fn folder_names(folder: &Path) -> Result<Vec<String>, CommitError> {
 }
 
 /// Refuses when `folder` has staged, unstaged or untracked changes in `worktree`.
-fn ensure_unchanged(runner: &dyn Runner, worktree: &Path, folder: &str) -> Result<(), CommitError> {
+fn ensure_unchanged(git: &dyn Git, worktree: &Path, folder: &str) -> Result<(), CommitError> {
     let args = [
         "status",
         "--porcelain",
@@ -264,7 +307,7 @@ fn ensure_unchanged(runner: &dyn Runner, worktree: &Path, folder: &str) -> Resul
         "--",
         folder,
     ];
-    let status = runner
+    let status = git
         .git(worktree, GitMode::Safe, &args)
         .map_err(CommitError::Failed)?;
 
@@ -280,7 +323,7 @@ fn ensure_unchanged(runner: &dyn Runner, worktree: &Path, folder: &str) -> Resul
 /// Renames the folder `rename`, writes `files` under the new `folder` and commits both in `worktree`.
 /// On a failure, it undoes the steps that ran and gives the reason.
 fn commit(
-    runner: &dyn Runner,
+    git: &dyn Git,
     worktree: &Path,
     folder: &str,
     rename: Option<&(String, String)>,
@@ -292,7 +335,7 @@ fn commit(
     }
 
     if let Some((old, new)) = rename {
-        git(runner, worktree, GitMode::Safe, &["mv", "--", old, new])?;
+        run_git(git, worktree, GitMode::Safe, &["mv", "--", old, new])?;
     }
 
     let mut commit = vec!["commit", "-q", "-m", message, "--", folder];
@@ -301,14 +344,14 @@ fn commit(
     }
 
     let committed = write(&worktree.join(folder), files)
-        .and_then(|()| git(runner, worktree, GitMode::Safe, &["add", "--", folder]))
-        .and_then(|()| git(runner, worktree, GitMode::NoHooks, &commit));
+        .and_then(|()| run_git(git, worktree, GitMode::Safe, &["add", "--", folder]))
+        .and_then(|()| run_git(git, worktree, GitMode::NoHooks, &commit));
 
     let Err(reason) = committed else {
         return Ok(());
     };
 
-    match undo(runner, worktree, folder, rename) {
+    match undo(git, worktree, folder, rename) {
         Ok(()) => Err(reason),
         Err(undo) => Err(format!("{reason}\nCould not undo the changes: {undo}")),
     }
@@ -316,17 +359,12 @@ fn commit(
 
 /// Unstages and deletes `folder`, then moves the renamed folder of `rename` back, in `worktree`.
 fn undo(
-    runner: &dyn Runner,
+    git: &dyn Git,
     worktree: &Path,
     folder: &str,
     rename: Option<&(String, String)>,
 ) -> Result<(), String> {
-    let reset = git(
-        runner,
-        worktree,
-        GitMode::Safe,
-        &["reset", "-q", "--", folder],
-    );
+    let reset = run_git(git, worktree, GitMode::Safe, &["reset", "-q", "--", folder]);
 
     let removed = match fs::remove_dir_all(worktree.join(folder)) {
         Err(error) if error.kind() != ErrorKind::NotFound => {
@@ -336,7 +374,7 @@ fn undo(
     };
 
     let moved = match rename {
-        Some((old, new)) => git(runner, worktree, GitMode::Safe, &["mv", "--", new, old]),
+        Some((old, new)) => run_git(git, worktree, GitMode::Safe, &["mv", "--", new, old]),
         None => Ok(()),
     };
 
@@ -360,9 +398,37 @@ fn write(folder: &Path, files: &[(String, String)]) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs `git args` in `mode` in `worktree` with `runner`.
-fn git(runner: &dyn Runner, worktree: &Path, mode: GitMode, args: &[&str]) -> Result<(), String> {
-    runner.git(worktree, mode, args).map(drop)
+/// Runs `git args` in `mode` in `worktree` with `git`.
+fn run_git(git: &dyn Git, worktree: &Path, mode: GitMode, args: &[&str]) -> Result<(), String> {
+    git.git(worktree, mode, args).map(drop)
+}
+
+/// Runs `command` with `args` in `dir`, giving its stdout, or its trimmed stderr, exit status or start error on failure.
+fn run_in(mut command: Command, dir: &Path, args: &[&str]) -> Result<String, String> {
+    let output = command
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|error| error.to_string())?;
+
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if stderr.is_empty() {
+        Err(output.status.to_string())
+    } else {
+        Err(stderr)
+    }
+}
+
+/// The `worktree` folder named in the session JSON `text`, if it is a string naming an existing folder.
+fn worktree(text: &str) -> Option<PathBuf> {
+    let session: Value = serde_json::from_str(text).ok()?;
+
+    let worktree = PathBuf::from(session.get("worktree")?.as_str()?);
+    worktree.is_dir().then_some(worktree)
 }
 
 /// The counter of the folder `name` when it is `{base}-NN`.
@@ -406,36 +472,29 @@ fn refused(reason: &str) -> CommitError {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
     use std::sync::Mutex;
 
-    use jam_factory_store::FileRead;
     use serde_json::json;
 
     use super::*;
-    use crate::server::prs::SystemRunner;
 
     const TODAY: &str = "2026-11-27";
 
-    /// Runs programs with `SystemRunner`, without the user and system git config.
-    struct IsolatedRunner;
+    /// Runs git in `mode`, without the user and system git config.
+    struct IsolatedGit;
 
-    impl Runner for IsolatedRunner {
-        fn run_with(
-            &self,
-            dir: &Path,
-            program: &str,
-            args: &[&str],
-            env: &[(&str, &str)],
-        ) -> Result<String, String> {
-            let mut all = vec![
-                ("GIT_CONFIG_GLOBAL", "/dev/null"),
-                ("GIT_CONFIG_NOSYSTEM", "1"),
-            ];
-            all.extend_from_slice(env);
-
-            SystemRunner { bin: None }.run_with(dir, program, args, &all)
+    impl Git for IsolatedGit {
+        fn git(&self, dir: &Path, mode: GitMode, args: &[&str]) -> Result<String, String> {
+            run_in(isolated(mode.command()), dir, args)
         }
+    }
+
+    /// `command` without the user and system git config.
+    fn isolated(mut command: Command) -> Command {
+        command
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        command
     }
 
     /// A store holding the files of one session, which counts its archives and fails them when `archive_failure` is set.
@@ -451,11 +510,7 @@ mod tests {
         }
     }
 
-    impl Store for SessionStore {
-        fn list_sessions(&self) -> Result<Vec<SessionEntry>, StoreError> {
-            unreachable!("lists no sessions")
-        }
-
+    impl SessionFiles for SessionStore {
         fn list_files(&self, _s: &SessionRef) -> Result<Vec<String>, StoreError> {
             Ok(self.files.keys().cloned().collect())
         }
@@ -473,25 +528,6 @@ mod tests {
             })
         }
 
-        fn write_file(
-            &self,
-            _s: &SessionRef,
-            _path: &str,
-            _content: &str,
-            _expected_version: &str,
-        ) -> Result<String, StoreError> {
-            unreachable!("writes no file")
-        }
-
-        fn create_file(
-            &self,
-            _s: &SessionRef,
-            _path: &str,
-            _content: &str,
-        ) -> Result<String, StoreError> {
-            unreachable!("creates no file")
-        }
-
         fn archive_session(&self, _s: &SessionRef) -> Result<(), StoreError> {
             if let Some(failure) = &self.archive_failure {
                 return Err(failure.clone());
@@ -499,19 +535,6 @@ mod tests {
 
             *self.archives.lock().unwrap() += 1;
             Ok(())
-        }
-    }
-
-    /// A repo list with no main checkouts and fixed spec folders.
-    struct SpecRepos(BTreeMap<String, String>);
-
-    impl RepoList for SpecRepos {
-        fn paths(&self) -> Result<Vec<PathBuf>, String> {
-            Ok(Vec::new())
-        }
-
-        fn spec_dirs(&self) -> Result<BTreeMap<String, String>, String> {
-            Ok(self.0.clone())
         }
     }
 
@@ -589,19 +612,12 @@ mod tests {
 
     /// Commits and archives the session of `store` with the spec folders `spec_dirs`.
     fn run(store: &SessionStore, spec_dirs: BTreeMap<String, String>) -> Result<(), CommitError> {
-        commit_and_archive(
-            store,
-            &SpecRepos(spec_dirs),
-            &IsolatedRunner,
-            &session(),
-            TODAY,
-        )
+        commit_and_archive(store, &spec_dirs, &IsolatedGit, &session(), TODAY).map(drop)
     }
 
     /// Runs `git args` in `dir`, without the user and system git config, and gives its stdout.
     fn git_out(dir: &Path, args: &[&str]) -> String {
-        IsolatedRunner
-            .run(dir, "git", args)
+        run_in(isolated(Command::new("git")), dir, args)
             .unwrap_or_else(|error| panic!("git {args:?}: {error}"))
     }
 
@@ -771,6 +787,21 @@ mod tests {
 
         assert_eq!(status(&f.worktree), "");
         assert_eq!(store.archives(), 1);
+    }
+
+    #[test]
+    fn gives_the_committed_folder() {
+        let Some(f) = fixture() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let store = f.build_store();
+
+        for expected in ["specs/2026-11-27-feature", "specs/2026-11-27-feature-02"] {
+            let result = commit_and_archive(&store, &spec_dirs(), &IsolatedGit, &session(), TODAY);
+
+            assert_eq!(result, Ok(expected.to_string()));
+        }
     }
 
     #[test]
@@ -986,7 +1017,11 @@ mod tests {
             &["config", "core.fsmonitor", &script.to_string_lossy()],
         );
 
-        let _ = IsolatedRunner.run(&f.worktree, "git", &["status", "--porcelain"]);
+        let _ = run_in(
+            isolated(Command::new("git")),
+            &f.worktree,
+            &["status", "--porcelain"],
+        );
         assert!(marker.exists(), "plain git runs the fsmonitor");
         fs::remove_file(&marker).unwrap();
 
