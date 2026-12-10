@@ -1,0 +1,145 @@
+// Copyright 2026 Renato Cavalcanti
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The help page: every key of the TUI, grouped by where it works.
+
+/// A section of the help page: its title and its keys, each with what it does.
+pub struct Section {
+    pub title: &'static str,
+    pub keys: &'static [(&'static str, &'static str)],
+}
+
+/// The sections of the help page.
+pub const SECTIONS: [Section; 4] = [
+    Section {
+        title: "Board",
+        keys: &[
+            ("?", "Show this help"),
+            ("1 2 3", "Focus the Own work, Reviews or Repos pane"),
+            ("↑ ↓ k j", "Move the selection"),
+            ("⌘r", "List the PRs of every repo now"),
+            ("q", "Quit, after a confirmation"),
+            ("ctrl+c", "Quit"),
+        ],
+    },
+    Section {
+        title: "Worktree row",
+        keys: &[
+            ("enter", "Open its Rex session"),
+            ("z", "Open in Zed"),
+            ("i", "Open in IntelliJ"),
+            ("g", "Run lazygit"),
+            ("b ⌘enter", "Open in Jam Board Desktop"),
+            ("r", "Run /jam:review in a new tab of its Rex session"),
+            ("R", "Fetch the upstream and compare the branch with it"),
+            ("d", "Delete the worktree and its branch"),
+            ("esc", "Dismiss the action mark"),
+        ],
+    },
+    Section {
+        title: "Main line",
+        keys: &[("enter", "Open the PRs modal"), ("t", "Create a worktree")],
+    },
+    Section {
+        title: "PRs modal",
+        keys: &[
+            ("↑ ↓ k j", "Select a PR"),
+            ("c", "Check out the PR and open its Rex session"),
+            ("r", "Check out the PR and run /jam:review in it"),
+            ("esc", "Close"),
+        ],
+    },
+];
+
+/// The lines the frame keeps around the help page: the two borders and the footer.
+const FRAME_LINES: u16 = 3;
+
+/// The open help page, scrolled to its line `top`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Help {
+    top: usize,
+}
+
+impl Help {
+    /// The first line the help page shows.
+    pub fn top(self) -> usize {
+        self.top
+    }
+
+    /// Moves the first shown line by `delta` and stops when the last line shows on a frame `height` lines high.
+    pub fn scroll(&mut self, delta: isize, height: u16) {
+        let last = line_count() - shown(height);
+
+        self.top = self.top.saturating_add_signed(delta).min(last);
+    }
+}
+
+/// The lines of the help page: each section title, its keys and a blank line between sections.
+pub fn line_count() -> usize {
+    let keys: usize = SECTIONS.iter().map(|section| section.keys.len()).sum();
+
+    keys + SECTIONS.len() * 2 - 1
+}
+
+/// The lines of the help page a frame `height` lines high shows.
+pub fn shown(height: u16) -> usize {
+    line_count().min(usize::from(height.saturating_sub(FRAME_LINES)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_count_holds_titles_keys_and_blank_lines() {
+        assert_eq!(line_count(), 21 + 4 + 3);
+    }
+
+    #[test]
+    fn a_tall_frame_shows_every_line_and_does_not_scroll() {
+        let mut help = Help::default();
+
+        assert_eq!(shown(100), line_count());
+
+        help.scroll(5, 100);
+
+        assert_eq!(help.top(), 0);
+    }
+
+    #[test]
+    fn a_short_frame_scrolls_until_the_last_line_shows() {
+        let mut help = Help::default();
+
+        assert_eq!(shown(13), 10);
+
+        help.scroll(1, 13);
+        assert_eq!(help.top(), 1);
+
+        help.scroll(100, 13);
+        assert_eq!(help.top(), line_count() - 10);
+
+        help.scroll(-100, 13);
+        assert_eq!(help.top(), 0);
+    }
+
+    #[test]
+    fn a_taller_frame_moves_the_top_back_on_the_next_scroll() {
+        let mut help = Help::default();
+        help.scroll(100, 13);
+
+        help.scroll(0, 23);
+
+        assert_eq!(help.top(), line_count() - 20);
+    }
+}

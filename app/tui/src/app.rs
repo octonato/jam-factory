@@ -18,6 +18,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::board::{Board, Item, RepoRow, Row};
 use crate::branch::Reset;
+use crate::help::Help;
 use crate::model::Pr;
 
 /// A pane of the TUI.
@@ -168,6 +169,9 @@ pub struct App {
     repos: Option<Selection>,
     dialog: Option<Dialog>,
     modal: Option<PrList>,
+    help: Option<Help>,
+    /// The height of the last drawn frame.
+    height: u16,
     poll_error: Option<String>,
     action_error: Option<String>,
     notice: Option<String>,
@@ -234,6 +238,16 @@ impl App {
         self.modal.as_ref()
     }
 
+    /// The open help page, if any.
+    pub fn help(&self) -> Option<Help> {
+        self.help
+    }
+
+    /// Sets the height of the last drawn frame.
+    pub fn set_height(&mut self, height: u16) {
+        self.height = height;
+    }
+
     /// The error the footer shows.
     pub fn error(&self) -> Option<&str> {
         self.action_error.as_deref().or(self.poll_error.as_deref())
@@ -281,6 +295,12 @@ impl App {
             return Some(Action::Quit);
         }
 
+        if let Some(help) = self.help.take() {
+            self.help_key(help, key.code);
+
+            return None;
+        }
+
         if let Some(dialog) = self.dialog.take() {
             return self.dialog_key(dialog, key.code);
         }
@@ -290,6 +310,19 @@ impl App {
         }
 
         self.board_key(key)
+    }
+
+    /// Scrolls `help` with the arrows, `j` and `k`, closes it with `Esc`, and keeps it open on any other key.
+    fn help_key(&mut self, mut help: Help, code: KeyCode) {
+        let delta = match code {
+            KeyCode::Esc => return,
+            KeyCode::Up | KeyCode::Char('k') => -1,
+            KeyCode::Down | KeyCode::Char('j') => 1,
+            _ => 0,
+        };
+
+        help.scroll(delta, self.height);
+        self.help = Some(help);
     }
 
     /// Confirms `dialog` with its confirm key, closes it with `n` or `Esc`, and keeps it open on any other key.
@@ -332,7 +365,7 @@ impl App {
         None
     }
 
-    /// Moves the selection of `modal`, checks out its selected PR with `c` or `r`, and closes it with `Esc`.
+    /// Moves the selection of `modal`, checks out its selected PR with `c` or `r`, opens the help page over it with `?`, and closes it with `Esc`.
     fn modal_key(&mut self, mut modal: PrList, code: KeyCode) -> Option<Action> {
         let repo = self.board.as_ref()?.repo(&modal.main)?;
         let prs = repo_prs(repo);
@@ -340,6 +373,10 @@ impl App {
 
         let delta = match (code, pr) {
             (KeyCode::Esc, _) => return None,
+            (KeyCode::Char('?'), _) => {
+                self.help = Some(Help::default());
+                0
+            }
             (KeyCode::Char(key @ ('c' | 'r')), Some(pr)) => {
                 return Some(checkout(repo, pr, key == 'r'));
             }
@@ -365,6 +402,7 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
             KeyCode::Char('q') => self.dialog = Some(Dialog::Quit),
+            KeyCode::Char('?') => self.help = Some(Help::default()),
             code => return self.item_action(code, command),
         }
 
@@ -1328,6 +1366,79 @@ mod tests {
 
         assert_eq!(app.key(press(Char('y'))), None);
         assert_eq!(app.key(press(Char('q'))), Some(Action::Quit));
+    }
+
+    #[test]
+    fn question_mark_opens_the_help_and_esc_closes_it() {
+        let marked = Row {
+            marked: true,
+            ..row("a", Some(pr(1, USER)))
+        };
+        let mut app = app(Board {
+            mine: vec![marked, row("b", None)],
+            reviews: vec![],
+            repos: vec![],
+        });
+
+        assert_eq!(app.key(press(Char('?'))), None);
+        assert_eq!(app.help(), Some(Help::default()));
+
+        for code in [Char('z'), Enter, Char('q'), Char('d'), Char('2'), Char('?')] {
+            assert_eq!(app.key(press(code)), None, "{code:?}");
+        }
+
+        assert_eq!(app.dialog(), None);
+        assert_eq!(app.focus(), Pane::Mine);
+        assert_eq!(app.selected(Pane::Mine), Some(0));
+
+        assert_eq!(app.key(press(Esc)), None);
+        assert_eq!(app.help(), None);
+    }
+
+    #[test]
+    fn the_help_scrolls_within_the_frame() {
+        let mut app = app(board(&["a", "b"], &[]));
+        app.set_height(13);
+        app.key(press(Char('?')));
+
+        app.key(press(Down));
+        app.key(press(Char('j')));
+
+        assert_eq!(app.help().map(Help::top), Some(2));
+        assert_eq!(app.selected(Pane::Mine), Some(0));
+
+        app.key(press(Up));
+
+        assert_eq!(app.help().map(Help::top), Some(1));
+
+        app.key(press(Char('k')));
+        app.key(press(Char('k')));
+
+        assert_eq!(app.help().map(Help::top), Some(0));
+    }
+
+    #[test]
+    fn the_help_opens_over_the_prs_modal_and_esc_returns_to_it() {
+        let mut app = app(with_repo(board(&[], &[]), Some(vec![pr(7, "alice")])));
+        app.key(press(Char('3')));
+        app.key(press(Enter));
+
+        assert_eq!(app.key(press(Char('?'))), None);
+        assert!(app.help().is_some());
+        assert_eq!(app.key(press(Char('c'))), None);
+
+        app.key(press(Esc));
+
+        assert_eq!(app.help(), None);
+        assert_eq!(app.modal().and_then(PrList::selected), Some(0));
+    }
+
+    #[test]
+    fn ctrl_c_quits_from_the_help() {
+        let mut app = app(board(&["a"], &[]));
+        app.key(press(Char('?')));
+
+        assert_eq!(app.key(ctrl_c()), Some(Action::Quit));
     }
 
     #[test]

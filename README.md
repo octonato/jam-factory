@@ -147,6 +147,8 @@ Quit and reopen Jam Board after `just install-board` to run the new version.
 
 Press `?` on any Jam Board page to list the keyboard shortcuts of every page. Press `?` or `Esc` to close the list.
 
+Press `?` in `jam-board-tui` to open its help page, which lists every key. Press `Esc` to close it.
+
 To stop the agent and remove it with `jam-factory-server`, run this at the repository root:
 
 ```sh

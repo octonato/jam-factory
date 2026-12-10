@@ -102,6 +102,8 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **PRs modal**: The Jam Board TUI dialog that lists the open PRs of a repo. It checks out a PR into a worktree and opens it in Rex, and can start a review there.
 
+**Help page**: The Jam Board TUI popup that lists every key and what it does, grouped by where the key works.
+
 **Action mark**: The orange dot on a Jam Board TUI row that needs action. On my PR, someone else reviewed or commented. On a PR I review, the author pushed commits or someone commented.
 
 **Rex mark**: The green `▶` on a Jam Board TUI row whose worktree has a Rex session.

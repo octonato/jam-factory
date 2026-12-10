@@ -132,9 +132,11 @@ fn event_loop(
     });
 
     loop {
-        terminal
+        let frame = terminal
             .draw(|frame| ui::draw(frame, &app))
             .map_err(failed)?;
+
+        app.set_height(frame.area.height);
 
         if event::poll(KEY_WAIT).map_err(failed)?
             && let Event::Key(key) = event::read().map_err(failed)?

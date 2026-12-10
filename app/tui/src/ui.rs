@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The drawing of the TUI: the three panes, the PRs modal, the footer and the dialogs.
+//! The drawing of the TUI: the three panes, the PRs modal, the footer, the dialogs and the help page.
 
 use jam_board_core::version::BUILD_VERSION;
 use ratatui::Frame;
@@ -23,10 +23,11 @@ use ratatui::widgets::{Block, Clear, Padding, Paragraph, Row as TableRow, Table,
 
 use crate::app::{self, App, Dialog, Pane, PrList};
 use crate::board::{Item, RepoRow, Row, Status, pr_status};
+use crate::help::{self, Help};
 use crate::model::{Ci, Pr};
 
 /// The keys the footer lists on a worktree row, with their labels.
-const KEYS: [(&str, &str); 10] = [
+const KEYS: [(&str, &str); 11] = [
     ("z", "zed"),
     ("i", "intellij"),
     ("g", "lazygit"),
@@ -36,19 +37,29 @@ const KEYS: [(&str, &str); 10] = [
     ("d", "delete"),
     ("esc", "dismiss"),
     ("⌘r", "reload"),
+    ("?", "help"),
     ("q", "quit"),
 ];
 
 /// The keys the footer lists on a main line, with their labels.
-const MAIN_KEYS: [(&str, &str); 4] = [
+const MAIN_KEYS: [(&str, &str); 5] = [
     ("enter", "PRs"),
     ("t", "worktree"),
     ("⌘r", "reload"),
+    ("?", "help"),
     ("q", "quit"),
 ];
 
 /// The keys the footer lists while the PRs modal is open, with their labels.
-const MODAL_KEYS: [(&str, &str); 3] = [("c", "checkout"), ("r", "review"), ("esc", "close")];
+const MODAL_KEYS: [(&str, &str); 4] = [
+    ("c", "checkout"),
+    ("r", "review"),
+    ("?", "help"),
+    ("esc", "close"),
+];
+
+/// The keys the footer lists while the help page is open, with their labels.
+const HELP_KEYS: [(&str, &str); 2] = [("↑↓", "scroll"), ("esc", "close")];
 
 /// The text of the quit dialog.
 const QUIT: &str = " Quit jam-board-tui?  Confirm (q), Cancel (n/Esc) ";
@@ -112,6 +123,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
     if let Some(dialog) = app.dialog() {
         draw_dialog(frame, dialog);
+    }
+
+    if let Some(help) = app.help() {
+        draw_help(frame, help);
     }
 }
 
@@ -461,9 +476,11 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(version), right);
 }
 
-/// The keys of the PRs modal while it is open, else of the selected line.
+/// The keys of the help page or the PRs modal while one is open, else of the selected line.
 fn key_list(app: &App) -> &'static [(&'static str, &'static str)] {
-    if app.modal().is_some() {
+    if app.help().is_some() {
+        &HELP_KEYS
+    } else if app.modal().is_some() {
         &MODAL_KEYS
     } else if matches!(app.selected_item(), Some(Item::Main(_))) {
         &MAIN_KEYS
@@ -604,6 +621,70 @@ fn dialog_lines(dialog: &Dialog) -> Vec<Line<'static>> {
     }
 }
 
+/// Draws `help` in the center of the panes, with as many lines as fit above the footer.
+fn draw_help(frame: &mut Frame, help: Help) {
+    let lines = help_lines();
+    let width = lines.iter().map(Line::width).max().unwrap_or(0);
+
+    let shown = help::shown(frame.area().height);
+    let top = help.top().min(help::line_count() - shown);
+
+    let [panes, _footer] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
+    let [area] = Layout::horizontal([Constraint::Length(length(width) + 4)])
+        .flex(Flex::Center)
+        .areas(panes);
+    let [area] = Layout::vertical([Constraint::Length(length(shown) + 2)])
+        .flex(Flex::Center)
+        .areas(area);
+
+    let block = Block::bordered()
+        .title(Span::styled(" Help ", title_style(true)))
+        .border_style(border_style(true))
+        .padding(Padding::horizontal(1))
+        .style(Style::new().bg(Color::Black));
+
+    let page = Paragraph::new(lines).block(block).scroll((length(top), 0));
+
+    frame.render_widget(Clear, area);
+    frame.render_widget(page, area);
+}
+
+/// The lines of the help page: each section title, then its keys in one column and what they do in the next.
+fn help_lines() -> Vec<Line<'static>> {
+    let key_width = help::SECTIONS
+        .iter()
+        .flat_map(|section| section.keys)
+        .map(|(key, _)| key.chars().count())
+        .max()
+        .unwrap_or(0);
+
+    let mut lines = Vec::new();
+
+    for (index, section) in help::SECTIONS.iter().enumerate() {
+        if index > 0 {
+            lines.push(Line::default());
+        }
+
+        lines.push(Line::styled(
+            section.title,
+            Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        ));
+
+        for (key, text) in section.keys {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("  {key:<key_width$}"),
+                    Style::new().fg(Color::Magenta),
+                ),
+                Span::raw(format!("  {text}")),
+            ]));
+        }
+    }
+
+    lines
+}
+
 fn length(width: usize) -> u16 {
     u16::try_from(width).unwrap_or(u16::MAX)
 }
@@ -623,7 +704,7 @@ mod tests {
     use crate::branch::Reset;
     use crate::model::{Review, WorktreeStats};
 
-    const KEY_LIST: &str = "z zed  i intellij  g lazygit  b board  r review  R refresh  d delete  esc dismiss  ⌘r reload  q quit";
+    const KEY_LIST: &str = "z zed  i intellij  g lazygit  b board  r review  R refresh  d delete  esc dismiss  ⌘r reload  ? help  q quit";
 
     const QUIT_TEXT: &str = " Quit jam-board-tui?  Confirm (q), Cancel (n/Esc) ";
 
@@ -1074,7 +1155,7 @@ mod tests {
         let footer = render(&app).last().unwrap().clone();
 
         assert!(
-            footer.contains("enter PRs  t worktree  ⌘r reload  q quit"),
+            footer.contains("enter PRs  t worktree  ⌘r reload  ? help  q quit"),
             "{footer}"
         );
     }
@@ -1136,7 +1217,7 @@ mod tests {
 
         let footer = screen.last().unwrap();
         assert!(
-            footer.contains("c checkout  r review  esc close"),
+            footer.contains("c checkout  r review  ? help  esc close"),
             "{footer}"
         );
     }
@@ -1329,6 +1410,84 @@ mod tests {
         );
         assert!(!footer.contains("esc dismiss"), "{footer}");
         assert!(footer.contains(&format!("v{BUILD_VERSION}")), "{footer}");
+    }
+
+    /// The `width`×`height` screen lines that show `app`.
+    fn render_sized(app: &App, width: u16, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| draw(frame, app)).unwrap();
+
+        cell_lines(terminal.backend().buffer()).map(text).collect()
+    }
+
+    #[test]
+    fn the_help_lines_match_the_line_count() {
+        assert_eq!(help_lines().len(), help::line_count());
+    }
+
+    #[test]
+    fn the_help_lists_every_section_and_key() {
+        let mut app = app(Some(board()));
+        app.key(press(KeyCode::Char('?')));
+
+        let screen = render(&app);
+
+        assert_eq!(lines_with(&screen, " Help ").len(), 1);
+
+        for section in &help::SECTIONS {
+            let title = format!("│ {} ", section.title);
+            assert_eq!(lines_with(&screen, &title).len(), 1, "{title}");
+
+            for (_, text) in section.keys {
+                assert!(!lines_with(&screen, text).is_empty(), "{text}");
+            }
+        }
+
+        let footer = screen.last().unwrap();
+        assert!(footer.contains("↑↓ scroll  esc close"), "{footer}");
+
+        app.key(press(KeyCode::Esc));
+
+        assert!(lines_with(&render(&app), " Help ").is_empty());
+    }
+
+    #[test]
+    fn the_help_aligns_the_descriptions() {
+        let mut app = app(Some(board()));
+        app.key(press(KeyCode::Char('?')));
+
+        let screen = render(&app);
+
+        let zed = column(line_with(&screen, "Open in Zed"), "Open in Zed");
+        let quit = column(line_with(&screen, "Quit, after"), "Quit, after");
+        let close = column(line_with(&screen, "  Close"), "Close");
+
+        assert!(zed.is_some());
+        assert_eq!(quit, zed);
+        assert_eq!(close, zed);
+    }
+
+    #[test]
+    fn a_short_screen_scrolls_the_help() {
+        let mut app = app(Some(board()));
+        app.set_height(12);
+        app.key(press(KeyCode::Char('?')));
+
+        let screen = render_sized(&app, 140, 12);
+
+        assert_eq!(lines_with(&screen, "│ Board ").len(), 1);
+        assert!(lines_with(&screen, "│ PRs modal ").is_empty());
+        assert!(screen.last().unwrap().contains("esc close"));
+
+        for _ in 0..help::line_count() {
+            app.key(press(KeyCode::Down));
+        }
+
+        let screen = render_sized(&app, 140, 12);
+
+        assert!(lines_with(&screen, "Show this help").is_empty());
+        assert_eq!(lines_with(&screen, "│ PRs modal ").len(), 1);
+        assert_eq!(lines_with(&screen, "  Close").len(), 1);
     }
 
     #[test]
