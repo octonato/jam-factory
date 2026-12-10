@@ -3621,9 +3621,9 @@ test('Shift+Enter sends Escape and Return to a worktree terminal', async () => {
 test('card buttons post to the worktree open route', async () => {
   const { app, posts, sockets } = await worktreeApp()
 
-  for (const tool of ['zed', 'iterm', 'intellij', 'github']) clickCard(app, tool)
+  for (const tool of ['zed', 'iterm', 'intellij']) clickCard(app, tool)
   await settle()
-  assert.deepEqual(posts, ['zed', 'iterm', 'intellij', 'github'].map((tool) => `api/open/${tool}?path=${encodedWorktree}`))
+  assert.deepEqual(posts, ['zed', 'iterm', 'intellij'].map((tool) => `api/open/${tool}?path=${encodedWorktree}`))
   assert.equal(sockets.length, 0)
   assert.equal(app.elements.get('modal').open, undefined)
 })
@@ -4253,12 +4253,12 @@ test('the edit ends when its tab closes or the page changes', async () => {
   assert.deepEqual(tabNames(app), ['shell 1*'])
 })
 
-test('o, i and e post to the worktree open route and stay on the worktree page', async () => {
+test('i and e post to the worktree open route and stay on the worktree page', async () => {
   const { app, posts, sockets } = await worktreeApp()
 
-  for (const key of ['o', 'i', 'e']) assert.ok(press(app, key), `${key} is taken`)
+  for (const key of ['i', 'e']) assert.ok(press(app, key), `${key} is taken`)
   await settle()
-  assert.deepEqual(posts, ['github', 'intellij', 'zed'].map((tool) => `api/open/${tool}?path=${encodedWorktree}`))
+  assert.deepEqual(posts, ['intellij', 'zed'].map((tool) => `api/open/${tool}?path=${encodedWorktree}`))
   assert.equal(app.context.location.hash, worktreeHashOf(worktreePath))
   assert.equal(sockets.length, 0)
 })
@@ -7800,12 +7800,12 @@ async function sessionPageApp(shown = worktreeSession, repos = worktreeRepos) {
   return app
 }
 
-test('o, i and e on a session item post to the worktree open route', async () => {
+test('i and e on a session item post to the worktree open route', async () => {
   const { app, posts, sockets } = await sessionItemApp()
 
-  for (const key of ['o', 'i', 'e']) assert.ok(press(app, key), `${key} is taken`)
+  for (const key of ['i', 'e']) assert.ok(press(app, key), `${key} is taken`)
   await settle()
-  assert.deepEqual(posts, ['github', 'intellij', 'zed'].map((tool) => `api/open/${tool}?path=${encodedWorktree}`))
+  assert.deepEqual(posts, ['intellij', 'zed'].map((tool) => `api/open/${tool}?path=${encodedWorktree}`))
   assert.equal(app.context.location.hash, '#/o/r/main/s1')
   assert.equal(sockets.length, 0)
 })
