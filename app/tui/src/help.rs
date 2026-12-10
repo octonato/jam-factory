@@ -21,13 +21,14 @@ pub struct Section {
 }
 
 /// The sections of the help page.
-pub const SECTIONS: [Section; 4] = [
+pub const SECTIONS: [Section; 5] = [
     Section {
         title: "Board",
         keys: &[
             ("?", "Show this help"),
             ("1 2", "Focus the Worktrees or Repos pane"),
             ("↑ ↓ k j", "Move the selection"),
+            ("/", "Filter the Worktrees pane"),
             ("⌘r", "List the PRs of every repo now"),
             ("q", "Quit, after a confirmation"),
             ("ctrl+c", "Quit"),
@@ -63,7 +64,17 @@ pub const SECTIONS: [Section; 4] = [
             ("↑ ↓ k j", "Select a PR"),
             ("c", "Check out the PR and open its Rex session"),
             ("r", "Check out the PR and run /jam:review in it"),
+            ("/", "Filter the PRs"),
             ("esc", "Close"),
+        ],
+    },
+    Section {
+        title: "Filter",
+        keys: &[
+            ("enter", "Apply the filter"),
+            ("esc", "Remove the filter, typed or applied"),
+            ("backspace", "Delete the last character"),
+            ("↑ ↓", "Move the selection while typing"),
         ],
     },
 ];
@@ -109,7 +120,7 @@ mod tests {
 
     #[test]
     fn line_count_holds_titles_keys_and_blank_lines() {
-        assert_eq!(line_count(), 24 + 4 + 3);
+        assert_eq!(line_count(), 30 + 5 + 4);
     }
 
     #[test]

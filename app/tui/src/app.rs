@@ -18,6 +18,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::board::{Board, Item, RepoRow, Row};
 use crate::branch::Reset;
+use crate::filter::{Filter, Typed, pr_matches, row_matches};
 use crate::help::Help;
 use crate::hidden::Hidden;
 use crate::model::Pr;
@@ -142,14 +143,20 @@ impl Dialog {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrList {
     pub main: String,
-    /// The index and the number of the selected PR, or `None` without PRs.
+    /// The index among the shown PRs and the number of the selected PR, or `None` without shown PRs.
     selected: Option<(usize, u64)>,
+    filter: Option<Filter>,
 }
 
 impl PrList {
-    /// The index of the selected PR, or `None` without PRs.
+    /// The index of the selected PR among the shown PRs, or `None` without shown PRs.
     pub fn selected(&self) -> Option<usize> {
         self.selected.map(|(index, _)| index)
+    }
+
+    /// The filter of the PRs modal, if any.
+    pub fn filter(&self) -> Option<&Filter> {
+        self.filter.as_ref()
     }
 }
 
@@ -178,6 +185,7 @@ pub struct App {
     action_error: Option<String>,
     notice: Option<String>,
     hidden: Hidden,
+    worktree_filter: Option<Filter>,
 }
 
 impl App {
@@ -194,10 +202,10 @@ impl App {
     /// The PRs modal closes when its repo is gone.
     pub fn set_board(&mut self, board: Board) {
         self.modal = self.modal.take().and_then(|modal| {
-            let prs = repo_prs(board.repo(&modal.main)?);
+            let prs = shown_prs(board.repo(&modal.main)?, modal.filter.as_ref());
 
             Some(PrList {
-                selected: reselect_pr(modal.selected, prs),
+                selected: reselect_pr(modal.selected, &prs),
                 ..modal
             })
         });
@@ -216,11 +224,16 @@ impl App {
         &self.hidden
     }
 
+    /// The filter of the Worktrees pane, if any.
+    pub fn worktree_filter(&self) -> Option<&Filter> {
+        self.worktree_filter.as_ref()
+    }
+
     /// The lines of `pane`, empty before the first board.
     pub fn items(&self, pane: Pane) -> Vec<Item<'_>> {
-        self.board
-            .as_ref()
-            .map_or_else(Vec::new, |board| items(board, pane, &self.hidden))
+        self.board.as_ref().map_or_else(Vec::new, |board| {
+            items(board, pane, &self.hidden, self.worktree_filter.as_ref())
+        })
     }
 
     /// The pane with the focus.
@@ -270,17 +283,25 @@ impl App {
         self.notice.as_deref()
     }
 
-    /// Shows the `outcome` of a finished action. A reset dialog opens only when no dialog is open.
+    /// Shows the `outcome` of a finished action. A reset dialog opens only when no dialog is open and no filter is in typing mode.
     pub fn set_outcome(&mut self, outcome: Outcome) {
         match outcome {
             Outcome::Done | Outcome::Deleted(_) => {}
             Outcome::Notice(notice) => self.notice = Some(notice),
             Outcome::ConfirmReset(reset) => {
-                if self.dialog.is_none() {
+                if self.dialog.is_none() && !self.typing() {
                     self.dialog = Some(Dialog::Reset(reset));
                 }
             }
         }
+    }
+
+    /// Whether the Worktrees pane filter or the filter of the open PRs modal is in typing mode.
+    fn typing(&self) -> bool {
+        let typing = |filter: Option<&Filter>| filter.is_some_and(|filter| filter.typing);
+
+        typing(self.worktree_filter.as_ref())
+            || typing(self.modal.as_ref().and_then(PrList::filter))
     }
 
     /// Sets or clears the error of the last poll cycle.
@@ -318,7 +339,7 @@ impl App {
         }
 
         if let Some(modal) = self.modal.take() {
-            return self.modal_key(modal, key.code);
+            return self.modal_key(modal, key);
         }
 
         self.board_key(key)
@@ -377,14 +398,25 @@ impl App {
         None
     }
 
-    /// Moves the selection of `modal`, checks out its selected PR with `c` or `r`, opens the help page over it with `?`, and closes it with `Esc`.
-    fn modal_key(&mut self, mut modal: PrList, code: KeyCode) -> Option<Action> {
+    /// Moves the selection of `modal`, checks out its selected PR with `c` or `r`, filters its PRs with `/`, opens the help page over it with `?`,
+    /// and removes its filter or closes it with `Esc`.
+    fn modal_key(&mut self, mut modal: PrList, key: KeyEvent) -> Option<Action> {
         let repo = self.board.as_ref()?.repo(&modal.main)?;
-        let prs = repo_prs(repo);
+        let prs = shown_prs(repo, modal.filter.as_ref());
         let pr = modal.selected().and_then(|index| prs.get(index));
+        let typing = modal.filter.as_ref().is_some_and(|filter| filter.typing);
 
-        let delta = match (code, pr) {
+        let delta = match (key.code, pr) {
+            _ if typing => type_filter(&mut modal.filter, key),
+            (KeyCode::Esc, _) if modal.filter.is_some() => {
+                modal.filter = None;
+                0
+            }
             (KeyCode::Esc, _) => return None,
+            (KeyCode::Char('/'), _) => {
+                modal.filter.get_or_insert_with(Filter::typing).typing = true;
+                0
+            }
             (KeyCode::Char('?'), _) => {
                 self.help = Some(Help::default());
                 0
@@ -397,14 +429,24 @@ impl App {
             _ => 0,
         };
 
-        modal.selected = move_pr(modal.selected, prs, delta);
+        let prs = shown_prs(repo, modal.filter.as_ref());
+        modal.selected = move_pr(reselect_pr(modal.selected, &prs), &prs, delta);
         self.modal = Some(modal);
 
         None
     }
 
     fn board_key(&mut self, key: KeyEvent) -> Option<Action> {
+        if self
+            .worktree_filter
+            .as_ref()
+            .is_some_and(|filter| filter.typing)
+        {
+            return self.worktree_filter_key(key);
+        }
+
         let command = key.modifiers.contains(KeyModifiers::SUPER);
+        let worktrees = self.focus == Pane::Worktrees;
 
         match key.code {
             KeyCode::Char('r') if command => return Some(Action::RefreshPrs),
@@ -414,11 +456,39 @@ impl App {
                 self.hidden.toggle_shown();
                 self.reselect_panes();
             }
+            KeyCode::Char('/') if worktrees => {
+                self.worktree_filter
+                    .get_or_insert_with(Filter::typing)
+                    .typing = true;
+                self.reselect_panes();
+            }
+            KeyCode::Esc if worktrees && self.worktree_filter.is_some() => {
+                self.worktree_filter = None;
+                self.reselect_panes();
+            }
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
             KeyCode::Char('q') => self.dialog = Some(Dialog::Quit),
             KeyCode::Char('?') => self.help = Some(Help::default()),
             code => return self.item_action(code, command),
+        }
+
+        None
+    }
+
+    /// Applies `key` to the Worktrees pane filter in typing mode.
+    fn worktree_filter_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let mut filter = self.worktree_filter.take()?;
+        let typed = filter.type_key(key);
+
+        if typed != Typed::Removed {
+            self.worktree_filter = Some(filter);
+        }
+
+        self.reselect_panes();
+
+        if let Typed::Moved(delta) = typed {
+            self.move_selection(delta);
         }
 
         None
@@ -447,7 +517,8 @@ impl App {
             KeyCode::Enter => {
                 self.modal = Some(PrList {
                     main: repo.main.clone(),
-                    selected: reselect_pr(None, repo_prs(repo)),
+                    selected: reselect_pr(None, &shown_prs(repo, None)),
+                    filter: None,
                 });
             }
             KeyCode::Char('t') => {
@@ -529,11 +600,16 @@ impl App {
             return;
         };
 
+        let filter = self.worktree_filter.as_ref();
+
         self.worktrees = reselect(
             self.worktrees.take(),
-            &items(board, Pane::Worktrees, &self.hidden),
+            &items(board, Pane::Worktrees, &self.hidden, filter),
         );
-        self.repos = reselect(self.repos.take(), &items(board, Pane::Repos, &self.hidden));
+        self.repos = reselect(
+            self.repos.take(),
+            &items(board, Pane::Repos, &self.hidden, filter),
+        );
     }
 
     /// Moves the selection of the focused pane by `delta` lines, stopping at the ends.
@@ -551,7 +627,12 @@ impl App {
             return;
         };
 
-        let items = items(board, self.focus, &self.hidden);
+        let items = items(
+            board,
+            self.focus,
+            &self.hidden,
+            self.worktree_filter.as_ref(),
+        );
         let index = current
             .index
             .saturating_add_signed(delta)
@@ -568,9 +649,16 @@ impl App {
     }
 }
 
-/// The lines of `pane` in `board`, without the worktrees `hidden` leaves out.
-fn items<'a>(board: &'a Board, pane: Pane, hidden: &Hidden) -> Vec<Item<'a>> {
-    let visible = |row: &Row| !hidden.hides(&row.worktree);
+/// The lines of `pane` in `board`, without the worktrees `hidden` leaves out or `filter` does not match.
+fn items<'a>(
+    board: &'a Board,
+    pane: Pane,
+    hidden: &Hidden,
+    filter: Option<&Filter>,
+) -> Vec<Item<'a>> {
+    let visible = |row: &Row| {
+        !hidden.hides(&row.worktree) && filter.is_none_or(|filter| row_matches(row, &filter.query))
+    };
 
     match pane {
         Pane::Worktrees => board.items(&board.worktrees, visible),
@@ -581,6 +669,30 @@ fn items<'a>(board: &'a Board, pane: Pane, hidden: &Hidden) -> Vec<Item<'a>> {
 /// The open PRs of `repo`, empty before the first listing.
 pub fn repo_prs(repo: &RepoRow) -> &[Pr] {
     repo.prs.as_deref().unwrap_or_default()
+}
+
+/// The open PRs of `repo` that `filter` matches.
+pub fn shown_prs<'a>(repo: &'a RepoRow, filter: Option<&Filter>) -> Vec<&'a Pr> {
+    repo_prs(repo)
+        .iter()
+        .filter(|pr| filter.is_none_or(|filter| pr_matches(pr, &filter.query)))
+        .collect()
+}
+
+/// Applies `key` to `filter` in typing mode, drops the filter when the key removes it, and gives the lines the selection moves by.
+fn type_filter(filter: &mut Option<Filter>, key: KeyEvent) -> isize {
+    let Some(current) = filter else {
+        return 0;
+    };
+
+    match current.type_key(key) {
+        Typed::Kept => 0,
+        Typed::Moved(delta) => delta,
+        Typed::Removed => {
+            *filter = None;
+            0
+        }
+    }
 }
 
 /// The action that checks out `pr` of `repo`, and reviews it with `review`.
@@ -621,7 +733,7 @@ fn reselect(previous: Option<Selection>, items: &[Item]) -> Option<Selection> {
 }
 
 /// The selection in `prs` after `previous`: the same PR, else the same index, else the first PR.
-fn reselect_pr(previous: Option<(usize, u64)>, prs: &[Pr]) -> Option<(usize, u64)> {
+fn reselect_pr(previous: Option<(usize, u64)>, prs: &[&Pr]) -> Option<(usize, u64)> {
     let last = prs.len().checked_sub(1)?;
 
     let index = match previous {
@@ -636,7 +748,7 @@ fn reselect_pr(previous: Option<(usize, u64)>, prs: &[Pr]) -> Option<(usize, u64
 }
 
 /// The selection in `prs` after moving `selected` by `delta`, stopping at the ends.
-fn move_pr(selected: Option<(usize, u64)>, prs: &[Pr], delta: isize) -> Option<(usize, u64)> {
+fn move_pr(selected: Option<(usize, u64)>, prs: &[&Pr], delta: isize) -> Option<(usize, u64)> {
     let last = prs.len().checked_sub(1)?;
     let index = selected.map_or(0, |(index, _)| index.saturating_add_signed(delta).min(last));
 
@@ -757,6 +869,42 @@ mod tests {
 
         app.selected(pane)
             .map(|index| items[index].path().to_string())
+    }
+
+    /// Presses each character of `text`.
+    fn type_text(app: &mut App, text: &str) {
+        for char in text.chars() {
+            app.key(press(Char(char)));
+        }
+    }
+
+    /// The paths of the lines of the Worktrees pane.
+    fn paths(app: &App) -> Vec<String> {
+        app.items(Pane::Worktrees)
+            .iter()
+            .map(|item| item.path().to_string())
+            .collect()
+    }
+
+    /// The numbers of the PRs of `o/r` that the filter of the open PRs modal matches.
+    fn shown(app: &App) -> Vec<u64> {
+        let repo = app.board().and_then(|board| board.repo(MAIN)).unwrap();
+        let filter = app.modal().and_then(PrList::filter);
+
+        shown_prs(repo, filter).iter().map(|pr| pr.number).collect()
+    }
+
+    /// The open PRs 7 by alice, 8 by bob and 12 by carol.
+    fn modal_prs() -> Vec<Pr> {
+        vec![pr(7, "alice"), pr(8, "bob"), pr(12, "carol")]
+    }
+
+    /// An app with the PRs modal of `o/r` open on `modal_prs()`.
+    fn modal_app() -> App {
+        let mut app = app(with_repo(board(&[], &[]), Some(modal_prs())));
+        app.key(press(Char('2')));
+        app.key(press(Enter));
+        app
     }
 
     /// Asserts that the row keys and the arrows give no action.
@@ -1468,6 +1616,38 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_outcome_opens_no_dialog_while_the_worktrees_filter_takes_keys() {
+        let mut app = app(with_repo(board(&["a"], &[]), None));
+        app.key(press(Char('/')));
+
+        app.set_outcome(Outcome::ConfirmReset(reset()));
+
+        assert_eq!(app.dialog(), None);
+        assert_eq!(app.key(press(Char('y'))), None);
+        assert_eq!(
+            app.worktree_filter().map(|filter| filter.query.as_str()),
+            Some("y")
+        );
+    }
+
+    #[test]
+    fn a_reset_outcome_opens_no_dialog_while_the_prs_modal_filter_takes_keys() {
+        let mut app = modal_app();
+        app.key(press(Char('/')));
+
+        app.set_outcome(Outcome::ConfirmReset(reset()));
+
+        assert_eq!(app.dialog(), None);
+        assert_eq!(app.key(press(Char('y'))), None);
+        assert_eq!(
+            app.modal()
+                .and_then(PrList::filter)
+                .map(|filter| filter.query.as_str()),
+            Some("y")
+        );
+    }
+
+    #[test]
     fn a_notice_shows_until_the_next_key() {
         let mut app = app(board(&["a"], &[]));
 
@@ -1713,5 +1893,462 @@ mod tests {
         assert_eq!(app.dialog(), None);
         assert_eq!(app.selected(Pane::Worktrees), Some(0));
         assert_eq!(app.error(), Some("boom"));
+    }
+
+    #[test]
+    fn slash_and_typed_text_narrow_the_worktrees_by_branch_number_title_and_author() {
+        let footer = Row {
+            stats: Some(WorktreeStats {
+                title: Some("Fix footer".to_string()),
+                ..WorktreeStats::default()
+            }),
+            ..row("c", None)
+        };
+        let mut board = board(&["feat-a", "feat-b"], &["x", "y"]);
+        board.worktrees.push(footer);
+        let mut app = app(with_repo(board, None));
+
+        for (query, expected) in [
+            ("FEAT-B", vec![MAIN.to_string(), worktree("feat-b")]),
+            ("#2", vec![MAIN.to_string(), worktree("y")]),
+            ("pr 1", vec![MAIN.to_string(), worktree("x")]),
+            (
+                "alice",
+                vec![MAIN.to_string(), worktree("x"), worktree("y")],
+            ),
+            ("footer", vec![MAIN.to_string(), worktree("c")]),
+            ("zzz", vec![]),
+        ] {
+            app.key(press(Char('/')));
+            type_text(&mut app, query);
+
+            assert_eq!(paths(&app), expected, "{query}");
+
+            app.key(press(Esc));
+        }
+
+        assert_eq!(app.worktree_filter(), None);
+        assert_eq!(paths(&app).len(), 6);
+    }
+
+    #[test]
+    fn typing_mode_takes_action_keys_into_the_query() {
+        let mut app = app(with_repo(board(&["a"], &[]), None));
+        app.key(press(Char('/')));
+
+        for code in [
+            Char('q'),
+            Char('h'),
+            Char('j'),
+            Char('k'),
+            Char('d'),
+            Char('1'),
+            Char('2'),
+            Char('?'),
+            Char('/'),
+            Char('H'),
+        ] {
+            assert_eq!(app.key(press(code)), None, "{code:?}");
+        }
+
+        assert_eq!(
+            app.worktree_filter().map(|filter| filter.query.as_str()),
+            Some("qhjkd12?/H")
+        );
+        assert_eq!(app.dialog(), None);
+        assert_eq!(app.help(), None);
+        assert_eq!(app.focus(), Pane::Worktrees);
+        assert!(!app.hidden().contains(&worktree("a")));
+    }
+
+    #[test]
+    fn ctrl_c_quits_and_command_keys_add_nothing_while_typing() {
+        let mut app = app(with_repo(board(&["a"], &[]), None));
+        app.key(press(Char('/')));
+
+        assert_eq!(app.key(command(Char('r'))), None);
+        assert_eq!(
+            app.worktree_filter().map(|filter| filter.query.as_str()),
+            Some("")
+        );
+        assert_eq!(app.key(ctrl_c()), Some(Action::Quit));
+    }
+
+    #[test]
+    fn enter_applies_the_filter_and_the_keys_act_on_the_narrowed_rows() {
+        let mut app = app(with_repo(board(&["a", "b", "c"], &[]), None));
+        app.key(press(Char('/')));
+        type_text(&mut app, "b");
+
+        assert_eq!(app.key(press(Enter)), None);
+        assert_eq!(
+            app.worktree_filter(),
+            Some(&Filter {
+                query: "b".to_string(),
+                typing: false
+            })
+        );
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(worktree("b"))
+        );
+        assert_eq!(
+            app.key(press(Char('g'))),
+            Some(Action::Lazygit {
+                worktree: worktree("b")
+            })
+        );
+
+        app.key(press(Down));
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(worktree("b"))
+        );
+
+        app.key(press(Up));
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(MAIN.to_string())
+        );
+    }
+
+    #[test]
+    fn esc_removes_the_filter_in_both_modes_and_then_dismisses_the_mark() {
+        let marked = Row {
+            marked: true,
+            ..row("a", Some(pr(5, "alice")))
+        };
+        let mut app = app(with_repo(
+            Board {
+                worktrees: vec![marked, row("b", None)],
+                repos: vec![],
+            },
+            None,
+        ));
+
+        app.key(press(Char('/')));
+        type_text(&mut app, "a");
+        assert_eq!(app.key(press(Esc)), None);
+        assert_eq!(app.worktree_filter(), None);
+
+        app.key(press(Char('/')));
+        type_text(&mut app, "a");
+        app.key(press(Enter));
+        assert_eq!(app.key(press(Esc)), None);
+        assert_eq!(app.worktree_filter(), None);
+
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(worktree("a"))
+        );
+        assert_eq!(
+            app.key(press(Esc)),
+            Some(Action::Dismiss {
+                worktree: worktree("a"),
+                number: 5
+            })
+        );
+    }
+
+    #[test]
+    fn slash_on_an_applied_filter_returns_to_typing_with_the_query() {
+        let mut app = app(with_repo(board(&["a", "b"], &[]), None));
+        app.key(press(Char('/')));
+        type_text(&mut app, "b");
+        app.key(press(Enter));
+
+        app.key(press(Char('/')));
+        type_text(&mut app, "x");
+
+        assert_eq!(
+            app.worktree_filter(),
+            Some(&Filter {
+                query: "bx".to_string(),
+                typing: true
+            })
+        );
+    }
+
+    #[test]
+    fn enter_on_a_blank_query_removes_the_filter() {
+        let mut app = app(with_repo(board(&["a"], &[]), None));
+        app.key(press(Char('/')));
+        type_text(&mut app, " ");
+        app.key(press(Enter));
+
+        assert_eq!(app.worktree_filter(), None);
+    }
+
+    #[test]
+    fn backspace_widens_and_arrows_move_while_typing() {
+        let mut app = app(with_repo(board(&["a", "b", "c"], &[]), None));
+        app.key(press(Char('/')));
+        type_text(&mut app, "zz");
+        assert!(paths(&app).is_empty());
+
+        app.key(press(Backspace));
+        app.key(press(Backspace));
+        assert_eq!(paths(&app).len(), 4);
+
+        app.key(press(Down));
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(worktree("b"))
+        );
+        assert!(app.worktree_filter().is_some_and(|filter| filter.typing));
+    }
+
+    #[test]
+    fn arrows_and_row_keys_on_an_empty_narrowed_list_do_nothing() {
+        let mut app = app(with_repo(board(&["a"], &[]), None));
+        app.key(press(Char('/')));
+        type_text(&mut app, "zzz");
+
+        app.key(press(Down));
+        app.key(press(Up));
+        assert_eq!(app.selected(Pane::Worktrees), None);
+
+        app.key(press(Enter));
+
+        for code in [
+            Char('z'),
+            Char('i'),
+            Char('g'),
+            Char('b'),
+            Char('r'),
+            Char('R'),
+            Char('d'),
+            Enter,
+            Up,
+            Down,
+        ] {
+            assert_eq!(app.key(press(code)), None, "{code:?}");
+        }
+
+        assert_eq!(app.key(command(Enter)), None);
+        assert_eq!(app.dialog(), None);
+    }
+
+    #[test]
+    fn a_new_board_keeps_the_worktree_filter() {
+        let mut app = app(with_repo(board(&["a", "b"], &[]), None));
+        app.key(press(Char('/')));
+        type_text(&mut app, "b");
+        app.key(press(Enter));
+
+        app.set_board(with_repo(board(&["a", "b", "bb"], &[]), None));
+
+        assert_eq!(
+            paths(&app),
+            vec![MAIN.to_string(), worktree("b"), worktree("bb")]
+        );
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(worktree("b"))
+        );
+    }
+
+    #[test]
+    fn the_filter_stays_across_focus_changes_and_slash_does_nothing_in_the_repos_pane() {
+        let mut app = app(with_repo(board(&["a", "b"], &[]), None));
+        app.key(press(Char('/')));
+        type_text(&mut app, "b");
+        app.key(press(Enter));
+
+        app.key(press(Char('2')));
+        app.key(press(Char('/')));
+        app.key(press(Esc));
+        assert_eq!(
+            app.worktree_filter(),
+            Some(&Filter {
+                query: "b".to_string(),
+                typing: false
+            })
+        );
+
+        app.key(press(Char('1')));
+        assert_eq!(paths(&app), vec![MAIN.to_string(), worktree("b")]);
+    }
+
+    #[test]
+    fn the_filter_applies_on_top_of_the_hidden_worktrees() {
+        let mut app = app(with_repo(board(&["a", "b"], &[]), None));
+        app.key(press(Char('/')));
+        type_text(&mut app, "b");
+        app.key(press(Enter));
+
+        let action = app.key(press(Char('h')));
+        assert_eq!(action, Some(Action::SaveHidden(app.hidden().clone())));
+        assert!(paths(&app).is_empty());
+
+        app.key(press(Char('H')));
+        assert_eq!(paths(&app), vec![MAIN.to_string(), worktree("b")]);
+    }
+
+    #[test]
+    fn slash_narrows_the_prs_modal_by_number_title_and_author() {
+        let mut app = modal_app();
+
+        for (query, expected) in [
+            ("8", vec![8]),
+            ("#1", vec![12]),
+            ("pr 7", vec![7]),
+            ("BOB", vec![8]),
+            ("o", vec![8, 12]),
+            ("zzz", vec![]),
+        ] {
+            app.key(press(Char('/')));
+            type_text(&mut app, query);
+
+            assert_eq!(shown(&app), expected, "{query}");
+            assert!(app.modal().is_some(), "{query}");
+
+            app.key(press(Esc));
+        }
+
+        assert_eq!(shown(&app), vec![7, 8, 12]);
+    }
+
+    #[test]
+    fn c_checks_out_the_selected_narrowed_pr() {
+        let mut app = modal_app();
+        app.key(press(Char('/')));
+        type_text(&mut app, "carol");
+
+        assert_eq!(
+            app.modal()
+                .and_then(PrList::filter)
+                .map(|filter| filter.query.as_str()),
+            Some("carol")
+        );
+        assert_eq!(app.modal().and_then(PrList::selected), Some(0));
+
+        app.key(press(Enter));
+
+        assert_eq!(
+            app.key(press(Char('c'))),
+            Some(checkout(
+                &repo_row(Some(modal_prs())),
+                &pr(12, "carol"),
+                false
+            ))
+        );
+    }
+
+    #[test]
+    fn typing_keeps_the_selected_pr_as_the_prs_narrow() {
+        let mut app = modal_app();
+        app.key(press(Down));
+        app.key(press(Char('/')));
+        type_text(&mut app, "o");
+
+        assert_eq!(shown(&app), vec![8, 12]);
+        assert_eq!(app.modal().and_then(PrList::selected), Some(0));
+
+        app.key(press(Enter));
+
+        assert_eq!(
+            app.key(press(Char('c'))),
+            Some(checkout(&repo_row(Some(modal_prs())), &pr(8, "bob"), false))
+        );
+    }
+
+    #[test]
+    fn esc_in_the_prs_modal_removes_the_filter_then_closes() {
+        let mut app = modal_app();
+        app.key(press(Char('/')));
+        type_text(&mut app, "bob");
+        app.key(press(Esc));
+        assert!(app.modal().is_some_and(|modal| modal.filter().is_none()));
+
+        app.key(press(Char('/')));
+        type_text(&mut app, "bob");
+        app.key(press(Enter));
+        app.key(press(Esc));
+        assert!(app.modal().is_some_and(|modal| modal.filter().is_none()));
+
+        app.key(press(Esc));
+        assert_eq!(app.modal(), None);
+    }
+
+    #[test]
+    fn closing_the_prs_modal_drops_its_filter() {
+        let mut app = modal_app();
+        app.key(press(Char('/')));
+        type_text(&mut app, "bob");
+        app.key(press(Enter));
+        app.key(press(Esc));
+        app.key(press(Esc));
+
+        app.key(press(Enter));
+
+        assert_eq!(app.modal().and_then(PrList::filter), None);
+        assert_eq!(shown(&app), vec![7, 8, 12]);
+    }
+
+    #[test]
+    fn a_new_board_keeps_the_prs_modal_filter_and_its_pr() {
+        let mut app = modal_app();
+        app.key(press(Char('/')));
+        type_text(&mut app, "o");
+        app.key(press(Enter));
+        app.key(press(Down));
+        assert_eq!(app.modal().and_then(PrList::selected), Some(1));
+
+        app.set_board(with_repo(
+            board(&[], &[]),
+            Some(vec![pr(9, "dora"), pr(12, "carol"), pr(8, "bob")]),
+        ));
+        assert_eq!(shown(&app), vec![9, 12, 8]);
+        assert_eq!(app.modal().and_then(PrList::selected), Some(1));
+
+        app.set_board(with_repo(board(&[], &[]), Some(vec![pr(8, "bob")])));
+        assert_eq!(shown(&app), vec![8]);
+        assert_eq!(app.modal().and_then(PrList::selected), Some(0));
+    }
+
+    #[test]
+    fn a_new_board_keeps_the_selected_pr_among_the_narrowed_prs() {
+        let mut app = modal_app();
+        app.key(press(Down));
+        app.key(press(Char('/')));
+        type_text(&mut app, "o");
+        app.key(press(Enter));
+
+        app.set_board(with_repo(board(&[], &[]), Some(modal_prs())));
+
+        assert_eq!(shown(&app), vec![8, 12]);
+        assert_eq!(app.modal().and_then(PrList::selected), Some(0));
+        assert_eq!(
+            app.key(press(Char('c'))),
+            Some(checkout(&repo_row(Some(modal_prs())), &pr(8, "bob"), false))
+        );
+    }
+
+    #[test]
+    fn the_prs_modal_filter_leaves_the_worktree_filter_alone() {
+        let mut app = app(with_repo(
+            board(&["a"], &[]),
+            Some(vec![pr(7, "alice"), pr(8, "bob")]),
+        ));
+        app.key(press(Char('/')));
+        type_text(&mut app, "a");
+        app.key(press(Enter));
+
+        app.key(press(Char('2')));
+        app.key(press(Enter));
+        assert_eq!(app.modal().and_then(PrList::filter), None);
+
+        app.key(press(Char('/')));
+        type_text(&mut app, "bob");
+
+        assert_eq!(
+            app.worktree_filter(),
+            Some(&Filter {
+                query: "a".to_string(),
+                typing: false
+            })
+        );
+        assert_eq!(shown(&app), vec![8]);
     }
 }

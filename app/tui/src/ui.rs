@@ -21,13 +21,14 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Padding, Paragraph, Row as TableRow, Table, TableState};
 
-use crate::app::{App, Dialog, Pane, PrList};
+use crate::app::{App, Dialog, Pane, PrList, shown_prs};
 use crate::board::{Item, RepoRow, Row, Status, pr_status};
+use crate::filter::Filter;
 use crate::help::{self, Help};
 use crate::model::{Ci, Pr};
 
 /// The keys the footer lists on a worktree row, with their labels.
-const KEYS: [(&str, &str); 13] = [
+const KEYS: [(&str, &str); 14] = [
     ("z", "zed"),
     ("i", "intellij"),
     ("g", "lazygit"),
@@ -39,6 +40,7 @@ const KEYS: [(&str, &str); 13] = [
     ("H", "hidden"),
     ("esc", "dismiss"),
     ("⌘r", "reload"),
+    ("/", "filter"),
     ("?", "help"),
     ("q", "quit"),
 ];
@@ -54,15 +56,19 @@ const MAIN_KEYS: [(&str, &str); 6] = [
 ];
 
 /// The keys the footer lists while the PRs modal is open, with their labels.
-const MODAL_KEYS: [(&str, &str); 4] = [
+const MODAL_KEYS: [(&str, &str); 5] = [
     ("c", "checkout"),
     ("r", "review"),
+    ("/", "filter"),
     ("?", "help"),
     ("esc", "close"),
 ];
 
 /// The keys the footer lists while the help page is open, with their labels.
 const HELP_KEYS: [(&str, &str); 2] = [("↑↓", "scroll"), ("esc", "close")];
+
+/// The keys the footer lists while a filter is in typing mode, with their labels.
+const FILTER_KEYS: [(&str, &str); 2] = [("enter", "apply"), ("esc", "clear")];
 
 /// The text of the quit dialog.
 const QUIT: &str = " Quit jam-board-tui?  Confirm (q), Cancel (n/Esc) ";
@@ -158,10 +164,16 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect) {
         return;
     }
 
+    let filter = match pane {
+        Pane::Worktrees => app.worktree_filter(),
+        Pane::Repos => None,
+    };
+    let (block, area) = draw_filter(frame, block, filter, area);
+
     let items = app.items(pane);
 
     if items.is_empty() {
-        draw_text(frame, block, empty(pane), area);
+        draw_text(frame, block, empty(pane, filter.is_some()), area);
         return;
     }
 
@@ -226,6 +238,34 @@ fn draw_text(frame: &mut Frame, block: Block, text: &str, area: Rect) {
     frame.render_widget(Paragraph::new(text).block(block), area);
 }
 
+/// Draws `block` in `area` with the bar of `filter` on its last inner line, and gives an empty block and the inner area above the bar.
+/// Without a filter, it gives `block` and `area` unchanged.
+fn draw_filter<'a>(
+    frame: &mut Frame,
+    block: Block<'a>,
+    filter: Option<&Filter>,
+    area: Rect,
+) -> (Block<'a>, Rect) {
+    let Some(filter) = filter else {
+        return (block, area);
+    };
+
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let [lines, bar] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
+
+    let cursor = if filter.typing { "█" } else { "" };
+    let text = Span::styled(
+        format!(" /{}{cursor}", filter.query),
+        Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+    );
+
+    frame.render_widget(Paragraph::new(text), bar);
+
+    (Block::new(), lines)
+}
+
 fn title(pane: Pane) -> &'static str {
     match pane {
         Pane::Worktrees => "[1] worktrees",
@@ -233,11 +273,12 @@ fn title(pane: Pane) -> &'static str {
     }
 }
 
-/// The text of `pane` without lines.
-fn empty(pane: Pane) -> &'static str {
-    match pane {
-        Pane::Worktrees => "No worktrees",
-        Pane::Repos => "No repos",
+/// The text of `pane` without lines. `filtered` is whether a filter exists.
+fn empty(pane: Pane, filtered: bool) -> &'static str {
+    match (pane, filtered) {
+        (Pane::Worktrees, true) => "No matching worktrees",
+        (Pane::Worktrees, false) => "No worktrees",
+        (Pane::Repos, _) => "No repos",
     }
 }
 
@@ -486,10 +527,17 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(version), right);
 }
 
-/// The keys of the help page or the PRs modal while one is open, else of the selected line.
+/// The keys of the help page while it is open, else of a filter in typing mode, else of the PRs modal while it is open, else of the selected line.
 fn key_list(app: &App) -> &'static [(&'static str, &'static str)] {
+    let filter = match app.modal() {
+        Some(modal) => modal.filter(),
+        None => app.worktree_filter(),
+    };
+
     if app.help().is_some() {
         &HELP_KEYS
+    } else if filter.is_some_and(|filter| filter.typing) {
+        &FILTER_KEYS
     } else if app.modal().is_some() {
         &MODAL_KEYS
     } else if matches!(app.selected_item(), Some(Item::Main(_))) {
@@ -515,7 +563,7 @@ fn keys(keys: &[(&'static str, &'static str)]) -> Line<'static> {
     Line::from(spans)
 }
 
-/// Draws `modal` over the panes: the open PRs of its repo, or its loading or empty text.
+/// Draws `modal` over the panes: the open PRs of its repo that its filter matches, or its loading or empty text.
 fn draw_modal(frame: &mut Frame, app: &App, modal: &PrList) {
     let Some(repo) = app.board().and_then(|board| board.repo(&modal.main)) else {
         return;
@@ -528,10 +576,15 @@ fn draw_modal(frame: &mut Frame, app: &App, modal: &PrList) {
         .flex(Flex::Center)
         .areas(area);
 
+    let shown = shown_prs(repo, modal.filter());
+
     let count = repo
         .prs
         .as_ref()
-        .map_or_else(String::new, |prs| format!(" ({})", prs.len()));
+        .map_or_else(String::new, |prs| match modal.filter() {
+            Some(_) => format!(" ({}/{})", shown.len(), prs.len()),
+            None => format!(" ({})", prs.len()),
+        });
 
     let block = Block::bordered()
         .title(Span::styled(
@@ -544,15 +597,18 @@ fn draw_modal(frame: &mut Frame, app: &App, modal: &PrList) {
 
     frame.render_widget(Clear, area);
 
-    let prs = match &repo.prs {
+    let (block, area) = draw_filter(frame, block, modal.filter(), area);
+
+    match &repo.prs {
         None => return draw_text(frame, block, "Loading…", area),
         Some(prs) if prs.is_empty() => return draw_text(frame, block, "No open PRs", area),
-        Some(prs) => prs,
-    };
+        Some(_) if shown.is_empty() => return draw_text(frame, block, "No matching PRs", area),
+        Some(_) => {}
+    }
 
     let lines = Lines {
         header: header(&PR_HEADER, |column| column >= PR_ADDED_COLUMN),
-        cells: prs
+        cells: shown
             .iter()
             .map(|pr| pr_cells(pr, repo.branches.contains(&pr.branch)))
             .collect(),
@@ -715,7 +771,7 @@ mod tests {
     use crate::hidden::Hidden;
     use crate::model::{Review, WorktreeStats};
 
-    const KEY_LIST: &str = "z zed  i intellij  g lazygit  b board  r review  R refresh  d delete  h hide  H hidden  esc dismiss  ⌘r reload  ? help  q quit";
+    const KEY_LIST: &str = "z zed  i intellij  g lazygit  b board  r review  R refresh  d delete  h hide  H hidden  esc dismiss  ⌘r reload  / filter  ? help  q quit";
 
     const QUIT_TEXT: &str = " Quit jam-board-tui?  Confirm (q), Cancel (n/Esc) ";
 
@@ -1260,7 +1316,7 @@ mod tests {
 
         let footer = screen.last().unwrap();
         assert!(
-            footer.contains("c checkout  r review  ? help  esc close"),
+            footer.contains("c checkout  r review  / filter  ? help  esc close"),
             "{footer}"
         );
     }
@@ -1425,7 +1481,7 @@ mod tests {
 
     #[test]
     fn the_footer_shows_the_keys_and_the_version() {
-        let screen = render(&app(Some(board())));
+        let screen = render_sized(&app(Some(board())), 160, 32);
 
         let footer = screen.last().unwrap();
         assert!(footer.contains(KEY_LIST), "{footer}");
@@ -1472,7 +1528,7 @@ mod tests {
         let mut app = app(Some(board()));
         app.key(press(KeyCode::Char('?')));
 
-        let screen = render_sized(&app, 140, 40);
+        let screen = render_sized(&app, 140, 48);
 
         assert_eq!(lines_with(&screen, " Help ").len(), 1);
 
@@ -1528,8 +1584,11 @@ mod tests {
         let screen = render_sized(&app, 140, 12);
 
         assert!(lines_with(&screen, "Show this help").is_empty());
-        assert_eq!(lines_with(&screen, "│ PRs modal ").len(), 1);
-        assert_eq!(lines_with(&screen, "  Close").len(), 1);
+        assert_eq!(lines_with(&screen, "│ Filter ").len(), 1);
+        assert_eq!(
+            lines_with(&screen, "Move the selection while typing").len(),
+            1
+        );
     }
 
     #[test]
@@ -1541,5 +1600,93 @@ mod tests {
         app.key(press(KeyCode::Char('q')));
 
         assert_eq!(lines_with(&render(&app), QUIT_TEXT).len(), 1);
+    }
+
+    #[test]
+    fn the_worktrees_filter_shows_its_bar_and_the_typing_footer() {
+        let mut app = app(Some(board()));
+        app.key(press(KeyCode::Char('/')));
+        for char in "rate".chars() {
+            app.key(press(KeyCode::Char(char)));
+        }
+
+        let screen = render(&app);
+
+        assert!(index_of(&screen, "/rate█") < index_of(&screen, "[2] repos"));
+        assert_eq!(lines_with(&screen, "alice/rate-limit").len(), 1);
+        assert!(lines_with(&screen, "jb-tui").is_empty());
+        assert!(lines_with(&screen, "octonato/jam-factory").is_empty());
+
+        let footer = screen.last().unwrap();
+        assert!(footer.contains("enter apply  esc clear"), "{footer}");
+        assert!(!footer.contains("z zed"), "{footer}");
+
+        app.key(press(KeyCode::Enter));
+        let screen = render(&app);
+
+        assert!(lines_with(&screen, "/rate█").is_empty());
+        assert_eq!(lines_with(&screen, " /rate").len(), 1);
+        assert!(screen.last().unwrap().contains("z zed"));
+    }
+
+    #[test]
+    fn the_worktrees_filter_without_a_match_shows_its_text_and_bar() {
+        let mut app = app(Some(board()));
+        app.key(press(KeyCode::Char('/')));
+        for char in "zzz".chars() {
+            app.key(press(KeyCode::Char(char)));
+        }
+
+        let screen = render(&app);
+
+        assert_eq!(lines_with(&screen, "No matching worktrees").len(), 1);
+        assert_eq!(lines_with(&screen, "/zzz█").len(), 1);
+    }
+
+    #[test]
+    fn the_prs_modal_filter_shows_its_bar_its_count_and_the_typing_footer() {
+        let mut app = app(Some(board()));
+        app.key(press(KeyCode::Char('2')));
+        app.key(press(KeyCode::Enter));
+        app.key(press(KeyCode::Char('/')));
+        for char in "bob".chars() {
+            app.key(press(KeyCode::Char(char)));
+        }
+
+        let screen = render(&app);
+        let modal = &screen[index_of(&screen, "PRs octonato/jam-factory (1/2)")..];
+
+        assert_eq!(lines_with(modal, "/bob█").len(), 1);
+        assert_eq!(lines_with(modal, "#305").len(), 1);
+        assert!(lines_with(modal, "#212").is_empty());
+        assert!(screen.last().unwrap().contains("enter apply  esc clear"));
+
+        app.key(press(KeyCode::Enter));
+        let screen = render(&app);
+
+        assert!(lines_with(&screen, "/bob█").is_empty());
+        assert_eq!(lines_with(&screen, " /bob").len(), 1);
+        assert!(
+            screen
+                .last()
+                .unwrap()
+                .contains("c checkout  r review  / filter  ? help  esc close")
+        );
+    }
+
+    #[test]
+    fn the_prs_modal_without_a_match_shows_its_text_and_bar() {
+        let mut app = app(Some(board()));
+        app.key(press(KeyCode::Char('2')));
+        app.key(press(KeyCode::Enter));
+        app.key(press(KeyCode::Char('/')));
+        for char in "zzz".chars() {
+            app.key(press(KeyCode::Char(char)));
+        }
+
+        let screen = render(&app);
+
+        assert_eq!(lines_with(&screen, "No matching PRs").len(), 1);
+        assert_eq!(lines_with(&screen, "/zzz█").len(), 1);
     }
 }
