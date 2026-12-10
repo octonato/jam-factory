@@ -32,7 +32,7 @@ const KEYS: [(&str, &str); 14] = [
     ("z", "zed"),
     ("i", "intellij"),
     ("g", "lazygit"),
-    ("o", "github"),
+    ("o", "board"),
     ("r", "review"),
     ("R", "refresh"),
     ("d", "delete"),
@@ -57,9 +57,10 @@ const MAIN_KEYS: [(&str, &str); 7] = [
 ];
 
 /// The keys the footer lists while the PRs modal is open, with their labels.
-const MODAL_KEYS: [(&str, &str); 5] = [
+const MODAL_KEYS: [(&str, &str); 6] = [
     ("c", "checkout"),
     ("r", "review"),
+    ("o", "open"),
     ("/", "filter"),
     ("?", "help"),
     ("esc", "close"),
@@ -772,7 +773,7 @@ mod tests {
     use crate::hidden::Hidden;
     use crate::model::{Review, WorktreeStats};
 
-    const KEY_LIST: &str = "z zed  i intellij  g lazygit  o github  r review  R refresh  d delete  h hide  H hidden  esc dismiss  ⌘r reload  / filter  ? help  q quit";
+    const KEY_LIST: &str = "z zed  i intellij  g lazygit  o board  r review  R refresh  d delete  h hide  H hidden  esc dismiss  ⌘r reload  / filter  ? help  q quit";
 
     const QUIT_TEXT: &str = " Quit jam-board-tui?  Confirm (q), Cancel (n/Esc) ";
 
@@ -908,6 +909,7 @@ mod tests {
             main: main(org, repo),
             org: org.to_string(),
             repo: repo.to_string(),
+            github: format!("{org}/{repo}"),
             name: repo.to_string(),
             prs: None,
             worktrees: 0,
@@ -1317,7 +1319,7 @@ mod tests {
 
         let footer = screen.last().unwrap();
         assert!(
-            footer.contains("c checkout  r review  / filter  ? help  esc close"),
+            footer.contains("c checkout  r review  o open  / filter  ? help  esc close"),
             "{footer}"
         );
     }
@@ -1671,7 +1673,7 @@ mod tests {
             screen
                 .last()
                 .unwrap()
-                .contains("c checkout  r review  / filter  ? help  esc close")
+                .contains("c checkout  r review  o open  / filter  ? help  esc close")
         );
     }
 

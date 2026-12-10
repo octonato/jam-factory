@@ -36,7 +36,7 @@ pub enum Pane {
 /// What a key asks the TUI to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
-    /// Opens `worktree` in `tool`: `zed`, `intellij` or `github`.
+    /// Opens `worktree` in `tool`, `zed` or `intellij`.
     Open {
         tool: &'static str,
         worktree: String,
@@ -51,6 +51,8 @@ pub enum Action {
     Board { worktree: String },
     /// Opens the worktree page of `worktree` in the browser.
     Page { worktree: String },
+    /// Opens `url` in the browser.
+    Browse { url: String },
     /// Dismisses the mark of the PR `number` in `worktree`.
     Dismiss { worktree: String, number: u64 },
     /// Removes `worktree` and its branch. With `force`, it removes an unmerged worktree too.
@@ -426,6 +428,12 @@ impl App {
             (KeyCode::Char(key @ ('c' | 'r')), Some(pr)) => {
                 return Some(checkout(repo, pr, key == 'r'));
             }
+            (KeyCode::Char('o'), Some(pr)) => {
+                let action = open_pr(self.board.as_ref()?, repo, pr);
+                self.modal = Some(modal);
+
+                return Some(action);
+            }
             (KeyCode::Up | KeyCode::Char('k'), _) => -1,
             (KeyCode::Down | KeyCode::Char('j'), _) => 1,
             _ => 0,
@@ -521,9 +529,8 @@ impl App {
     ) -> Option<Action> {
         match code {
             KeyCode::Char('o') if modifiers.is_empty() => {
-                return Some(Action::Open {
-                    tool: "github",
-                    worktree: repo.main.clone(),
+                return Some(Action::Browse {
+                    url: repo.github_url(),
                 });
             }
             KeyCode::Enter => {
@@ -564,9 +571,9 @@ impl App {
                 worktree,
             }),
             KeyCode::Char('g') => Some(Action::Lazygit { worktree }),
-            KeyCode::Char('o') if command => Some(Action::Page { worktree }),
-            KeyCode::Char('o') if option => Some(Action::Board { worktree }),
-            KeyCode::Char('o') => self.pr_action(&row),
+            KeyCode::Char('o') if command => self.pr_action(&row),
+            KeyCode::Char('o') if option => Some(Action::Page { worktree }),
+            KeyCode::Char('o') => Some(Action::Board { worktree }),
             KeyCode::Enter if command => Some(Action::Board { worktree }),
             KeyCode::Enter => Some(Action::Rex {
                 author: row.author.clone(),
@@ -600,15 +607,16 @@ impl App {
 
     /// The action that opens the open PR of `row` on GitHub. Without one, it shows a notice and gives no action.
     fn pr_action(&mut self, row: &Row) -> Option<Action> {
-        if row.pr.is_none() {
+        let Some(pr) = &row.pr else {
             self.notice = Some(format!("{} has no open PR", row.branch));
 
             return None;
-        }
+        };
 
-        Some(Action::Open {
-            tool: "github",
-            worktree: row.worktree.clone(),
+        let repo = self.board.as_ref()?.repo(&row.main)?;
+
+        Some(Action::Browse {
+            url: repo.pr_url(pr.number),
         })
     }
 
@@ -735,6 +743,23 @@ fn checkout(repo: &RepoRow, pr: &Pr, review: bool) -> Action {
         repo: repo.repo.clone(),
         pr: Box::new(pr.clone()),
         review,
+    }
+}
+
+/// The action that opens `pr` of `repo`: in Jam Board Desktop when a worktree of `board` holds its branch, else on GitHub.
+fn open_pr(board: &Board, repo: &RepoRow, pr: &Pr) -> Action {
+    let checkout = board
+        .worktrees
+        .iter()
+        .find(|row| row.main == repo.main && row.branch == pr.branch);
+
+    match checkout {
+        Some(row) => Action::Board {
+            worktree: row.worktree.clone(),
+        },
+        None => Action::Browse {
+            url: repo.pr_url(pr.number),
+        },
     }
 }
 
@@ -877,6 +902,7 @@ mod tests {
             main: MAIN.to_string(),
             org: "o".to_string(),
             repo: "r".to_string(),
+            github: "gh-o/r".to_string(),
             name: "r".to_string(),
             prs,
             worktrees: 0,
@@ -1079,9 +1105,8 @@ mod tests {
 
             assert_eq!(
                 app.key(press(Char('o'))),
-                Some(Action::Open {
-                    tool: "github",
-                    worktree: MAIN.to_string(),
+                Some(Action::Browse {
+                    url: "https://github.com/gh-o/r".to_string(),
                 })
             );
         }
@@ -1134,6 +1159,39 @@ mod tests {
             Some(checkout(&repo, &pr(7, "alice"), true))
         );
         assert_eq!(app.modal(), None);
+    }
+
+    #[test]
+    fn o_in_the_prs_modal_opens_the_checkout_in_jam_board_else_the_pr_on_github() {
+        let checked_out = Row {
+            branch: "pr-7".to_string(),
+            ..row("seven", None)
+        };
+        let board = Board {
+            worktrees: vec![checked_out],
+            repos: vec![],
+        };
+        let mut app = app(with_repo(board, Some(vec![pr(7, "alice"), pr(8, "bob")])));
+        app.key(press(Char('2')));
+        app.key(press(Enter));
+
+        assert_eq!(
+            app.key(press(Char('o'))),
+            Some(Action::Board {
+                worktree: worktree("seven"),
+            })
+        );
+        assert!(app.modal().is_some());
+
+        app.key(press(Down));
+
+        assert_eq!(
+            app.key(press(Char('o'))),
+            Some(Action::Browse {
+                url: "https://github.com/gh-o/r/pull/8".to_string(),
+            })
+        );
+        assert!(app.modal().is_some());
     }
 
     #[test]
@@ -1341,10 +1399,11 @@ mod tests {
     fn row_keys_give_their_actions() {
         let mine = row("a", None);
         let review = row("b", Some(pr(7, "alice")));
-        let mut app = app(Board {
+        let board = Board {
             worktrees: vec![mine.clone(), review.clone()],
             repos: vec![],
-        });
+        };
+        let mut app = app(with_repo(board, None));
 
         assert_eq!(
             app.key(press(Char('z'))),
@@ -1367,7 +1426,7 @@ mod tests {
             })
         );
         assert_eq!(
-            app.key(option(Char('o'))),
+            app.key(press(Char('o'))),
             Some(Action::Board {
                 worktree: worktree("a"),
             })
@@ -1379,12 +1438,12 @@ mod tests {
             })
         );
         assert_eq!(
-            app.key(command(Char('o'))),
+            app.key(option(Char('o'))),
             Some(Action::Page {
                 worktree: worktree("a"),
             })
         );
-        assert_eq!(app.key(press(Char('o'))), None);
+        assert_eq!(app.key(command(Char('o'))), None);
         assert_eq!(app.notice(), Some("a has no open PR"));
         assert_eq!(app.key(press(Char('b'))), None);
         assert_eq!(
@@ -1432,10 +1491,9 @@ mod tests {
             })
         );
         assert_eq!(
-            app.key(press(Char('o'))),
-            Some(Action::Open {
-                tool: "github",
-                worktree: worktree("b"),
+            app.key(command(Char('o'))),
+            Some(Action::Browse {
+                url: "https://github.com/gh-o/r/pull/7".to_string(),
             })
         );
         assert_eq!(app.notice(), None);

@@ -41,9 +41,9 @@ pub const SECTIONS: [Section; 5] = [
             ("z", "Open in Zed"),
             ("i", "Open in IntelliJ"),
             ("g", "Run lazygit"),
-            ("o", "Open its PR on GitHub"),
-            ("⌘o", "Open its page in the browser"),
-            ("⌥o ⌘enter", "Open in Jam Board Desktop"),
+            ("o ⌘enter", "Open in Jam Board Desktop"),
+            ("⌘o", "Open its PR on GitHub"),
+            ("⌥o", "Open its page in the browser"),
             ("r", "Run /jam:review in a new tab of its Rex session"),
             ("R", "Fetch the upstream and compare the branch with it"),
             ("d", "Delete the worktree and its branch"),
@@ -67,6 +67,7 @@ pub const SECTIONS: [Section; 5] = [
             ("↑ ↓ k j", "Select a PR"),
             ("c", "Check out the PR and open its Rex session"),
             ("r", "Check out the PR and run /jam:review in it"),
+            ("o", "Open the checkout in Jam Board, else on GitHub"),
             ("/", "Filter the PRs"),
             ("esc", "Close"),
         ],
@@ -123,7 +124,7 @@ mod tests {
 
     #[test]
     fn line_count_holds_titles_keys_and_blank_lines() {
-        assert_eq!(line_count(), 33 + 5 + 4);
+        assert_eq!(line_count(), 34 + 5 + 4);
     }
 
     #[test]

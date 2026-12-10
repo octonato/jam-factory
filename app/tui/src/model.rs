@@ -29,6 +29,8 @@ pub struct Repo {
     pub org: String,
     pub repo: String,
     pub path: String,
+    /// The GitHub `owner/name` of the repo.
+    pub github: String,
     /// The name the config gives the repo.
     #[serde(default)]
     pub name: Option<String>,
@@ -192,6 +194,7 @@ mod tests {
             org: "o".to_string(),
             repo: "r".to_string(),
             path: "/s/o/r/main".to_string(),
+            github: "o/r".to_string(),
             name: None,
             error: None,
             worktrees: vec![worktree("/s/o/r/f"), worktree("/tmp/agent/r")],

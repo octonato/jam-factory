@@ -135,6 +135,7 @@ mod tests {
             org: "o".to_string(),
             repo: "r".to_string(),
             path: "/m".to_string(),
+            github: "o/r".to_string(),
             name: None,
             error: None,
             worktrees: worktrees

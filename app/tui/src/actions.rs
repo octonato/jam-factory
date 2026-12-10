@@ -39,6 +39,7 @@ pub fn run(action: &Action, api: &dyn Api, runner: &dyn Runner) -> Result<Outcom
             .map(|()| Outcome::Deleted(worktree.clone())),
         Action::Board { worktree } => open_board(runner, worktree).map(done),
         Action::Page { worktree } => open_url(runner, &api.page_url(worktree)).map(done),
+        Action::Browse { url } => open_url(runner, url).map(done),
         Action::Rex { author, row } => {
             let (label, window) = session(author, row);
 
@@ -287,6 +288,26 @@ mod tests {
         assert_eq!(
             *runner.calls.lock().unwrap(),
             vec![("open".to_string(), vec!["http://board/w".to_string()])]
+        );
+        assert!(api.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn browse_opens_the_url_in_the_browser() {
+        let api = StubApi::default();
+        let runner = StubRunner::default();
+        let action = Action::Browse {
+            url: "https://github.com/o/r/pull/7".to_string(),
+        };
+
+        assert_eq!(run(&action, &api, &runner), Ok(Outcome::Done));
+
+        assert_eq!(
+            *runner.calls.lock().unwrap(),
+            vec![(
+                "open".to_string(),
+                vec!["https://github.com/o/r/pull/7".to_string()]
+            )]
         );
         assert!(api.calls.lock().unwrap().is_empty());
     }

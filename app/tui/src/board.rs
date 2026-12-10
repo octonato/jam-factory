@@ -108,6 +108,8 @@ pub struct RepoRow {
     pub main: String,
     pub org: String,
     pub repo: String,
+    /// The GitHub `owner/name` of the repo.
+    pub github: String,
     /// The config name, else the GitHub name, else the repo name.
     pub name: String,
     /// The open PRs, or `None` before the first listing.
@@ -119,6 +121,18 @@ pub struct RepoRow {
     /// The number of Rex sessions of the repo.
     pub terminals: usize,
     pub version: Option<String>,
+}
+
+impl RepoRow {
+    /// The URL of the repo on GitHub.
+    pub fn github_url(&self) -> String {
+        format!("https://github.com/{}", self.github)
+    }
+
+    /// The URL of the PR `number` on GitHub.
+    pub fn pr_url(&self, number: u64) -> String {
+        format!("{}/pull/{number}", self.github_url())
+    }
 }
 
 /// A selectable line of a pane: the main line of a repo, or a worktree row.
@@ -238,6 +252,7 @@ fn repo_row(
         main: repo.path.clone(),
         org: repo.org.clone(),
         repo: repo.repo.clone(),
+        github: repo.github.clone(),
         name,
         prs: prs.cloned(),
         worktrees: linked.len(),
@@ -315,6 +330,7 @@ mod tests {
             org: org.to_string(),
             repo: name.to_string(),
             path: main(org, name),
+            github: format!("gh-{org}/{name}"),
             name: None,
             error: None,
             worktrees,
@@ -890,6 +906,7 @@ mod tests {
                 main: main("o", "r"),
                 org: "o".to_string(),
                 repo: "r".to_string(),
+                github: "gh-o/r".to_string(),
                 name: "gh-r".to_string(),
                 prs: Some(vec![pr(1, "alice", "alice/f")]),
                 worktrees: 3,
