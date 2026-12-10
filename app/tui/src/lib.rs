@@ -20,6 +20,7 @@ pub mod board;
 pub mod branch;
 pub mod client;
 pub mod help;
+pub mod hidden;
 pub mod model;
 pub mod poll;
 pub mod rex;

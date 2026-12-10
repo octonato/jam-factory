@@ -18,14 +18,18 @@ use std::env;
 use std::path::Path;
 use std::process::ExitCode;
 
+use jam_board_tui::hidden;
 use jam_board_tui::run::run;
 use jam_factory_store::root::{resolve_github_user, resolve_port};
 
 fn main() -> ExitCode {
     let result = env::home_dir()
         .ok_or_else(|| "Cannot find the home folder".to_string())
-        .and_then(|home| config(&home))
-        .and_then(|(port, user)| run(port, user));
+        .and_then(|home| {
+            let (port, user) = config(&home)?;
+
+            run(port, user, hidden::file(&home))
+        });
 
     match result {
         Ok(()) => ExitCode::SUCCESS,

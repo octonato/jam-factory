@@ -152,12 +152,12 @@ impl Board {
         self.repos.iter().find(|repo| repo.main == main)
     }
 
-    /// The lines of `rows`, with the main line of each repo before its rows.
-    pub fn items<'a>(&'a self, rows: &'a [Row]) -> Vec<Item<'a>> {
+    /// The lines of the rows of `rows` where `visible` holds, with the main line of each repo before its rows.
+    pub fn items<'a>(&'a self, rows: &'a [Row], visible: impl Fn(&Row) -> bool) -> Vec<Item<'a>> {
         let mut items = Vec::with_capacity(rows.len());
         let mut section = None;
 
-        for row in rows {
+        for row in rows.iter().filter(|row| visible(row)) {
             if section != Some(row.main.as_str()) {
                 section = Some(row.main.as_str());
                 items.extend(self.repo(&row.main).map(Item::Main));
@@ -990,7 +990,7 @@ mod tests {
         );
 
         let paths: Vec<String> = board
-            .items(&board.mine)
+            .items(&board.mine, |_| true)
             .iter()
             .map(|item| item.path().to_string())
             .collect();
@@ -1005,7 +1005,35 @@ mod tests {
                 "/w/b-x".to_string()
             ]
         );
-        assert!(board.items(&board.reviews).is_empty());
+        assert!(board.items(&board.reviews, |_| true).is_empty());
+    }
+
+    #[test]
+    fn items_leave_out_the_main_line_of_a_repo_without_visible_rows() {
+        let repos = [
+            repo("o", "a", vec![on("/w/a-x", "x"), on("/w/a-y", "y")]),
+            repo("o", "b", vec![on("/w/b-x", "x")]),
+        ];
+
+        let board = build(
+            &repos,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &Marks::default(),
+            &HashSet::new(),
+            USER,
+        );
+
+        let paths: Vec<String> = board
+            .items(&board.mine, |row| {
+                row.worktree != "/w/a-x" && row.worktree != "/w/b-x"
+            })
+            .iter()
+            .map(|item| item.path().to_string())
+            .collect();
+
+        assert_eq!(paths, vec![main("o", "a"), "/w/a-y".to_string()]);
     }
 
     #[test]

@@ -16,6 +16,7 @@
 
 use std::io;
 use std::panic;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +37,7 @@ use ratatui::{DefaultTerminal, Terminal};
 use crate::actions;
 use crate::app::{Action, App, Outcome};
 use crate::client::{Api, Client};
+use crate::hidden::{self, Hidden};
 use crate::poll::{POLL_EVERY, Poller, Snapshot};
 use crate::runner::SystemRunner;
 use crate::ui;
@@ -53,11 +55,18 @@ struct Refresh {
 }
 
 /// Runs the TUI for the GitHub user `user`, using the server at `port`, until the user quits.
-pub fn run(port: u16, user: String) -> Result<(), String> {
+/// `hidden_file` keeps the hidden worktrees.
+pub fn run(port: u16, user: String, hidden_file: PathBuf) -> Result<(), String> {
     install_panic_hook();
 
-    let result = open_terminal()
-        .and_then(|mut terminal| event_loop(&mut terminal, Arc::new(Client::new(port)), user));
+    let result = open_terminal().and_then(|mut terminal| {
+        event_loop(
+            &mut terminal,
+            Arc::new(Client::new(port)),
+            user,
+            &hidden_file,
+        )
+    });
 
     let restored = leave().map_err(failed);
 
@@ -114,16 +123,18 @@ fn failed(error: io::Error) -> String {
 }
 
 /// Draws the TUI, applies keys, snapshots and action results, and runs the actions until `Quit`.
+/// The hidden worktrees come from and go to `hidden_file`.
 fn event_loop(
     terminal: &mut DefaultTerminal,
     api: Arc<dyn Api>,
     user: String,
+    hidden_file: &Path,
 ) -> Result<(), String> {
     let (refresh, refreshes) = mpsc::channel();
     let (snapshot_sender, snapshots) = mpsc::channel();
     let (result_sender, results) = mpsc::channel();
 
-    let mut app = App::new(user.clone());
+    let mut app = new_app(user.clone(), hidden_file);
 
     thread::spawn({
         let api = Arc::clone(&api);
@@ -146,6 +157,7 @@ fn event_loop(
                 Action::Quit => return Ok(()),
                 Action::RefreshPrs => request(&refresh, true),
                 Action::Lazygit { worktree } => lazygit(terminal, &mut app, &worktree)?,
+                Action::SaveHidden(hidden) => save_hidden(&mut app, hidden_file, &hidden),
                 action => spawn_action(
                     action,
                     Arc::clone(&api),
@@ -165,6 +177,26 @@ fn event_loop(
                 Err(error) => app.set_action_error(error),
             }
         }
+    }
+}
+
+/// The state of the TUI of `user`, with the hidden worktrees of `hidden_file`. A read failure goes to the footer.
+fn new_app(user: String, hidden_file: &Path) -> App {
+    match hidden::load(hidden_file) {
+        Ok(hidden) => App::new(user, hidden),
+        Err(error) => {
+            let mut app = App::new(user, Hidden::default());
+            app.set_action_error(error);
+
+            app
+        }
+    }
+}
+
+/// Writes `hidden` to `hidden_file`. A write failure goes to the footer.
+fn save_hidden(app: &mut App, hidden_file: &Path, hidden: &Hidden) {
+    if let Err(error) = hidden::save(hidden_file, hidden) {
+        app.set_action_error(error);
     }
 }
 

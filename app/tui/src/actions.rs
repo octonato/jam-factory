@@ -28,7 +28,7 @@ use crate::runner::Runner;
 /// The command a review tab runs.
 const REVIEW: [&str; 2] = ["claude", "/jam:review"];
 
-/// Runs `action` with `api` and `runner`. Does nothing for `Lazygit`, `RefreshPrs` and `Quit`.
+/// Runs `action` with `api` and `runner`. Does nothing for `Lazygit`, `RefreshPrs`, `SaveHidden` and `Quit`.
 pub fn run(action: &Action, api: &dyn Api, runner: &dyn Runner) -> Result<Outcome, String> {
     match action {
         Action::Open { tool, worktree } => api.open(tool, worktree).map(done),
@@ -87,7 +87,9 @@ pub fn run(action: &Action, api: &dyn Api, runner: &dyn Runner) -> Result<Outcom
 
             rex::open_session(runner, &label, &new.name, &worktree).map(done)
         }
-        Action::Lazygit { .. } | Action::RefreshPrs | Action::Quit => Ok(Outcome::Done),
+        Action::Lazygit { .. } | Action::RefreshPrs | Action::SaveHidden(_) | Action::Quit => {
+            Ok(Outcome::Done)
+        }
     }
 }
 

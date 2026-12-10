@@ -19,6 +19,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crate::board::{Board, Item, RepoRow, Row};
 use crate::branch::Reset;
 use crate::help::Help;
+use crate::hidden::Hidden;
 use crate::model::Pr;
 
 /// A pane of the TUI.
@@ -69,6 +70,8 @@ pub enum Action {
     NewWorktree(NewWorktree),
     /// Lists the PRs of every repo now.
     RefreshPrs,
+    /// Saves the hidden worktrees.
+    SaveHidden(Hidden),
     /// Quits the TUI.
     Quit,
 }
@@ -175,13 +178,15 @@ pub struct App {
     poll_error: Option<String>,
     action_error: Option<String>,
     notice: Option<String>,
+    hidden: Hidden,
 }
 
 impl App {
-    /// The state of the TUI of the GitHub user `user`, with no board.
-    pub fn new(user: String) -> App {
+    /// The state of the TUI of the GitHub user `user`, with the `hidden` worktrees and no board.
+    pub fn new(user: String, hidden: Hidden) -> App {
         App {
             user,
+            hidden,
             ..App::default()
         }
     }
@@ -189,10 +194,6 @@ impl App {
     /// Shows `board`, keeping the selection of each pane on its line and the selection of the PRs modal on its PR.
     /// The PRs modal closes when its repo is gone.
     pub fn set_board(&mut self, board: Board) {
-        self.mine = reselect(self.mine.take(), &items(&board, Pane::Mine));
-        self.reviews = reselect(self.reviews.take(), &items(&board, Pane::Reviews));
-        self.repos = reselect(self.repos.take(), &items(&board, Pane::Repos));
-
         self.modal = self.modal.take().and_then(|modal| {
             let prs = repo_prs(board.repo(&modal.main)?);
 
@@ -203,11 +204,24 @@ impl App {
         });
 
         self.board = Some(board);
+        self.reselect_panes();
     }
 
     /// The board, or `None` before the first one.
     pub fn board(&self) -> Option<&Board> {
         self.board.as_ref()
+    }
+
+    /// The hidden worktrees.
+    pub fn hidden(&self) -> &Hidden {
+        &self.hidden
+    }
+
+    /// The lines of `pane`, empty before the first board.
+    pub fn items(&self, pane: Pane) -> Vec<Item<'_>> {
+        self.board
+            .as_ref()
+            .map_or_else(Vec::new, |board| items(board, pane, &self.hidden))
     }
 
     /// The pane with the focus.
@@ -222,10 +236,9 @@ impl App {
 
     /// The selected line of the focused pane.
     pub fn selected_item(&self) -> Option<Item<'_>> {
-        let board = self.board.as_ref()?;
         let selection = self.selection(self.focus)?;
 
-        items(board, self.focus).get(selection.index).copied()
+        self.items(self.focus).get(selection.index).copied()
     }
 
     /// The open dialog, if any.
@@ -399,6 +412,10 @@ impl App {
             KeyCode::Char('1') => self.focus = Pane::Mine,
             KeyCode::Char('2') => self.focus = Pane::Reviews,
             KeyCode::Char('3') => self.focus = Pane::Repos,
+            KeyCode::Char('H') => {
+                self.hidden.toggle_shown();
+                self.reselect_panes();
+            }
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
             KeyCode::Char('q') => self.dialog = Some(Dialog::Quit),
@@ -480,6 +497,12 @@ impl App {
                 self.dialog = Some(self.delete_dialog(row));
                 None
             }
+            KeyCode::Char('h') => {
+                self.hidden.toggle(&worktree);
+                self.reselect_panes();
+
+                Some(Action::SaveHidden(self.hidden.clone()))
+            }
             KeyCode::Esc if row.marked => row.pr.as_ref().map(|pr| Action::Dismiss {
                 worktree,
                 number: pr.number,
@@ -502,6 +525,20 @@ impl App {
         }
     }
 
+    /// Keeps the selection of each pane on its line, else on the line in its place.
+    fn reselect_panes(&mut self) {
+        let Some(board) = &self.board else {
+            return;
+        };
+
+        self.mine = reselect(self.mine.take(), &items(board, Pane::Mine, &self.hidden));
+        self.reviews = reselect(
+            self.reviews.take(),
+            &items(board, Pane::Reviews, &self.hidden),
+        );
+        self.repos = reselect(self.repos.take(), &items(board, Pane::Repos, &self.hidden));
+    }
+
     /// Moves the selection of the focused pane by `delta` lines, stopping at the ends.
     fn move_selection(&mut self, delta: isize) {
         let Some(board) = &self.board else {
@@ -518,7 +555,7 @@ impl App {
             return;
         };
 
-        let items = items(board, self.focus);
+        let items = items(board, self.focus, &self.hidden);
         let index = current
             .index
             .saturating_add_signed(delta)
@@ -536,11 +573,13 @@ impl App {
     }
 }
 
-/// The lines of `pane` in `board`.
-pub fn items(board: &Board, pane: Pane) -> Vec<Item<'_>> {
+/// The lines of `pane` in `board`, without the worktrees `hidden` leaves out.
+fn items<'a>(board: &'a Board, pane: Pane, hidden: &Hidden) -> Vec<Item<'a>> {
+    let visible = |row: &Row| !hidden.hides(&row.worktree);
+
     match pane {
-        Pane::Mine => board.items(&board.mine),
-        Pane::Reviews => board.items(&board.reviews),
+        Pane::Mine => board.items(&board.mine, visible),
+        Pane::Reviews => board.items(&board.reviews, visible),
         Pane::Repos => board.repos.iter().map(Item::Main).collect(),
     }
 }
@@ -713,13 +752,13 @@ mod tests {
     }
 
     fn app(board: Board) -> App {
-        let mut app = App::new(USER.to_string());
+        let mut app = App::new(USER.to_string(), Hidden::default());
         app.set_board(board);
         app
     }
 
     fn selected_worktree(app: &App, pane: Pane) -> Option<String> {
-        let items = items(app.board()?, pane);
+        let items = app.items(pane);
 
         app.selected(pane)
             .map(|index| items[index].path().to_string())
@@ -1189,6 +1228,86 @@ mod tests {
 
         assert_eq!(app.key(command(Char('r'))), Some(Action::RefreshPrs));
         assert_eq!(app.key(press(Char('r'))), None);
+    }
+
+    #[test]
+    fn h_hides_the_row_saves_and_selects_the_row_in_its_place() {
+        let mut app = app(board(&["a", "b", "c"], &[]));
+        app.key(press(Down));
+
+        assert_eq!(
+            app.key(press(Char('h'))),
+            Some(Action::SaveHidden(Hidden::new([worktree("b")])))
+        );
+        assert_eq!(selected_worktree(&app, Pane::Mine), Some(worktree("c")));
+
+        let paths: Vec<String> = app
+            .items(Pane::Mine)
+            .iter()
+            .map(|item| item.path().to_string())
+            .collect();
+
+        assert_eq!(paths, vec![worktree("a"), worktree("c")]);
+    }
+
+    #[test]
+    fn hidden_rows_stay_hidden_across_boards() {
+        let mut app = App::new(USER.to_string(), Hidden::new([worktree("a")]));
+        app.set_board(board(&["a", "b"], &["a"]));
+
+        assert_eq!(selected_worktree(&app, Pane::Mine), Some(worktree("b")));
+        assert!(app.items(Pane::Reviews).is_empty());
+        assert_eq!(app.selected(Pane::Reviews), None);
+    }
+
+    #[test]
+    fn shift_h_shows_the_hidden_rows_and_h_unhides_one() {
+        let mut app = App::new(USER.to_string(), Hidden::new([worktree("a")]));
+        app.set_board(board(&["a", "b"], &[]));
+
+        assert_eq!(app.key(press(Char('H'))), None);
+        assert!(app.hidden().shown());
+        assert_eq!(app.items(Pane::Mine).len(), 2);
+
+        app.key(press(Up));
+
+        let mut unhidden = Hidden::default();
+        unhidden.toggle_shown();
+
+        assert_eq!(selected_worktree(&app, Pane::Mine), Some(worktree("a")));
+        assert_eq!(
+            app.key(press(Char('h'))),
+            Some(Action::SaveHidden(unhidden))
+        );
+
+        app.key(press(Char('H')));
+
+        assert!(!app.hidden().shown());
+        assert_eq!(app.items(Pane::Mine).len(), 2);
+    }
+
+    #[test]
+    fn a_repo_with_only_hidden_rows_has_no_main_line() {
+        let mut app = app(with_repo(board(&["a"], &[]), None));
+
+        app.key(press(Char('h')));
+
+        assert!(app.items(Pane::Mine).is_empty());
+        assert_eq!(app.selected(Pane::Mine), None);
+        assert_eq!(app.items(Pane::Repos).len(), 1);
+
+        app.key(press(Char('H')));
+
+        assert_eq!(app.items(Pane::Mine).len(), 2);
+    }
+
+    #[test]
+    fn h_does_nothing_on_a_main_line() {
+        let mut app = app(with_repo(board(&["a"], &[]), None));
+        app.key(press(Char('3')));
+
+        assert_eq!(app.key(press(Char('h'))), None);
+        assert_eq!(app.hidden(), &Hidden::default());
     }
 
     #[test]

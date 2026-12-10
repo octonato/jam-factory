@@ -44,12 +44,18 @@ pub const SECTIONS: [Section; 4] = [
             ("r", "Run /jam:review in a new tab of its Rex session"),
             ("R", "Fetch the upstream and compare the branch with it"),
             ("d", "Delete the worktree and its branch"),
+            ("h", "Hide the worktree, or unhide a hidden one"),
+            ("H", "Show or hide the hidden worktrees"),
             ("esc", "Dismiss the action mark"),
         ],
     },
     Section {
         title: "Main line",
-        keys: &[("enter", "Open the PRs modal"), ("t", "Create a worktree")],
+        keys: &[
+            ("enter", "Open the PRs modal"),
+            ("t", "Create a worktree"),
+            ("H", "Show or hide the hidden worktrees"),
+        ],
     },
     Section {
         title: "PRs modal",
@@ -103,7 +109,7 @@ mod tests {
 
     #[test]
     fn line_count_holds_titles_keys_and_blank_lines() {
-        assert_eq!(line_count(), 21 + 4 + 3);
+        assert_eq!(line_count(), 24 + 4 + 3);
     }
 
     #[test]

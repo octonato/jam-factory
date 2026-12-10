@@ -21,13 +21,13 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Padding, Paragraph, Row as TableRow, Table, TableState};
 
-use crate::app::{self, App, Dialog, Pane, PrList};
+use crate::app::{App, Dialog, Pane, PrList};
 use crate::board::{Item, RepoRow, Row, Status, pr_status};
 use crate::help::{self, Help};
 use crate::model::{Ci, Pr};
 
 /// The keys the footer lists on a worktree row, with their labels.
-const KEYS: [(&str, &str); 11] = [
+const KEYS: [(&str, &str); 13] = [
     ("z", "zed"),
     ("i", "intellij"),
     ("g", "lazygit"),
@@ -35,6 +35,8 @@ const KEYS: [(&str, &str); 11] = [
     ("r", "review"),
     ("R", "refresh"),
     ("d", "delete"),
+    ("h", "hide"),
+    ("H", "hidden"),
     ("esc", "dismiss"),
     ("⌘r", "reload"),
     ("?", "help"),
@@ -42,9 +44,10 @@ const KEYS: [(&str, &str); 11] = [
 ];
 
 /// The keys the footer lists on a main line, with their labels.
-const MAIN_KEYS: [(&str, &str); 5] = [
+const MAIN_KEYS: [(&str, &str); 6] = [
     ("enter", "PRs"),
     ("t", "worktree"),
+    ("H", "hidden"),
     ("⌘r", "reload"),
     ("?", "help"),
     ("q", "quit"),
@@ -152,12 +155,12 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect) {
         .border_style(border_style(focused))
         .padding(Padding::horizontal(1));
 
-    let Some(board) = app.board() else {
+    if app.board().is_none() {
         draw_text(frame, block, "Loading…", area);
         return;
-    };
+    }
 
-    let items = app::items(board, pane);
+    let items = app.items(pane);
 
     if items.is_empty() {
         draw_text(frame, block, empty(pane), area);
@@ -174,7 +177,10 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect) {
         },
         Pane::Mine | Pane::Reviews => Lines {
             header: header(&HEADER, |column| column >= ADDED_COLUMN),
-            cells: items.iter().map(item_cells).collect(),
+            cells: items
+                .iter()
+                .map(|item| item_cells(item, app.hidden().contains(item.path())))
+                .collect(),
             fill: Some(TITLE_COLUMN),
         },
     };
@@ -258,12 +264,20 @@ fn border_style(focused: bool) -> Style {
     }
 }
 
-/// The cells of `item` in the Own work or Reviews pane.
-fn item_cells(item: &Item) -> Vec<Line<'static>> {
-    match item {
+/// The cells of `item` in the Own work or Reviews pane, all dark gray when `hidden`.
+fn item_cells(item: &Item, hidden: bool) -> Vec<Line<'static>> {
+    let mut cells = match item {
         Item::Main(repo) => main_cells(repo),
         Item::Worktree(row) => row_cells(row),
+    };
+
+    if hidden {
+        for span in cells.iter_mut().flat_map(|line| line.spans.iter_mut()) {
+            span.style = Style::new().fg(Color::DarkGray);
+        }
     }
+
+    cells
 }
 
 /// The cells of the main line of `repo`: its `org/repo` in the worktree column, the rest blank.
@@ -702,9 +716,10 @@ mod tests {
     use crate::app::Outcome;
     use crate::board::Board;
     use crate::branch::Reset;
+    use crate::hidden::Hidden;
     use crate::model::{Review, WorktreeStats};
 
-    const KEY_LIST: &str = "z zed  i intellij  g lazygit  b board  r review  R refresh  d delete  esc dismiss  ⌘r reload  ? help  q quit";
+    const KEY_LIST: &str = "z zed  i intellij  g lazygit  b board  r review  R refresh  d delete  h hide  H hidden  esc dismiss  ⌘r reload  ? help  q quit";
 
     const QUIT_TEXT: &str = " Quit jam-board-tui?  Confirm (q), Cancel (n/Esc) ";
 
@@ -1148,6 +1163,34 @@ mod tests {
     }
 
     #[test]
+    fn hidden_rows_and_their_lone_main_line_show_only_with_shift_h() {
+        let mut app = App::new(
+            USER.to_string(),
+            Hidden::new(["/w/retry-budget".to_string()]),
+        );
+        app.set_board(board());
+
+        let screen = render(&app);
+
+        assert!(lines_with(&screen, "retry-budget").is_empty());
+        assert!(lines_with(&screen, "akka/sdk").is_empty());
+        assert_eq!(lines_with(&screen, "jb-tui").len(), 1);
+
+        app.key(press(KeyCode::Char('H')));
+
+        let buffer = buffer(&app);
+        let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
+
+        assert_eq!(lines_with(&screen, "akka/sdk").len(), 1);
+
+        let index = index_of(&screen, "retry-budget");
+        let start = column(&screen[index], "retry-budget").unwrap();
+        let cells = cell_lines(&buffer).nth(index).unwrap();
+
+        assert_eq!(cells[start].fg, Color::DarkGray);
+    }
+
+    #[test]
     fn a_main_line_lists_its_keys() {
         let mut app = app(Some(board()));
         app.key(press(KeyCode::Char('3')));
@@ -1155,7 +1198,7 @@ mod tests {
         let footer = render(&app).last().unwrap().clone();
 
         assert!(
-            footer.contains("enter PRs  t worktree  ⌘r reload  ? help  q quit"),
+            footer.contains("enter PRs  t worktree  H hidden  ⌘r reload  ? help  q quit"),
             "{footer}"
         );
     }
@@ -1430,7 +1473,7 @@ mod tests {
         let mut app = app(Some(board()));
         app.key(press(KeyCode::Char('?')));
 
-        let screen = render(&app);
+        let screen = render_sized(&app, 140, 40);
 
         assert_eq!(lines_with(&screen, " Help ").len(), 1);
 
@@ -1456,7 +1499,7 @@ mod tests {
         let mut app = app(Some(board()));
         app.key(press(KeyCode::Char('?')));
 
-        let screen = render(&app);
+        let screen = render_sized(&app, 140, 40);
 
         let zed = column(line_with(&screen, "Open in Zed"), "Open in Zed");
         let quit = column(line_with(&screen, "Quit, after"), "Quit, after");

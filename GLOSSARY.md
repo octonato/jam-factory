@@ -100,6 +100,8 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Main line**: The line of a repo's main branch in a Jam Board TUI pane. In the Own work and Reviews panes, it heads the rows of its repo. It opens the PRs modal and creates worktrees.
 
+**Hidden worktree**: A worktree that the Jam Board TUI leaves out of the Own work and Reviews panes. A main line whose rows are all hidden is left out too. `~/.jam-factory/tui-hidden.json` keeps the hidden worktrees.
+
 **PRs modal**: The Jam Board TUI dialog that lists the open PRs of a repo. It checks out a PR into a worktree and opens it in Rex, and can start a review there.
 
 **Help page**: The Jam Board TUI popup that lists every key and what it does, grouped by where the key works.
