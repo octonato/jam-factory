@@ -1267,13 +1267,21 @@ fn taken_port_is_an_error() {
 
 #[test]
 fn port_is_free_after_drop() {
-    let Fixture { server, store } = fixture();
+    let store = Arc::new(FakeStore::default());
+    let server = start_below_ephemeral_ports(&store);
     let port = server.port();
 
     drop(server);
 
     let again = Server::start(store, Arc::new(FixedRepos(vec![])), port).unwrap();
     assert_eq!(again.port(), port);
+}
+
+/// A server on the first free port in 20000..21000, below the OS ephemeral port range.
+fn start_below_ephemeral_ports(store: &Arc<FakeStore>) -> Server {
+    (20_000..21_000)
+        .find_map(|port| Server::start(store.clone(), Arc::new(FixedRepos(vec![])), port).ok())
+        .expect("no free port in 20000..21000")
 }
 
 #[test]

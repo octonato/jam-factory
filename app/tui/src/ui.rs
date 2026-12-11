@@ -19,7 +19,9 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Padding, Paragraph, Row as TableRow, Table, TableState};
+use ratatui::widgets::{
+    Block, BorderType, Clear, Padding, Paragraph, Row as TableRow, Table, TableState,
+};
 
 use crate::app::{App, Dialog, Pane, PrList, shown_prs};
 use crate::board::{Item, RepoRow, Row, Status, pr_status};
@@ -153,12 +155,11 @@ fn repos_height(app: &App) -> u16 {
 fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect) {
     let focused = app.focus() == pane;
 
-    let block = Block::bordered()
+    let block = frame_block(focused)
         .title(Span::styled(
             format!(" {} ", title(pane)),
             title_style(focused),
         ))
-        .border_style(border_style(focused))
         .padding(Padding::horizontal(1));
 
     if app.board().is_none() {
@@ -197,9 +198,7 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect) {
         },
     };
 
-    let selected = app.selected(pane).filter(|_| focused);
-
-    draw_table(frame, block, table, selected, area);
+    draw_table(frame, block, table, app.selected(pane), focused, area);
 }
 
 /// The header and the cells of a table, with the column that fills the free width, if any.
@@ -209,15 +208,28 @@ struct Lines {
     fill: Option<usize>,
 }
 
-/// Draws the table `lines` in `block`, with the row `selected` highlighted.
-fn draw_table(frame: &mut Frame, block: Block, lines: Lines, selected: Option<usize>, area: Rect) {
+/// Draws the table `lines` in `block`, with the row `selected` on a blue background when `focused`, else in bold.
+fn draw_table(
+    frame: &mut Frame,
+    block: Block,
+    lines: Lines,
+    selected: Option<usize>,
+    focused: bool,
+    area: Rect,
+) {
     let widths = widths(&lines.header, &lines.cells, lines.fill);
+
+    let highlight = if focused {
+        Style::new().bg(Color::Blue)
+    } else {
+        Style::new().add_modifier(Modifier::BOLD)
+    };
 
     let table = Table::new(lines.cells.into_iter().map(TableRow::new), widths)
         .header(TableRow::new(lines.header).style(Style::new().add_modifier(Modifier::BOLD)))
         .block(block)
         .column_spacing(2)
-        .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD));
+        .row_highlight_style(highlight);
 
     let mut state = TableState::default().with_selected(selected);
 
@@ -270,8 +282,8 @@ fn draw_filter<'a>(
 
 fn title(pane: Pane) -> &'static str {
     match pane {
-        Pane::Worktrees => "[1] worktrees",
-        Pane::Repos => "[2] repos",
+        Pane::Worktrees => "[1]-Worktrees",
+        Pane::Repos => "[2]-Repos",
     }
 }
 
@@ -286,21 +298,25 @@ fn empty(pane: Pane, filtered: bool) -> &'static str {
 
 fn title_style(focused: bool) -> Style {
     if focused {
-        Style::new()
-            .fg(Color::Black)
-            .bg(Color::Magenta)
-            .add_modifier(Modifier::BOLD)
+        Style::new().fg(Color::Green).add_modifier(Modifier::BOLD)
     } else {
-        Style::new().fg(Color::Magenta)
+        Style::new().fg(Color::Reset)
     }
 }
 
 fn border_style(focused: bool) -> Style {
     if focused {
-        Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD)
+        Style::new().fg(Color::Green).add_modifier(Modifier::BOLD)
     } else {
-        Style::new().fg(Color::DarkGray)
+        Style::new().fg(Color::Reset)
     }
+}
+
+/// A bordered block with rounded corners, in the border style of `focused`.
+fn frame_block(focused: bool) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border_style(focused))
 }
 
 /// The cells of `item` in the Worktrees pane, all dark gray when `hidden`.
@@ -371,7 +387,7 @@ fn repo_cells(item: &Item) -> Vec<Line<'static>> {
         Line::raw(repo.terminals.to_string()).right_aligned(),
         Line::styled(
             repo.version.clone().unwrap_or_default(),
-            Style::new().fg(Color::Magenta),
+            Style::new().fg(Color::Green),
         ),
     ]
 }
@@ -450,13 +466,13 @@ fn checkout_mark(checked_out: bool) -> Span<'static> {
 
 /// The indented branch of `row`, or its short sha when HEAD is detached.
 fn branch(row: &Row) -> Span<'static> {
-    Span::styled(format!("  {}", row.branch), Style::new().fg(Color::Cyan))
+    Span::styled(format!("  {}", row.branch), Style::new().fg(Color::LightBlue))
 }
 
 /// The number of `pr`, or a blank.
 fn number(pr: Option<&Pr>) -> Span<'static> {
     match pr {
-        Some(pr) => Span::styled(format!("#{}", pr.number), Style::new().fg(Color::Magenta)),
+        Some(pr) => Span::styled(format!("#{}", pr.number), Style::new().fg(Color::Yellow)),
         None => Span::raw(""),
     }
 }
@@ -549,17 +565,17 @@ fn key_list(app: &App) -> &'static [(&'static str, &'static str)] {
     }
 }
 
-/// The key list `keys` of the footer, with each key highlighted.
+/// The key list `keys` of the footer, in blue, as `label: key` entries joined by ` | `.
 fn keys(keys: &[(&'static str, &'static str)]) -> Line<'static> {
+    let style = Style::new().fg(Color::Blue);
     let mut spans = vec![Span::raw(" ")];
 
     for (index, (key, label)) in keys.iter().enumerate() {
         if index > 0 {
-            spans.push(Span::raw("  "));
+            spans.push(Span::styled(" | ", style));
         }
 
-        spans.push(Span::styled(*key, Style::new().fg(Color::Magenta)));
-        spans.push(Span::raw(format!(" {label}")));
+        spans.push(Span::styled(format!("{label}: {key}"), style));
     }
 
     Line::from(spans)
@@ -588,14 +604,12 @@ fn draw_modal(frame: &mut Frame, app: &App, modal: &PrList) {
             None => format!(" ({})", prs.len()),
         });
 
-    let block = Block::bordered()
+    let block = frame_block(true)
         .title(Span::styled(
             format!(" PRs {}/{}{count} ", repo.org, repo.repo),
             title_style(true),
         ))
-        .border_style(border_style(true))
-        .padding(Padding::horizontal(1))
-        .style(Style::new().bg(Color::Black));
+        .padding(Padding::horizontal(1));
 
     frame.render_widget(Clear, area);
 
@@ -617,7 +631,7 @@ fn draw_modal(frame: &mut Frame, app: &App, modal: &PrList) {
         fill: Some(PR_TITLE_COLUMN),
     };
 
-    draw_table(frame, block, lines, modal.selected(), area);
+    draw_table(frame, block, lines, modal.selected(), true, area);
 }
 
 /// Draws `dialog` in the center of the frame.
@@ -632,9 +646,7 @@ fn draw_dialog(frame: &mut Frame, dialog: &Dialog) {
         .flex(Flex::Center)
         .areas(area);
 
-    let block = Block::bordered()
-        .border_style(Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD))
-        .style(Style::new().bg(Color::Black));
+    let block = frame_block(true);
 
     frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new(lines).block(block), area);
@@ -642,7 +654,7 @@ fn draw_dialog(frame: &mut Frame, dialog: &Dialog) {
 
 /// The lines of `dialog`: its question, its warning, if any, and its confirm keys.
 fn dialog_lines(dialog: &Dialog) -> Vec<Line<'static>> {
-    let text = Style::new().fg(Color::White).add_modifier(Modifier::BOLD);
+    let text = Style::new().add_modifier(Modifier::BOLD);
     let warning = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
 
     match dialog {
@@ -706,11 +718,9 @@ fn draw_help(frame: &mut Frame, help: Help) {
         .flex(Flex::Center)
         .areas(area);
 
-    let block = Block::bordered()
+    let block = frame_block(true)
         .title(Span::styled(" Help ", title_style(true)))
-        .border_style(border_style(true))
-        .padding(Padding::horizontal(1))
-        .style(Style::new().bg(Color::Black));
+        .padding(Padding::horizontal(1));
 
     let page = Paragraph::new(lines).block(block).scroll((length(top), 0));
 
@@ -736,15 +746,12 @@ fn help_lines() -> Vec<Line<'static>> {
 
         lines.push(Line::styled(
             section.title,
-            Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            Style::new().add_modifier(Modifier::BOLD),
         ));
 
         for (key, text) in section.keys {
             lines.push(Line::from(vec![
-                Span::styled(
-                    format!("  {key:<key_width$}"),
-                    Style::new().fg(Color::Magenta),
-                ),
+                Span::styled(format!("  {key:<key_width$}"), Style::new().fg(Color::Cyan)),
                 Span::raw(format!("  {text}")),
             ]));
         }
@@ -773,7 +780,7 @@ mod tests {
     use crate::hidden::Hidden;
     use crate::model::{Review, WorktreeStats};
 
-    const KEY_LIST: &str = "z zed  i intellij  g lazygit  o board  r review  R refresh  d delete  h hide  H hidden  esc dismiss  ⌘r reload  / filter  ? help  q quit";
+    const KEY_LIST: &str = "zed: z | intellij: i | lazygit: g | board: o | review: r | refresh: R | delete: d | hide: h | hidden: H | dismiss: esc | reload: ⌘r | filter: / | help: ? | quit: q";
 
     const QUIT_TEXT: &str = " Quit jam-board?  Confirm (q), Cancel (n/Esc) ";
 
@@ -805,14 +812,10 @@ mod tests {
         cell_lines(&buffer(app)).map(text).collect()
     }
 
-    /// The lines of the screen that shows `app` with a reversed cell.
-    fn reversed_lines(app: &App) -> Vec<String> {
+    /// The lines of the screen that shows `app` with a cell on a blue background.
+    fn selected_lines(app: &App) -> Vec<String> {
         cell_lines(&buffer(app))
-            .filter(|cells| {
-                cells
-                    .iter()
-                    .any(|cell| cell.modifier.contains(Modifier::REVERSED))
-            })
+            .filter(|cells| cells.iter().any(|cell| cell.bg == Color::Blue))
             .map(text)
             .collect()
     }
@@ -845,6 +848,16 @@ mod tests {
     /// The column of the first `text` in `line`, counted in characters.
     fn column(line: &str, text: &str) -> Option<usize> {
         line.find(text).map(|byte| line[..byte].chars().count())
+    }
+
+    /// The cell under the first character of `text`, on the only line of `buffer` that holds it.
+    fn cell_of<'a>(buffer: &'a Buffer, text: &str) -> &'a Cell {
+        let screen: Vec<String> = cell_lines(buffer).map(self::text).collect();
+
+        let index = index_of(&screen, text);
+        let start = column(&screen[index], text).unwrap();
+
+        &cell_lines(buffer).nth(index).unwrap()[start]
     }
 
     fn press(code: KeyCode) -> KeyEvent {
@@ -1018,19 +1031,107 @@ mod tests {
     fn the_two_panes_show_their_titles() {
         let screen = render(&app(Some(board())));
 
-        assert_eq!(lines_with(&screen, "[1] worktrees").len(), 1);
-        assert_eq!(lines_with(&screen, "[2] repos").len(), 1);
+        assert_eq!(lines_with(&screen, "[1]-Worktrees").len(), 1);
+        assert_eq!(lines_with(&screen, "[2]-Repos").len(), 1);
         assert!(lines_with(&screen, "own work").is_empty());
         assert!(lines_with(&screen, "reviews").is_empty());
-        assert!(index_of(&screen, "[1] worktrees") < index_of(&screen, "[2] repos"));
+        assert!(index_of(&screen, "[1]-Worktrees") < index_of(&screen, "[2]-Repos"));
+    }
+
+    #[test]
+    fn the_focused_pane_has_a_green_title_without_background() {
+        let buffer = buffer(&app(Some(board())));
+
+        let title = cell_of(&buffer, "[1]-Worktrees");
+        assert_eq!(title.fg, Color::Green);
+        assert_eq!(title.bg, Color::Reset);
+        assert!(title.modifier.contains(Modifier::BOLD));
+
+        let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
+        let corner = cell_lines(&buffer)
+            .nth(index_of(&screen, "[1]-Worktrees"))
+            .unwrap()[0]
+            .clone();
+        assert_eq!(corner.symbol(), "╭");
+        assert_eq!(corner.fg, Color::Green);
+    }
+
+    #[test]
+    fn the_unfocused_pane_has_a_default_title_and_border() {
+        let buffer = buffer(&app(Some(board())));
+
+        let title = cell_of(&buffer, "[2]-Repos");
+        assert_eq!(title.fg, Color::Reset);
+        assert_eq!(title.bg, Color::Reset);
+
+        let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
+        let corner = cell_lines(&buffer)
+            .nth(index_of(&screen, "[2]-Repos"))
+            .unwrap()[0]
+            .clone();
+        assert_eq!(corner.symbol(), "╭");
+        assert_eq!(corner.fg, Color::Reset);
+    }
+
+    #[test]
+    fn popups_have_a_green_frame_on_the_default_background() {
+        let mut modal = app(Some(board()));
+        modal.key(press(KeyCode::Char('2')));
+        modal.key(press(KeyCode::Enter));
+
+        let mut help = app(Some(board()));
+        help.key(press(KeyCode::Char('?')));
+
+        let mut quit = app(Some(board()));
+        quit.key(press(KeyCode::Char('q')));
+
+        for (app, title) in [(&modal, "PRs octonato/jam-factory (2)"), (&help, "Help")] {
+            let buffer = buffer(app);
+
+            let cell = cell_of(&buffer, title);
+            assert_eq!(cell.fg, Color::Green, "{title}");
+            assert_eq!(cell.bg, Color::Reset, "{title}");
+            assert!(cell.modifier.contains(Modifier::BOLD), "{title}");
+
+            assert_popup_frame(&buffer, title, 0);
+        }
+
+        let buffer = buffer(&quit);
+        assert_popup_frame(&buffer, "Quit jam-board?", 1);
+
+        let question = cell_of(&buffer, "Quit jam-board?");
+        assert_eq!(question.fg, Color::Reset);
+        assert!(question.modifier.contains(Modifier::BOLD));
+    }
+
+    /// Asserts that the popup that holds `text`, `below` lines under its top border, has a green rounded corner and a default background.
+    fn assert_popup_frame(buffer: &Buffer, text: &str, below: usize) {
+        let screen: Vec<String> = cell_lines(buffer).map(self::text).collect();
+        let lines: Vec<&[Cell]> = cell_lines(buffer).collect();
+
+        let index = index_of(&screen, text);
+        let top = index - below;
+        let end = column(&screen[index], text).unwrap();
+
+        let left = lines[top][..end]
+            .iter()
+            .rposition(|cell| cell.symbol() == "╭")
+            .unwrap_or_else(|| panic!("no ╭ left of {text} in {}", screen[top]));
+
+        let corner = &lines[top][left];
+        assert_eq!(corner.fg, Color::Green, "{text}");
+        assert_eq!(corner.bg, Color::Reset, "{text}");
+        assert!(corner.modifier.contains(Modifier::BOLD), "{text}");
+
+        assert_eq!(lines[top + 1][left + 1].bg, Color::Reset, "{text}");
     }
 
     #[test]
     fn loading_shows_in_both_panes() {
         let screen = render(&app(None));
 
-        assert_eq!(lines_with(&screen, "[1] worktrees").len(), 1);
-        assert_eq!(lines_with(&screen, "[2] repos").len(), 1);
+        assert_eq!(lines_with(&screen, "[1]-Worktrees").len(), 1);
+        assert_eq!(lines_with(&screen, "[2]-Repos").len(), 1);
         assert_eq!(lines_with(&screen, "Loading…").len(), 2);
     }
 
@@ -1038,8 +1139,8 @@ mod tests {
     fn the_worktrees_pane_shows_the_header_row() {
         let screen = render(&app(Some(board())));
 
-        let worktrees = index_of(&screen, "[1] worktrees");
-        let repos = index_of(&screen, "[2] repos");
+        let worktrees = index_of(&screen, "[1]-Worktrees");
+        let repos = index_of(&screen, "[2]-Repos");
         let header = index_of(&screen, "Author");
 
         assert!(worktrees < header && header < repos, "{screen:#?}");
@@ -1147,6 +1248,28 @@ mod tests {
     }
 
     #[test]
+    fn the_pr_number_is_yellow() {
+        let mut app = app(Some(board()));
+        app.key(press(KeyCode::Char('2')));
+
+        assert_eq!(cell_of(&buffer(&app), "#212").fg, Color::Yellow);
+    }
+
+    #[test]
+    fn the_merged_status_stays_magenta() {
+        let buffer = buffer(&app(Some(board())));
+        let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
+
+        let index = index_of(&screen, "fix-footer");
+        let start = column(&screen[index], "merged").unwrap();
+
+        assert_eq!(
+            cell_lines(&buffer).nth(index).unwrap()[start].fg,
+            Color::Magenta
+        );
+    }
+
+    #[test]
     fn rex_mark_comes_before_the_action_mark() {
         let screen = render(&app(Some(board())));
 
@@ -1163,27 +1286,67 @@ mod tests {
     fn the_selection_starts_on_the_first_worktree_and_stops_on_main_lines() {
         let mut app = app(Some(board()));
 
-        let reversed = reversed_lines(&app);
-        assert_eq!(reversed.len(), 1, "{reversed:#?}");
-        assert!(reversed[0].contains("jb-tui"), "{}", reversed[0]);
+        let selected = selected_lines(&app);
+        assert_eq!(selected.len(), 1, "{selected:#?}");
+        assert!(selected[0].contains("jb-tui"), "{}", selected[0]);
 
         app.key(press(KeyCode::Up));
 
-        let reversed = reversed_lines(&app);
-        assert_eq!(reversed.len(), 1, "{reversed:#?}");
+        let selected = selected_lines(&app);
+        assert_eq!(selected.len(), 1, "{selected:#?}");
         assert!(
-            reversed[0].contains("octonato/jam-factory"),
+            selected[0].contains("octonato/jam-factory"),
             "{}",
-            reversed[0]
+            selected[0]
         );
 
         app.key(press(KeyCode::Down));
         app.key(press(KeyCode::Down));
         app.key(press(KeyCode::Down));
 
-        let reversed = reversed_lines(&app);
-        assert_eq!(reversed.len(), 1, "{reversed:#?}");
-        assert!(reversed[0].contains("akka/sdk"), "{}", reversed[0]);
+        let selected = selected_lines(&app);
+        assert_eq!(selected.len(), 1, "{selected:#?}");
+        assert!(selected[0].contains("akka/sdk"), "{}", selected[0]);
+    }
+
+    #[test]
+    fn the_selected_line_keeps_its_cell_colors() {
+        let buffer = buffer(&app(Some(board())));
+
+        let branch = cell_of(&buffer, "jb-tui");
+        assert_eq!(branch.bg, Color::Blue);
+        assert_eq!(branch.fg, Color::LightBlue);
+        assert!(!branch.modifier.contains(Modifier::REVERSED));
+        assert!(!branch.modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn the_unfocused_pane_shows_its_selected_line_in_bold() {
+        let mut app = app(Some(board()));
+        app.key(press(KeyCode::Char('2')));
+
+        let buffer = buffer(&app);
+
+        let branch = cell_of(&buffer, "jb-tui");
+        assert!(branch.modifier.contains(Modifier::BOLD));
+        assert_eq!(branch.bg, Color::Reset);
+
+        let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
+        let lines: Vec<&[Cell]> = cell_lines(&buffer).collect();
+
+        let top = index_of(&screen, "[1]-Worktrees") + 1;
+        let bottom = index_of(&screen, "[2]-Repos");
+        let header = top + index_of(&screen[top..bottom], "Worktree");
+        let title = column(&screen[header], "Title").unwrap();
+
+        let bold: Vec<&String> = (top..bottom)
+            .filter(|&index| index != header)
+            .filter(|&index| lines[index][title].modifier.contains(Modifier::BOLD))
+            .map(|index| &screen[index])
+            .collect();
+
+        assert_eq!(bold.len(), 1, "{bold:#?}");
+        assert!(bold[0].contains("jb-tui"), "{}", bold[0]);
     }
 
     #[test]
@@ -1198,7 +1361,7 @@ mod tests {
 
         assert!(columns.iter().all(Option::is_some), "{header}");
         assert!(columns.is_sorted(), "{header}");
-        assert!(index_of(&screen, "[2] repos") < index_of(&screen, "Terminals"));
+        assert!(index_of(&screen, "[2]-Repos") < index_of(&screen, "Terminals"));
 
         let jam_factory = line_with(&screen, "Jam Factory");
         assert!(jam_factory.contains("v0.4.0"), "{jam_factory}");
@@ -1219,6 +1382,14 @@ mod tests {
             .find(|line| !line.contains("akka/sdk"))
             .unwrap();
         assert_eq!(end(sdk, "0"), end(header, "Worktrees"), "{sdk}");
+    }
+
+    #[test]
+    fn the_repos_version_is_green() {
+        assert_eq!(
+            cell_of(&buffer(&app(Some(board()))), "v0.4.0").fg,
+            Color::Green
+        );
     }
 
     #[test]
@@ -1257,7 +1428,9 @@ mod tests {
         let footer = render(&app).last().unwrap().clone();
 
         assert!(
-            footer.contains("enter PRs  t worktree  o github  H hidden  ⌘r reload  ? help  q quit"),
+            footer.contains(
+                "PRs: enter | worktree: t | github: o | hidden: H | reload: ⌘r | help: ? | quit: q"
+            ),
             "{footer}"
         );
     }
@@ -1307,19 +1480,19 @@ mod tests {
         }
         assert!(!other.contains('●'), "{other}");
 
-        let reversed = reversed_lines(&app);
+        let selected = selected_lines(&app);
         assert!(
-            reversed.iter().any(|line| line.contains("#212")),
-            "{reversed:#?}"
+            selected.iter().any(|line| line.contains("#212")),
+            "{selected:#?}"
         );
         assert!(
-            !reversed.iter().any(|line| line.contains("#305")),
-            "{reversed:#?}"
+            !selected.iter().any(|line| line.contains("#305")),
+            "{selected:#?}"
         );
 
         let footer = screen.last().unwrap();
         assert!(
-            footer.contains("c checkout  r review  o open  / filter  ? help  esc close"),
+            footer.contains("checkout: c | review: r | open: o | filter: / | help: ? | close: esc"),
             "{footer}"
         );
     }
@@ -1358,7 +1531,7 @@ mod tests {
     fn columns_align_across_sections() {
         let screen = render(&app(Some(board())));
 
-        let header = lines_with(&screen, "Worktree")[0];
+        let header = line_with(&screen, "Author");
         let pr = column(header, "PR");
 
         assert!(pr.is_some(), "{header}");
@@ -1386,7 +1559,7 @@ mod tests {
     fn diff_columns_align_on_the_right() {
         let screen = render(&app(Some(board())));
 
-        let header = lines_with(&screen, "Worktree")[0];
+        let header = line_with(&screen, "Author");
         let jb_tui = line_with(&screen, "jb-tui");
         let fix_footer = line_with(&screen, "fix-footer");
         let retry_budget = line_with(&screen, "retry-budget");
@@ -1470,7 +1643,7 @@ mod tests {
             footer.contains("Already up to date with origin/jb-tui"),
             "{footer}"
         );
-        assert!(!footer.contains("esc dismiss"), "{footer}");
+        assert!(!footer.contains("dismiss: esc"), "{footer}");
     }
 
     #[test]
@@ -1484,15 +1657,23 @@ mod tests {
 
     #[test]
     fn the_footer_shows_the_keys_and_the_version() {
-        let screen = render_sized(&app(Some(board())), 160, 32);
+        let screen = render_sized(&app(Some(board())), 200, 32);
 
         let footer = screen.last().unwrap();
         assert!(footer.contains(KEY_LIST), "{footer}");
-        assert!(footer.contains("esc dismiss"), "{footer}");
+        assert!(footer.contains("dismiss: esc"), "{footer}");
         assert!(
             footer.trim_end().ends_with(&format!("v{BUILD_VERSION}")),
             "{footer}"
         );
+    }
+
+    #[test]
+    fn the_footer_keys_are_blue() {
+        let buffer = buffer(&app(Some(board())));
+
+        assert_eq!(cell_of(&buffer, "zed: z").fg, Color::Blue);
+        assert_eq!(cell_of(&buffer, " | intellij").fg, Color::Blue);
     }
 
     #[test]
@@ -1509,7 +1690,7 @@ mod tests {
             footer.contains("jam-factory-server not reachable on port 7777"),
             "{footer}"
         );
-        assert!(!footer.contains("esc dismiss"), "{footer}");
+        assert!(!footer.contains("dismiss: esc"), "{footer}");
         assert!(footer.contains(&format!("v{BUILD_VERSION}")), "{footer}");
     }
 
@@ -1545,7 +1726,7 @@ mod tests {
         }
 
         let footer = screen.last().unwrap();
-        assert!(footer.contains("↑↓ scroll  esc close"), "{footer}");
+        assert!(footer.contains("scroll: ↑↓ | close: esc"), "{footer}");
 
         app.key(press(KeyCode::Esc));
 
@@ -1569,6 +1750,30 @@ mod tests {
     }
 
     #[test]
+    fn the_help_shows_cyan_keys_under_bold_section_titles() {
+        let mut app = app(Some(board()));
+        app.key(press(KeyCode::Char('?')));
+
+        let buffer = buffer(&app);
+        let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
+        let lines: Vec<&[Cell]> = cell_lines(&buffer).collect();
+
+        let section = &help::SECTIONS[0];
+        let (key, description) = section.keys[0];
+
+        let index = index_of(&screen, description);
+        let start = column(&screen[index], key).unwrap();
+        assert_eq!(lines[index][start].fg, Color::Cyan, "{key}");
+
+        let title = format!("│ {} ", section.title);
+        let index = index_of(&screen, &title);
+        let start = column(&screen[index], &title).unwrap() + 2;
+        let cell = &lines[index][start];
+        assert_eq!(cell.fg, Color::Reset, "{}", section.title);
+        assert!(cell.modifier.contains(Modifier::BOLD), "{}", section.title);
+    }
+
+    #[test]
     fn a_short_screen_scrolls_the_help() {
         let mut app = app(Some(board()));
         app.set_height(12);
@@ -1578,7 +1783,7 @@ mod tests {
 
         assert_eq!(lines_with(&screen, "│ Board ").len(), 1);
         assert!(lines_with(&screen, "│ PRs modal ").is_empty());
-        assert!(screen.last().unwrap().contains("esc close"));
+        assert!(screen.last().unwrap().contains("close: esc"));
 
         for _ in 0..help::line_count() {
             app.key(press(KeyCode::Down));
@@ -1615,21 +1820,21 @@ mod tests {
 
         let screen = render(&app);
 
-        assert!(index_of(&screen, "/rate█") < index_of(&screen, "[2] repos"));
+        assert!(index_of(&screen, "/rate█") < index_of(&screen, "[2]-Repos"));
         assert_eq!(lines_with(&screen, "alice/rate-limit").len(), 1);
         assert!(lines_with(&screen, "jb-tui").is_empty());
         assert!(lines_with(&screen, "octonato/jam-factory").is_empty());
 
         let footer = screen.last().unwrap();
-        assert!(footer.contains("enter apply  esc clear"), "{footer}");
-        assert!(!footer.contains("z zed"), "{footer}");
+        assert!(footer.contains("apply: enter | clear: esc"), "{footer}");
+        assert!(!footer.contains("zed: z"), "{footer}");
 
         app.key(press(KeyCode::Enter));
         let screen = render(&app);
 
         assert!(lines_with(&screen, "/rate█").is_empty());
         assert_eq!(lines_with(&screen, " /rate").len(), 1);
-        assert!(screen.last().unwrap().contains("z zed"));
+        assert!(screen.last().unwrap().contains("zed: z"));
     }
 
     #[test]
@@ -1662,7 +1867,7 @@ mod tests {
         assert_eq!(lines_with(modal, "/bob█").len(), 1);
         assert_eq!(lines_with(modal, "#305").len(), 1);
         assert!(lines_with(modal, "#212").is_empty());
-        assert!(screen.last().unwrap().contains("enter apply  esc clear"));
+        assert!(screen.last().unwrap().contains("apply: enter | clear: esc"));
 
         app.key(press(KeyCode::Enter));
         let screen = render(&app);
@@ -1673,7 +1878,7 @@ mod tests {
             screen
                 .last()
                 .unwrap()
-                .contains("c checkout  r review  o open  / filter  ? help  esc close")
+                .contains("checkout: c | review: r | open: o | filter: / | help: ? | close: esc")
         );
     }
 

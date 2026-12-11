@@ -77,6 +77,7 @@ impl Server {
     /// Serves `store` and `repos` on `127.0.0.1:port`, or on a free port if `port` is 0.
     pub fn start(store: Arc<dyn Store>, repos: Arc<dyn RepoList>, port: u16) -> io::Result<Server> {
         let listener = TcpListener::bind(("127.0.0.1", port))?;
+        listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let terminals = Arc::new(Terminals::default());
@@ -124,10 +125,7 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
 
-        let woken = TcpStream::connect(self.address).is_ok();
-        if let Some(accept) = self.accept.take()
-            && woken
-        {
+        if let Some(accept) = self.accept.take() {
             let _ = accept.join();
         }
 
@@ -177,15 +175,15 @@ fn dashboard_file(target: &str) -> Response {
 }
 
 fn accept_loop(listener: TcpListener, shared: &Shared, port: u16, stop: &AtomicBool) {
-    for stream in listener.incoming() {
-        if stop.load(Ordering::SeqCst) {
-            break;
-        }
-
-        let Ok(stream) = stream else {
+    while !stop.load(Ordering::SeqCst) {
+        let Ok((stream, _)) = listener.accept() else {
             thread::sleep(ACCEPT_BACKOFF);
             continue;
         };
+
+        if stream.set_nonblocking(false).is_err() {
+            continue;
+        }
 
         let shared = shared.clone();
         let _ = thread::Builder::new().spawn(move || serve(&shared, port, stream));
