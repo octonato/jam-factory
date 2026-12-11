@@ -18,14 +18,13 @@
 //! and `POST /api/prs/open?path=<main checkout>&number=<N>`.
 
 use std::collections::HashMap;
-use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
-use jam_factory_store::git::GitMode;
+use jam_factory_store::git::{GitMode, path_with_brew};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -39,9 +38,6 @@ pub const LIST_FIELDS: &str = "number,title,author,baseRefName,headRefName,headR
 
 /// The fields that `gh pr view` prints for the pull request to check out.
 const HEAD_FIELDS: &str = "title,url,headRefName,headRepositoryOwner,isCrossRepository";
-
-/// The Homebrew folders at the end of the `PATH` of every program.
-const BREW_FOLDERS: &str = "/opt/homebrew/bin:/usr/local/bin";
 
 const TEXT: &str = "text/plain; charset=utf-8";
 
@@ -90,10 +86,7 @@ impl SystemRunner {
             path.push(":");
         }
 
-        path.push(env::var_os("PATH").unwrap_or_default());
-        path.push(":");
-        path.push(BREW_FOLDERS);
-
+        path.push(path_with_brew());
         path
     }
 }

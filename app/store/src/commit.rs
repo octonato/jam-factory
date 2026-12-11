@@ -24,7 +24,7 @@ use serde_json::Value;
 
 use crate::error::StoreError;
 use crate::files::{FileRead, Store};
-use crate::git::GitMode;
+use crate::git::{GitMode, path_with_brew};
 use crate::name::{Category, SessionRef};
 use crate::sessions::{SESSION_FILE, SessionEntry};
 
@@ -49,12 +49,15 @@ pub trait Git {
     fn git(&self, dir: &Path, mode: GitMode, args: &[&str]) -> Result<String, String>;
 }
 
-/// Runs git with `GitMode::command`.
+/// Runs git with `GitMode::command`, with the Homebrew folders last on `PATH`.
 pub struct SystemGit;
 
 impl Git for SystemGit {
     fn git(&self, dir: &Path, mode: GitMode, args: &[&str]) -> Result<String, String> {
-        run_in(mode.command(), dir, args)
+        let mut command = mode.command();
+        command.env("PATH", path_with_brew());
+
+        run_in(command, dir, args)
     }
 }
 
@@ -679,6 +682,20 @@ mod tests {
             data: Some(data),
             error: None,
         }
+    }
+
+    #[test]
+    fn system_git_runs_with_the_homebrew_folders_last_on_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = ["-c", "alias.print-path=!printenv PATH", "print-path"];
+
+        let path = SystemGit.git(dir.path(), GitMode::Safe, &args).unwrap();
+
+        assert!(
+            path.trim_end()
+                .ends_with(":/opt/homebrew/bin:/usr/local/bin"),
+            "{path}"
+        );
     }
 
     #[test]

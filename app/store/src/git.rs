@@ -14,7 +14,20 @@
 
 //! Gives the git options and environment that turn off the commands a repo's config can run.
 
+use std::env;
+use std::ffi::OsString;
 use std::process::Command;
+
+/// The Homebrew folders at the end of the `PATH` of every program.
+const BREW_FOLDERS: &str = "/opt/homebrew/bin:/usr/local/bin";
+
+/// The current `PATH`, then the Homebrew folders.
+pub fn path_with_brew() -> OsString {
+    let mut path = env::var_os("PATH").unwrap_or_default();
+    path.push(":");
+    path.push(BREW_FOLDERS);
+    path
+}
 
 /// The git config that turns off the hooks, pagers, external diffs, submodule diffs and signature checks a repo can set.
 pub const SAFE_CONFIG: [&str; 6] = [
