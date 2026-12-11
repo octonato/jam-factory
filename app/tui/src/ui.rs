@@ -466,7 +466,10 @@ fn checkout_mark(checked_out: bool) -> Span<'static> {
 
 /// The indented branch of `row`, or its short sha when HEAD is detached.
 fn branch(row: &Row) -> Span<'static> {
-    Span::styled(format!("  {}", row.branch), Style::new().fg(Color::LightBlue))
+    Span::styled(
+        format!("  {}", row.branch),
+        Style::new().fg(Color::LightBlue),
+    )
 }
 
 /// The number of `pr`, or a blank.
