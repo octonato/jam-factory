@@ -1,6 +1,6 @@
 # Jam Factory
 
-> **Disclaimer**: this is a set of Claude, Codex and Gemini commands that I use. It includes my personal AI software factory together with the Jam Board app to visualize the ongoing sessions. This is a WIP, has lots of loose ends and is poorly documented. And it's a moving target.
+> **Disclaimer**: this is a set of Claude, Codex and Gemini commands that I use. It includes my personal AI software factory together with the Jam Board Desktop app to visualize the ongoing sessions. This is a WIP, has lots of loose ends and is poorly documented. And it's a moving target.
 
 Plugins for code assistants that run coding like a jam session.
 
@@ -20,7 +20,7 @@ For example:
 - `/jam:take` runs one session through the factory, from spec to a branch ready for review.
 - `/jam:just-vibe` runs a quick task with no spec, plan or review.
 - `/jam:checks` reports problems in comments and docs. It changes nothing.
-- `/jam:walk-through` explains a code path or a change, one step at a time. It saves the walk as a factory session that you read on Jam Board.
+- `/jam:walk-through` explains a code path or a change, one step at a time. It saves the walk as a factory session that you read on Jam Board Desktop.
 
 ## Requirements
 
@@ -129,25 +129,33 @@ mise install
 just install
 ```
 
-`just install` builds Jam Board, `jam-factory-mcp`, `jam-factory-server`, `jb` and `jam-board-tui`. It copies the four binaries to `~/.local/bin`, which must be on your `PATH`.
+`just install` builds Jam Board Desktop, `jam-factory-mcp`, `jam-factory-server`, `jb` and Jam Board (`jam-board`). It copies the four binaries to `~/.local/bin`, which must be on your `PATH`. It copies `Jam Board Desktop.app` to `/Applications`. It removes `Jam Board.app` and `jam-board-tui`, the names of older installs.
 
-`just install` also installs a launchd agent that keeps `jam-factory-server` running on port 8731. Jam Board and the editors read sessions from `jam-factory-server`. Jam Board shows an error when `jam-factory-server` is down. The log is `~/.jam-factory/logs/server.log`.
+`just install` signs Jam Board Desktop with a stable code-signing identity. macOS then treats each new build as the same app, so the app keeps its GitHub sign-in across installs. Create the identity once, before the first install:
+
+```sh
+just create-signing-cert
+```
+
+The recipe creates a self-signed certificate named `Jam Board Dev` in your login keychain. macOS asks for your password to trust it for code signing. To sign with another identity, set `JAM_BOARD_SIGNING_IDENTITY` to its name. The install stops when the identity is missing.
+
+`just install` also installs a launchd agent that keeps `jam-factory-server` running on port 8731. Jam Board, Jam Board Desktop and the editors read sessions from `jam-factory-server`. Jam Board Desktop shows an error when `jam-factory-server` is down. The log is `~/.jam-factory/logs/server.log`.
 
 To install one part, run one of these recipes. Each runs the gates first, like `just install`:
 
 | Recipe | What it installs |
 |---|---|
-| `just install-board` | Jam Board, `jb` and `jam-board-tui`. It leaves the server agent running, so open agent sessions keep their MCP connection. |
+| `just install-board` | Jam Board Desktop, `jb` and `jam-board`. It leaves the server agent running, so open agent sessions keep their MCP connection. |
 | `just install-mcp` | `jam-factory-mcp`. It then restarts the server agent, which starts the new HTTP MCP. |
 | `just install-server` | `jam-factory-server` and its launchd agent. It then reloads the agent. |
 
-Quit and reopen Jam Board after `just install-board` to run the new version.
+Quit and reopen Jam Board Desktop after `just install-board` to run the new version.
 
 `jam-factory-server` serves the dashboard at `http://127.0.0.1:8731/dashboard.html`. The port in that URL follows `port` in `~/.jam-factory/config.json`.
 
-Press `?` on any Jam Board page to list the keyboard shortcuts of every page. Press `?` or `Esc` to close the list.
+Press `?` on any Jam Board Desktop page to list the keyboard shortcuts of every page. Press `?` or `Esc` to close the list.
 
-Press `?` in `jam-board-tui` to open its help page, which lists every key. Press `Esc` to close it.
+Press `?` in Jam Board to open its help page, which lists every key. Press `Esc` to close it.
 
 To stop the agent and remove it with `jam-factory-server`, run this at the repository root:
 
@@ -161,7 +169,7 @@ just app::uninstall-server
 { "root": "~/Sources/factory", "port": 9000 }
 ```
 
-The environment variable `JAM_FACTORY_PORT` overrides `port` for `jam-factory-server` and Jam Board. It must be a number from 1 to 65535. `./try-branch` uses it to run a second server and board, as [Try a branch's board](#try-a-branchs-board) shows.
+The environment variable `JAM_FACTORY_PORT` overrides `port` for `jam-factory-server`, Jam Board and Jam Board Desktop. It must be a number from 1 to 65535. `./try-branch` uses it to run a second server and Jam Board Desktop, as [Try a branch's Jam Board Desktop](#try-a-branchs-jam-board-desktop) shows.
 
 `jam-factory-server` starts `jam-factory-mcp --http`, which serves the factory tools at `http://127.0.0.1:8732/mcp` while the server runs. The Claude Code plugin connects to it there. To serve it on another port, set `mcpPort` to a number from 1 to 65535. The environment variable `JAM_FACTORY_MCP_PORT` overrides `mcpPort`.
 
@@ -173,7 +181,7 @@ The MCP answers only requests whose Host header is `127.0.0.1` or `localhost` wi
 
 The Claude Code plugin reads the MCP URL from the environment variable `JAM_FACTORY_MCP_URL`, `http://localhost:8732/mcp` by default. Set it when you change `mcpPort`, or when the agent runs in a VM, as [Run agents in a VM](#run-agents-in-a-vm) shows.
 
-To list main checkouts in the Jam Board pop-ups (⇧⌘B, ⇧⌘W and ⇧⌘G) and on its PRs pages, set `repos` to an object keyed by each repo's local `org/repo`:
+To list main checkouts in the Jam Board Desktop pop-ups (⇧⌘B, ⇧⌘W and ⇧⌘G) and on its PRs pages, set `repos` to an object keyed by each repo's local `org/repo`:
 
 ```json
 {
@@ -193,9 +201,9 @@ Each key is two non-empty parts split by one `/`. Each value is an object with t
 - `prEnabled`: `true` when you open a PR for the repo's branches, `false` when you merge them into the base yourself. `true` by default. `/jam:finalize-session` reads it.
 - `name`: the title of the repo tile. Without it, the tile shows the GitHub name. It must not be blank.
 
-An empty object, such as `"akka/sdk": {}`, lists the repo at `~/Sources/akka/sdk/main` with the GitHub name `akka/sdk`. The key must match the folders of `location`: the name of the folder above the checkout's parent, then the parent's name. `~/Code/akka/runtime/main` gives `akka/runtime`, so it fits only the key `akka/runtime`. Jam Board lists the repos in the key order of the file.
+An empty object, such as `"akka/sdk": {}`, lists the repo at `~/Sources/akka/sdk/main` with the GitHub name `akka/sdk`. The key must match the folders of `location`: the name of the folder above the checkout's parent, then the parent's name. `~/Code/akka/runtime/main` gives `akka/runtime`, so it fits only the key `akka/runtime`. Jam Board Desktop lists the repos in the key order of the file.
 
-A bad key or value, or a key that does not match its `location`, is a config error: Jam Board lists no repos and shows the error. Jam Board ignores unknown fields. Two errors point to the old format:
+A bad key or value, or a key that does not match its `location`, is a config error: Jam Board Desktop lists no repos and shows the error. Jam Board Desktop ignores unknown fields. Two errors point to the old format:
 
 - A `repos` list of paths gives `repos is a list; use an object keyed by org/repo, see the README`. Move each path into the `location` of its key.
 - A top-level `github` map gives `github moved into each repos entry`. Move each GitHub name into the `github` of its key.
@@ -204,23 +212,23 @@ A session's `worktree` must be the main checkout of the `repos` entry for the se
 
 The ⇧⌘B and ⇧⌘W pop-up lists each checkout with its linked worktrees. A worktree's page lists its live sessions and runs a shell or lazygit in each tab. When the worktree's branch has an open PR, the page's card is the PR's row as the PRs page shows it, with the reviewed and draft chips and the worktree's actions. `jam-factory-server` reads `repos` on each request, so a change to `repos` needs no restart.
 
-Jam Board runs each terminal on the host, in the worktree folder: a shell tab runs `$SHELL -l`, a Claude tab runs `$SHELL -l -i -c claude`, a review tab runs `$SHELL -l -i -c 'claude "/jam:review"'`, and a lazygit tab runs `lazygit`. To run every terminal through another command, such as a script that runs it in a VM, set `terminalWrapper` to that command and its arguments. Jam Board appends the terminal's program and arguments, and runs the result in the worktree folder. With this setting, a shell tab runs `sb $SHELL -l`:
+Jam Board Desktop runs each terminal on the host, in the worktree folder: a shell tab runs `$SHELL -l`, a Claude tab runs `$SHELL -l -i -c claude`, a review tab runs `$SHELL -l -i -c 'claude "/jam:review"'`, and a lazygit tab runs `lazygit`. To run every terminal through another command, such as a script that runs it in a VM, set `terminalWrapper` to that command and its arguments. Jam Board Desktop appends the terminal's program and arguments, and runs the result in the worktree folder. With this setting, a shell tab runs `sb $SHELL -l`:
 
 ```json
 { "terminalWrapper": ["sb"] }
 ```
 
-`terminalWrapper` must be a non-empty list of non-empty strings. Jam Board finds the command on the `PATH` of `jam-factory-server`, then in `/opt/homebrew/bin` and `/usr/local/bin`. The launchd agent's `PATH` holds only the system folders, so save the command in one of these two folders, or give its absolute path. Jam Board reads `terminalWrapper` each time it opens a terminal, so a change applies to the next terminal. When `terminalWrapper` is not valid, Jam Board opens no terminal and shows the error in the tab.
+`terminalWrapper` must be a non-empty list of non-empty strings. Jam Board Desktop finds the command on the `PATH` of `jam-factory-server`, then in `/opt/homebrew/bin` and `/usr/local/bin`. The launchd agent's `PATH` holds only the system folders, so save the command in one of these two folders, or give its absolute path. Jam Board Desktop reads `terminalWrapper` each time it opens a terminal, so a change applies to the next terminal. When `terminalWrapper` is not valid, Jam Board Desktop opens no terminal and shows the error in the tab.
 
-To create a worktree, press `b` on the PRs page of a main checkout. Enter the worktree name. Jam Board creates a new branch at the main checkout's HEAD in a sibling folder named after the worktree, then opens the worktree page. To prefix the branch with your GitHub user, set `githubUser`. With `"githubUser": "octonato"`, the name `rate-limit` gives the branch `octonato/rate-limit` in the folder `rate-limit`:
+To create a worktree, press `b` on the PRs page of a main checkout. Enter the worktree name. Jam Board Desktop creates a new branch at the main checkout's HEAD in a sibling folder named after the worktree, then opens the worktree page. To prefix the branch with your GitHub user, set `githubUser`. With `"githubUser": "octonato"`, the name `rate-limit` gives the branch `octonato/rate-limit` in the folder `rate-limit`:
 
 ```json
 { "githubUser": "octonato" }
 ```
 
-The home page of Jam Board shows one tile per repo in `repos`, in the key order of the file. A tile shows the repo's GitHub name, its latest release or newest tag, and its counts of open PRs, worktrees, sessions that are not done, and terminal tabs. The session and terminal icons take the color of the most urgent state. Click a tile to open its PRs page, or ⌘-click it to open the PRs page in its own window. The refresh button of a tile reloads its GitHub data with `gh`, and `+` creates a worktree. A repo whose checkout has an error shows only the error. Click Jam Board in the header to return to the home page.
+The home page of Jam Board Desktop shows one tile per repo in `repos`, in the key order of the file. A tile shows the repo's GitHub name, its latest release or newest tag, and its counts of open PRs, worktrees, sessions that are not done, and terminal tabs. The session and terminal icons take the color of the most urgent state. Click a tile to open its PRs page, or ⌘-click it to open the PRs page in its own window. The refresh button of a tile reloads its GitHub data with `gh`, and `+` creates a worktree. A repo whose checkout has an error shows only the error. Click the title in the header to return to the home page.
 
-A worktree's GitHub tab shows the worktree's GitHub page inside Jam Board. Jam Board takes the first page it finds:
+A worktree's GitHub tab shows the worktree's GitHub page inside Jam Board Desktop. Jam Board Desktop takes the first page it finds:
 
 1. The PR in `.nogit/pr.md`.
 2. The branch's PR, open, closed or merged.
@@ -233,12 +241,12 @@ A worktree opens on its GitHub tab, unless it has a terminal tab. The tab keeps 
 { "githubSignInHosts": ["*.okta.com"] }
 ```
 
-Jam Board reads `githubSignInHosts` when a window first shows its GitHub tab. Reopen the window after a change. The tab shows an error when an entry is not a valid host.
+Jam Board Desktop reads `githubSignInHosts` when a window first shows its GitHub tab. Reopen the window after a change. The tab shows an error when an entry is not a valid host.
 
 Press ⇧⌘G while a GitHub tab shows to open the GitHub pop-up over it. Type to filter the rows. Press ↑ and ↓ to move, `Enter` to run the selected row and `Esc` to close. When the tab shows a PR or an issue of a repo in `repos`, the pop-up lists an action row first:
 
 - **Check out PR #N** checks out the PR into a new sibling worktree, or finds the worktree that holds it. A new worktree gets the PR title and link in `.nogit/pr.md`. Then it opens the worktree in its own window.
-- **Start work on issue #N** asks for the worktree name, with a suggested name in the field. The suggestion joins the first 4 words of the issue title with `_`, in lowercase, and appends `_N`. Every character that is not a letter or a digit splits words. The issue `[SDK] Add rate-limit: per tenant` #45 gives `sdk_add_rate_limit_45`, and a title with no words gives `issue_45`. Edit the name, or press `Enter` to keep it. Jam Board creates the worktree as `b` does on the PRs page. It writes the issue title and link to `.nogit/issue.md` in the worktree, then opens the worktree in its own window.
+- **Start work on issue #N** asks for the worktree name, with a suggested name in the field. The suggestion joins the first 4 words of the issue title with `_`, in lowercase, and appends `_N`. Every character that is not a letter or a digit splits words. The issue `[SDK] Add rate-limit: per tenant` #45 gives `sdk_add_rate_limit_45`, and a title with no words gives `issue_45`. Edit the name, or press `Enter` to keep it. Jam Board Desktop creates the worktree as `b` does on the PRs page. It writes the issue title and link to `.nogit/issue.md` in the worktree, then opens the worktree in its own window.
 
 Then the pop-up lists each repo in `repos` by its local `org/repo`, with its GitHub `owner/name` when the two differ. `Enter` on a repo loads its GitHub page in the tab.
 
@@ -248,21 +256,21 @@ The pop-up finds the repo of a PR or an issue by the repo's GitHub name. When th
 { "repos": { "akka/runtime": { "github": "lightbend/akka-runtime" } } }
 ```
 
-The Go menu of Jam Board holds the board-wide keys: ⇧⌘B, ⇧⌘W, ⇧⌘T, ⇧⌘G, ⌥⌘[, ⌥⌘], ⌘T, ⌘G, ⌘S, ⌘N and ⌘0. The menu gets these keys before the focused view does, so they work while the GitHub tab has focus. Every other key goes to the focused view.
+The Go menu of Jam Board Desktop holds the board-wide keys: ⇧⌘B, ⇧⌘W, ⇧⌘T, ⇧⌘G, ⌥⌘[, ⌥⌘], ⌘T, ⌘G, ⌘S, ⌘N and ⌘0. The menu gets these keys before the focused view does, so they work while the GitHub tab has focus. Every other key goes to the focused view.
 
-To open a worktree from a terminal, run `jb` in it, or pass its path or a folder inside it. `jb` opens the worktree in its own Jam Board window, or focuses the window when it is open. It starts Jam Board when it is not running. The worktree must be a linked worktree of a checkout in `repos`:
+To open a worktree from a terminal, run `jb` in it, or pass its path or a folder inside it. `jb` opens the worktree in its own Jam Board Desktop window, or focuses the window when it is open. It starts Jam Board Desktop when it is not running. The worktree must be a linked worktree of a checkout in `repos`:
 
 ```sh
 jb ~/Sources/octonato/jam-factory/rate-limit
 ```
 
-To start a review, press `r` on the worktree page of a linked worktree whose branch has an open PR, or click the Review button on its card. Jam Board opens a new tab that runs `claude "/jam:review"` and shows it. It names the tabs `review`, `review 2`, and so on, and reuses a name once its tab closes. Without an open PR, the page has neither the key nor the button.
+To start a review, press `r` on the worktree page of a linked worktree whose branch has an open PR, or click the Review button on its card. Jam Board Desktop opens a new tab that runs `claude "/jam:review"` and shows it. It names the tabs `review`, `review 2`, and so on, and reuses a name once its tab closes. Without an open PR, the page has neither the key nor the button.
 
-To refresh the branch, press `u` on the worktree page of a linked worktree whose branch has an open PR, or click the Refresh branch button on its card. Jam Board fetches the PR head. It fast-forwards the branch, leaves it when it is already there, or resets it after a rebase or a force push. It refuses on uncommitted changes, on a branch that is not the PR's, on a PR that is not open, and on commits GitHub does not have. A reset needs GitHub to know the local head.
+To refresh the branch, press `u` on the worktree page of a linked worktree whose branch has an open PR, or click the Refresh branch button on its card. Jam Board Desktop fetches the PR head. It fast-forwards the branch, leaves it when it is already there, or resets it after a rebase or a force push. It refuses on uncommitted changes, on a branch that is not the PR's, on a PR that is not open, and on commits GitHub does not have. A reset needs GitHub to know the local head.
 
 Any live review session watches its PR. `jam-factory-server` checks the PR's head every 5 minutes. When the head moves past the worktree's HEAD, a red dot shows on the repo tile, the PR row and the worktree card. `u` clears the dot by refreshing the branch. To dismiss the dot instead, click the dot button on the worktree card or press `x` on the worktree page. The watch ends when the PR is merged or closed, or when the worktree is removed. `jam-factory-server` keeps the watches in `~/.jam-factory/watches.json`.
 
-To remove a worktree, press `d` on its worktree page. Jam Board first checks that the main checkout's branch, or its upstream, holds the worktree's branch. A merge or a squash merge counts. When it does not, the dialog warns that the branch is not merged yet and offers Force. Force skips the check. Otherwise, confirm in the dialog. Jam Board runs `git worktree remove`, which refuses a worktree with modified or untracked files. It then deletes the branch and closes the worktree's terminals. Jam Board then returns to the home page. A standalone window closes.
+To remove a worktree, press `d` on its worktree page. Jam Board Desktop first checks that the main checkout's branch, or its upstream, holds the worktree's branch. A merge or a squash merge counts. When it does not, the dialog warns that the branch is not merged yet and offers Force. Force skips the check. Otherwise, confirm in the dialog. Jam Board Desktop runs `git worktree remove`, which refuses a worktree with modified or untracked files. It then deletes the branch and closes the worktree's terminals. Jam Board Desktop then returns to the home page. A standalone window closes.
 
 Restart `jam-factory-server` after you change `root`, `port`, `mcpPort` or `allowedHosts`:
 
@@ -272,14 +280,14 @@ launchctl kickstart -k "gui/$(id -u)/io.github.octonato.jam-factory.server"
 
 Each session lives in `<root>/<org>/<repo>/sessions/<branch>/<session id>/`. `<repo>` is the name of the worktree's parent folder, and `<org>` is the name of the folder above it. For the worktree `~/Sources/my-team/sdk/rate-limit`, `<org>` is `my-team` and `<repo>` is `sdk`. `<branch>` is the last segment of the branch name: `octonato/rate-limit` gives `rate-limit`.
 
-A branch holds one folder per session. The session id is `<category>-<YYYYMMDD-HHMM>-<short sha>`. It uses the UTC minute and HEAD at the start, such as `review-20261104-0905-3f00486`. The category tells the sessions of a branch apart, and Jam Board shows it:
+A branch holds one folder per session. The session id is `<category>-<YYYYMMDD-HHMM>-<short sha>`. It uses the UTC minute and HEAD at the start, such as `review-20261104-0905-3f00486`. The category tells the sessions of a branch apart, and Jam Board Desktop shows it:
 
 - `session`: a build or vibe session of `/jam:take` or `/jam:just-vibe`.
 - `review`: a review session of `/jam:review`.
 - `walk`: a walk of `/jam:walk-through`.
 - `lesson`: a track of `/jam:learn`.
 
-A branch holds at most one live `session` and one live `review`, and any number of walks and lessons. So a review and a walk can run on the same branch at once, from two agent sessions. Archive a session on Jam Board to start a new one of its category.
+A branch holds at most one live `session` and one live `review`, and any number of walks and lessons. So a review and a walk can run on the same branch at once, from two agent sessions. Archive a session on Jam Board Desktop to start a new one of its category.
 
 The `jam-factory-mcp` server moves sessions of the older `<root>/<org>/<repo>/sessions/<session id>/` layout into their branch folder when it starts. A moved session's id ends with `-migrated`.
 
@@ -293,7 +301,7 @@ Then invoke the factory with a description: `/jam:take Add rate limiting` in Cla
 
 ### Run agents in a VM
 
-This example runs Claude Code and Codex in [Lima](https://lima-vm.io/) VMs that mount only your source trees. `jam-factory-server`, Jam Board, the factory and `jam-factory-mcp` stay on the host.
+This example runs Claude Code and Codex in [Lima](https://lima-vm.io/) VMs that mount only your source trees. `jam-factory-server`, Jam Board Desktop, the factory and `jam-factory-mcp` stay on the host.
 
 Install Lima on the host:
 
@@ -361,11 +369,11 @@ Set up each VM from a shell in it, such as `limactl shell personal`:
    url = "http://host.lima.internal:8732/mcp"
    ```
 
-5. Install `lazygit`, and your host login shell at its host path, such as `/bin/zsh`. Jam Board's terminals run them in the VM.
+5. Install `lazygit`, and your host login shell at its host path, such as `/bin/zsh`. Jam Board Desktop's terminals run them in the VM.
 
 Lima forwards `host.lima.internal` to the host's `127.0.0.1`. With another `mcpPort`, use that port in both URLs.
 
-On the host, add the VM's host name to `allowedHosts` in `~/.jam-factory/config.json`, and make Jam Board run its terminals through `sb` with `terminalWrapper`:
+On the host, add the VM's host name to `allowedHosts` in `~/.jam-factory/config.json`, and make Jam Board Desktop run its terminals through `sb` with `terminalWrapper`:
 
 ```json
 { "allowedHosts": ["host.lima.internal"], "terminalWrapper": ["sb"] }
@@ -373,11 +381,11 @@ On the host, add the VM's host name to `allowedHosts` in `~/.jam-factory/config.
 
 Restart `jam-factory-server` after you change `allowedHosts`. A change to `terminalWrapper` applies to the next terminal. A shell tab then runs `sb $SHELL -l`, and a Claude tab runs `claude` in the VM through `sb`.
 
-Through `host.lima.internal`, an agent in the VM reaches every loopback port of the host, so it can call `jam-factory-server` as well as the MCP. Jam Board limits what such a call can do on the host:
+Through `host.lima.internal`, an agent in the VM reaches every loopback port of the host, so it can call `jam-factory-server` as well as the MCP. Jam Board Desktop limits what such a call can do on the host:
 
-- Jam Board's terminals run through `sb`, so a terminal runs in the VM of its worktree.
-- Jam Board's git calls turn off the repo's hooks and fsmonitor. Its local git calls also turn off the repo's pager, external diff and signature check, the system git config and every fetch.
-- Jam Board's open actions only open apps on your screen: IntelliJ, Zed, an iTerm tab or a GitHub page.
+- Jam Board Desktop's terminals run through `sb`, so a terminal runs in the VM of its worktree.
+- Jam Board Desktop's git calls turn off the repo's hooks and fsmonitor. Its local git calls also turn off the repo's pager, external diff and signature check, the system git config and every fetch.
+- Jam Board Desktop's open actions only open apps on your screen: IntelliJ, Zed, an iTerm tab or a GitHub page.
 
 The MCP reads and writes only these places:
 
@@ -422,7 +430,7 @@ spec ─► plan ─► implement ─► verify(N) ─► triage(N) ─┬─►
 | `/jam:take <issue>` | Starts the branch's session from a GitHub issue number or URL. |
 | `/jam:take` | Starts the branch's session from what you discussed in the conversation. |
 
-`/jam:take` refuses to run on a branch that already has a live session. Resume it with `/jam:resume`, or archive it on Jam Board to start a new one. To track a deferred finding, open an issue with `/jam:gh-issue-create`. Then set the entry's `issue` to its URL.
+`/jam:take` refuses to run on a branch that already has a live session. Resume it with `/jam:resume`, or archive it on Jam Board Desktop to start a new one. To track a deferred finding, open an issue with `/jam:gh-issue-create`. Then set the entry's `issue` to its URL.
 
 ### Modes
 
@@ -468,7 +476,7 @@ When the branch has a done build or vibe session, `/jam:review` adds a round to 
 
 When the branch has no live session, `/jam:review` reviews its open PR as a review session. `/jam:review --fix` starts a vibe session instead and adds the round to it. Its request is the title and body of the branch's open PR, or the branch's commit messages when it has no PR. It refuses to run on the base branch. When the branch has a live review session, `/jam:review` resumes it, with or without `--fix`.
 
-A review session reviews a coworker's PR. Each run is a round: it reviews the PR, then writes the PR comment. It changes no code and makes no commits. The factory never posts the comment. Jam Board posts it when you click Submit, or press `s`, on the round's `submit.md`. It asks first, then records the post in `round-N/submitted.md`. A round is posted once.
+A review session reviews a coworker's PR. Each run is a round: it reviews the PR, then writes the PR comment. It changes no code and makes no commits. The factory never posts the comment. Jam Board Desktop posts it when you click Submit, or press `s`, on the round's `submit.md`. It asks first, then records the post in `round-N/submitted.md`. A round is posted once.
 
 Check out the PR first:
 
@@ -486,7 +494,7 @@ verify(N) ─► submit(N) ─► done
 - **submit**: writes the PR comment to `round-N/submit.md`, then drops the findings already on the PR.
 - **done**: shows the PR URL, the comment's path and its number of findings.
 
-Jam Board shows the session. Its Comment node opens `round-N/submit.md`. Once the round is posted, the node shows `posted {time}` and a `submitted` link that opens `round-N/submitted.md`.
+Jam Board Desktop shows the session. Its Comment node opens `round-N/submit.md`. Once the round is posted, the node shows `posted {time}` and a `submitted` link that opens `round-N/submitted.md`.
 
 The session's `mode` sets when a review session asks you something:
 
@@ -539,7 +547,7 @@ In `interactive` mode, the factory restates the request and its approach, and wa
 | `/jam:just-vibe` | Runs a quick task from what you discussed in the conversation. |
 | `-a` or `-i` on any call | Sets the session's mode to `autonomous` or `interactive`. |
 
-`/jam:just-vibe` refuses to run on a branch that already has a live session. Resume it with `/jam:resume`, or archive it on Jam Board to start a new one. `/jam:resume` also resumes a vibe session. Once it is done, `/jam:review` adds a review round to it, and `/jam:feedback` imports its PR feedback. On a branch with no live session, `/jam:review --fix` and `/jam:feedback` start a done vibe session for the work already on the branch.
+`/jam:just-vibe` refuses to run on a branch that already has a live session. Resume it with `/jam:resume`, or archive it on Jam Board Desktop to start a new one. `/jam:resume` also resumes a vibe session. Once it is done, `/jam:review` adds a review round to it, and `/jam:feedback` imports its PR feedback. On a branch with no live session, `/jam:review --fix` and `/jam:feedback` start a done vibe session for the work already on the branch.
 
 ### Walk-through sessions
 
@@ -548,12 +556,12 @@ In `interactive` mode, the factory restates the request and its approach, and wa
 walk ─► done
 ```
 
-- **walk**: the skill maps the route, then writes the steps one at a time. Jam Board shows a card for each step in `walk.json`. A card opens its step as soon as the step is written.
-- **done**: the skill prints the session and the step titles. Read the walk on Jam Board.
+- **walk**: the skill maps the route, then writes the steps one at a time. Jam Board Desktop shows a card for each step in `walk.json`. A card opens its step as soon as the step is written.
+- **done**: the skill prints the session and the step titles. Read the walk on Jam Board Desktop.
 
 On an error it cannot resolve, the skill sets the stage to `blocked`, with the reason in `session.json`. A walk has no resume: run `/jam:walk-through` again.
 
-A step in changes mode holds git diffs. A step in code-path mode holds lines of code. The `jam-factory-mcp` server copies both from git and the worktree. The model never types them. Jam Board highlights both. Each diff has its own Unified / Split toggle, with Unified as the default.
+A step in changes mode holds git diffs. A step in code-path mode holds lines of code. The `jam-factory-mcp` server copies both from git and the worktree. The model never types them. Jam Board Desktop highlights both. Each diff has its own Unified / Split toggle, with Unified as the default.
 
 `-i` walks you through the steps in the terminal instead. It writes no files and creates no session.
 
@@ -565,12 +573,12 @@ A step in changes mode holds git diffs. A step in code-path mode holds lines of 
 lesson ─► done
 ```
 
-- **lesson**: the skill researches the topic and reads the code it touches. It writes the mission and the outline to `mission.md` and `track.json`. Then it writes the track's landing page, each lesson one after the other, and the reference pages. Jam Board shows a stop for each lesson in `track.json`. A stop opens its lesson as soon as the lesson is written.
-- **done**: the skill prints the session and the lesson titles. Read the track on Jam Board, and ask your questions in the conversation.
+- **lesson**: the skill researches the topic and reads the code it touches. It writes the mission and the outline to `mission.md` and `track.json`. Then it writes the track's landing page, each lesson one after the other, and the reference pages. Jam Board Desktop shows a stop for each lesson in `track.json`. A stop opens its lesson as soon as the lesson is written.
+- **done**: the skill prints the session and the lesson titles. Read the track on Jam Board Desktop, and ask your questions in the conversation.
 
 In `default` mode, the skill asks a few questions when your reason or your prior knowledge is unclear. Then it shows the mission and the outline once, and waits for your approval. `-a` or `--autonomously` skips both. No lesson waits on quiz results.
 
-Jam Board renders each lesson as HTML, in a sandboxed frame. The lessons share the session's `assets/course.css` and `assets/quiz.js`. A link to another lesson opens it and moves the metro to its stop. A click on a `path:line` citation opens the file in Zed. A ⌘-click opens it in IntelliJ. An outside link opens in the browser.
+Jam Board Desktop renders each lesson as HTML, in a sandboxed frame. The lessons share the session's `assets/course.css` and `assets/quiz.js`. A link to another lesson opens it and moves the metro to its stop. A click on a `path:line` citation opens the file in Zed. A ⌘-click opens it in IntelliJ. An outside link opens in the browser.
 
 On an error it cannot resolve, the skill sets the stage to `blocked`, with the reason in `session.json`. A lesson session has no resume: run `/jam:learn` again.
 
@@ -596,7 +604,7 @@ Adapted from the `teach` skill of https://github.com/mattpocock/skills (MIT). Se
       extras.md                  extra reviewer candidates and your pick
       triage.md
       submit.md                  the PR comment, review sessions only
-      submitted.md               what Jam Board posted, review sessions only
+      submitted.md               what Jam Board Desktop posted, review sessions only
 ```
 
 The `jam-factory-mcp` server writes every file under `<root>`. A vibe session writes only `session.json`, `request.md`, `tasks.md` and `runs.jsonl`, until `/jam:review` or `/jam:feedback` adds a round. Its `request.md` may end with two sections. `## Clarifications` holds the questions the factory asked and your answers. `## Assumptions` holds the choices the factory made alone.
@@ -631,7 +639,7 @@ Export after the last verify or `-f` round. Files exported earlier would sit in 
 
 ### Commit and archive
 
-To keep the Markdown files of a repo's sessions in the repo, set `specDir` in its `repos` entry. Jam Board then offers to commit them when you archive a session:
+To keep the Markdown files of a repo's sessions in the repo, set `specDir` in its `repos` entry. Jam Board Desktop then offers to commit them when you archive a session:
 
 ```json
 { "repos": { "octonato/jam-factory": { "specDir": "specs" } } }
@@ -654,13 +662,13 @@ Every other session keeps the plain archive dialog.
 
 The files go to `{specDir}/{date}-{branch}`. `{date}` is the archive date, `yyyy-mm-dd`, in the local time zone of the machine that runs `jam-factory-server`. `{branch}` is the last segment of the branch name. With `"specDir": "specs"`, the branch `octonato/commit-specs` archived on 27 November 2026 gives `specs/2026-11-27-commit-specs`.
 
-When that folder exists, Jam Board renames it with `git mv` to `specs/2026-11-27-commit-specs-01`. The new folder is `specs/2026-11-27-commit-specs-02`. A later clash takes the highest counter plus one: `-03`, `-04` and so on. The clash check looks only at the worktree's files. When the existing folder has staged, unstaged or untracked changes, Jam Board refuses: commit or discard them first.
+When that folder exists, Jam Board Desktop renames it with `git mv` to `specs/2026-11-27-commit-specs-01`. The new folder is `specs/2026-11-27-commit-specs-02`. A later clash takes the highest counter plus one: `-03`, `-04` and so on. The clash check looks only at the worktree's files. When the existing folder has staged, unstaged or untracked changes, Jam Board Desktop refuses: commit or discard them first.
 
-Jam Board copies only the `.md` files, each at its path in the session. `round-1/reviews/independent-review.md` lands at `specs/2026-11-27-commit-specs/round-1/reviews/independent-review.md`. It never copies `session.json`, `runs.jsonl`, other JSON files or dot files.
+Jam Board Desktop copies only the `.md` files, each at its path in the session. `round-1/reviews/independent-review.md` lands at `specs/2026-11-27-commit-specs/round-1/reviews/independent-review.md`. It never copies `session.json`, `runs.jsonl`, other JSON files or dot files.
 
 The commit message is `docs: add the session files of {branch}`. The commit holds only the new folder and, after a rename, the renamed folder. Other staged and unstaged changes in the worktree stay out of the commit and stay as they were.
 
-Jam Board refuses when the session's worktree is missing or has another branch checked out. When a step fails, `jam-factory-server` deletes the copied folder, undoes the rename and restores the index. It does not archive the session. Jam Board shows the reason, with git's message when git failed. When the commit succeeds but the archive fails, the commit stays: archive the session with **Archive only**.
+Jam Board Desktop refuses when the session's worktree is missing or has another branch checked out. When a step fails, `jam-factory-server` deletes the copied folder, undoes the rename and restores the index. It does not archive the session. Jam Board Desktop shows the reason, with git's message when git failed. When the commit succeeds but the archive fails, the commit stays: archive the session with **Archive only**.
 
 `jam-factory-server` runs git with your git config. When your commits are signed and signing needs a prompt, the server cannot show it, so the commit fails.
 
@@ -690,10 +698,10 @@ The examples below use Claude Code and Antigravity syntax: `/jam:take`, `/jam:re
 | `/jam:feedback` | Imports new feedback from the branch's open GitHub PR into its done build or vibe session, as a new round. On a branch with no live session, it starts a vibe session for the feedback. Actionable feedback becomes a report, then goes through triage and the fix loop. Add `-a` to never ask, or `-i` to decide every remaining finding, including nits. Add free-text instructions to steer the import or add findings of your own. Resume an interrupted import with `/jam:resume`. It never pushes, merges or posts comments. |
 | `/jam:finalize-session` | Finishes the branch. It walks you through the session's deferred entries and archives the session with its spec files. Then it writes the PR description to `.nogit/pr-description.yaml`, or squash-merges the branch into the base, as the repo's `prEnabled` says. It merges only after you confirm. It never pushes. |
 | `/jam:just-vibe` | Runs a quick task through the factory as a vibe session: no spec, no plan, no review. The `jam-factory` MCP server keeps its session files. Run it on a feature branch, in the main checkout or in a worktree. Pass a description or a GitHub issue. Pass nothing to start from the conversation. It asks for clarification only when the request is unclear. Add `-a` to never ask, or `-i` to confirm the request first. Resume it with `/jam:resume`. It commits the work and never merges or pushes. |
-| `/jam:review` | Reviews the current branch as a factory round that Jam Board shows. When the branch has a done build or vibe session, the round goes into that session and stops before triage. Otherwise it reviews the branch's open PR, or the PR you name, as a review session, and writes the PR comment to round-N/submit.md without the findings already on the PR. Add `--full` to review the whole PR on a later round of a review session. Pass a commit hash to review from that commit. It never posts the comment. Add `--fix` to triage the findings and commit their fixes, on any branch. With `--fix` and no PR argument, a branch with no live session gets a vibe session for the round instead. Add `-a` to never ask, or `-i` to pick extra reviewers. |
+| `/jam:review` | Reviews the current branch as a factory round that Jam Board Desktop shows. When the branch has a done build or vibe session, the round goes into that session and stops before triage. Otherwise it reviews the branch's open PR, or the PR you name, as a review session, and writes the PR comment to round-N/submit.md without the findings already on the PR. Add `--full` to review the whole PR on a later round of a review session. Pass a commit hash to review from that commit. It never posts the comment. Add `--fix` to triage the findings and commit their fixes, on any branch. With `--fix` and no PR argument, a branch with no live session gets a vibe session for the round instead. Add `-a` to never ask, or `-i` to pick extra reviewers. |
 | `/jam:independent-reviewer` | Independent, read-only code review of a PR, a commit range or the current branch. A fresh subagent reviews the change and never learns how it was built. It returns the report in chat. |
-| `/jam:walk-through` | Walk-through of a code path or a set of changes, broken into logical steps. By default it saves the walk as a factory session. Jam Board shows each step as soon as it is written. Add `-i` to walk through it one step at a time in the terminal instead. `-i` writes no files. |
-| `/jam:learn` | Writes a whole track of HTML lessons on a topic into a factory lesson session. Jam Board shows each lesson as soon as it is written, and renders it as HTML. It runs on any branch. It may ask a few questions, then waits for your approval of the outline. Add `-a` to skip both. It ships only in the Claude Code plugin. |
+| `/jam:walk-through` | Walk-through of a code path or a set of changes, broken into logical steps. By default it saves the walk as a factory session. Jam Board Desktop shows each step as soon as it is written. Add `-i` to walk through it one step at a time in the terminal instead. `-i` writes no files. |
+| `/jam:learn` | Writes a whole track of HTML lessons on a topic into a factory lesson session. Jam Board Desktop shows each lesson as soon as it is written, and renders it as HTML. It runs on any branch. It may ask a few questions, then waits for your approval of the outline. Add `-a` to skip both. It ships only in the Claude Code plugin. |
 
 ## Agents
 
@@ -732,20 +740,20 @@ These files are for you, not for the project. Add `.nogit/` to your global gitig
 1. Find the file with `git config --global core.excludesFile`. If it prints nothing, Git uses `~/.config/git/ignore`.
 2. Add the line `.nogit/` to that file.
 
-## Try a branch's board
+## Try a branch's Jam Board Desktop
 
-`./try-branch` runs a branch's `jam-factory-server` and Jam Board beside the installed ones. Run it at the root of the branch's worktree:
+`./try-branch` runs a branch's `jam-factory-server` and Jam Board Desktop beside the installed ones. Run it at the root of the branch's worktree:
 
 ```sh
 ./try-branch              # port 8740, MCP port 8741
 ./try-branch --port 8750  # port 8750, MCP port 8751
 ```
 
-It builds both in release mode in the worktree's `app/target`. It leaves `/Applications` and `~/.local/bin` untouched. It starts the branch server with `JAM_FACTORY_PORT` set to the port and `JAM_FACTORY_MCP_PORT` set to the port plus one, and writes the server log to `.nogit/try-branch/server.log`. It stops with an error when either port is in use. Once the server answers, it runs the branch board in the foreground on the same port. It stops the branch server when the board quits or on Ctrl+C.
+It builds both in release mode in the worktree's `app/target`. It leaves `/Applications` and `~/.local/bin` untouched. It starts the branch server with `JAM_FACTORY_PORT` set to the port and `JAM_FACTORY_MCP_PORT` set to the port plus one, and writes the server log to `.nogit/try-branch/server.log`. It stops with an error when either port is in use. Once the server answers, it runs the branch Jam Board Desktop in the foreground on the same port. It stops the branch server when Jam Board Desktop quits or on Ctrl+C.
 
-The branch pair shares these with the installed board:
+The branch pair shares these with the installed Jam Board Desktop:
 
-- The factory sessions and the `repos` in `~/.jam-factory/config.json`. An edit in one board shows up in the other.
+- The factory sessions and the `repos` in `~/.jam-factory/config.json`. An edit in one Jam Board Desktop shows up in the other.
 - The GitHub sign-in cookies.
 - The installed `jam-factory-mcp`. The branch server runs the one in `~/.local/bin`, so it does not test MCP changes of the branch.
 - `jam-board://` links and `jb`. They keep opening the installed app.
@@ -754,7 +762,7 @@ Each server runs its own terminals.
 
 ## Release
 
-`just release` cuts a release of Jam Board. Run it at the repository root on a clean worktree:
+`just release` cuts a release of Jam Factory. Run it at the repository root on a clean worktree:
 
 ```sh
 just release              # bumps the patch version
@@ -763,6 +771,6 @@ just release major
 just release 0.2.0
 ```
 
-It sets the new version in `app/Cargo.toml` and runs the gates. It commits `rel: vX.Y.Z` and tags `vX.Y.Z`. Then it installs Jam Board as `just install` does, and offers to push the commit and the tag. When the gates fail, it restores `app/Cargo.toml` and `app/Cargo.lock` and stops before the commit. When the install fails, the commit and the tag stay. Fix the cause, run `just install`, then push the branch and the tag `vX.Y.Z`.
+It sets the new version in `app/Cargo.toml` and runs the gates. It commits `rel: vX.Y.Z` and tags `vX.Y.Z`. Then it installs every part as `just install` does, and offers to push the commit and the tag. When the gates fail, it restores `app/Cargo.toml` and `app/Cargo.lock` and stops before the commit. When the install fails, the commit and the tag stay. Fix the cause, run `just install`, then push the branch and the tag `vX.Y.Z`.
 
-The board footer shows the build version. A build of a clean tagged commit shows `vX.Y.Z`. Any other build shows `vX.Y.Z-{8 characters of the commit}`, including `./try-branch` and a build with uncommitted changes. There, `X.Y.Z` is the highest `vX.Y.Z` tag reachable from the commit, or the version in `app/Cargo.toml` when no such tag exists.
+The footers of Jam Board and Jam Board Desktop show the build version. A build of a clean tagged commit shows `vX.Y.Z`. Any other build shows `vX.Y.Z-{8 characters of the commit}`, including `./try-branch` and a build with uncommitted changes. There, `X.Y.Z` is the highest `vX.Y.Z` tag reachable from the commit, or the version in `app/Cargo.toml` when no such tag exists.

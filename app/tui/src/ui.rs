@@ -73,7 +73,7 @@ const HELP_KEYS: [(&str, &str); 2] = [("↑↓", "scroll"), ("esc", "close")];
 const FILTER_KEYS: [(&str, &str); 2] = [("enter", "apply"), ("esc", "clear")];
 
 /// The text of the quit dialog.
-const QUIT: &str = " Quit jam-board-tui?  Confirm (q), Cancel (n/Esc) ";
+const QUIT: &str = " Quit jam-board?  Confirm (q), Cancel (n/Esc) ";
 
 /// The last line of the delete and reset dialogs.
 const CONFIRM: &str = " Confirm (y), Cancel (n/Esc) ";
@@ -775,7 +775,7 @@ mod tests {
 
     const KEY_LIST: &str = "z zed  i intellij  g lazygit  o board  r review  R refresh  d delete  h hide  H hidden  esc dismiss  ⌘r reload  / filter  ? help  q quit";
 
-    const QUIT_TEXT: &str = " Quit jam-board-tui?  Confirm (q), Cancel (n/Esc) ";
+    const QUIT_TEXT: &str = " Quit jam-board?  Confirm (q), Cancel (n/Esc) ";
 
     const HEADERS: [&str; 8] = [
         "Worktree", "PR", "Title", "CI", "Author", "Status", "+", "−",

@@ -1,4 +1,5 @@
 server_label := "io.github.octonato.jam-factory.server"
+signing_identity := "Jam Board Dev"
 
 # Default recipe — list available recipes when `just` is run with no args.
 default:
@@ -26,10 +27,10 @@ test:
 # Run the full CI quality-gate set: fmt, clippy, test.
 build: check test
 
-# Run the gates, then install Jam Board, both servers, jb and jam-board-tui.
+# Run the gates, then install Jam Board Desktop, both servers, jb and jam-board.
 install: build deploy
 
-# Run the gates, then install Jam Board, jb and jam-board-tui.
+# Run the gates, then install Jam Board Desktop, jb and jam-board.
 install-board: build deploy-board
     just clean
 
@@ -41,12 +42,12 @@ install-mcp: build deploy-mcp restart-server
 install-server: build deploy-server
     just clean
 
-# Install Jam Board, both servers, jb and jam-board-tui, then clean the target directory.
+# Install Jam Board Desktop, both servers, jb and jam-board, then clean the target directory.
 [private]
 deploy: deploy-board deploy-mcp deploy-server
     just clean
 
-# Copy the app bundle to /Applications, and jb and jam-board-tui to ~/.local/bin.
+# Sign the app bundle, copy it to /Applications, and copy jb and jam-board to ~/.local/bin.
 [private]
 deploy-board:
     #!/usr/bin/env bash
@@ -54,29 +55,85 @@ deploy-board:
 
     JAM_FACTORY_VERSION="$(./version build)"
     export JAM_FACTORY_VERSION
-    echo "Installing Jam Board v${JAM_FACTORY_VERSION}"
+    echo "Installing Jam Board Desktop v${JAM_FACTORY_VERSION}"
 
     if ! cargo tauri --version >/dev/null 2>&1; then
         echo "Error: the Tauri CLI is missing. Run 'mise install' at the repository root." >&2
         exit 1
     fi
 
+    identity="${JAM_BOARD_SIGNING_IDENTITY:-{{signing_identity}}}"
+    if ! security find-identity -p codesigning | grep -qF "\"${identity}\""; then
+        echo "Error: the code-signing identity '${identity}' is missing. Run 'just create-signing-cert'." >&2
+        exit 1
+    fi
+    export APPLE_SIGNING_IDENTITY="$identity"
+
     cargo tauri build --bundles app
 
-    if [ -d "/Applications/Jam Board.app" ]; then
-        rm -rf "/Applications/Jam Board.app"
-    fi
+    # Remove the bundle and the binary of the old names.
+    rm -rf "/Applications/Jam Board.app"
+    rm -f "$HOME/.local/bin/jam-board-tui"
 
-    cp -R "target/release/bundle/macos/Jam Board.app" /Applications/
+    rm -rf "/Applications/Jam Board Desktop.app"
+    cp -R "target/release/bundle/macos/Jam Board Desktop.app" /Applications/
 
     cargo build --release -p jb
     mkdir -p "$HOME/.local/bin"
     rm -f "$HOME/.local/bin/jb"
     cp target/release/jb "$HOME/.local/bin/"
 
-    cargo build --release -p jam-board-tui
-    rm -f "$HOME/.local/bin/jam-board-tui"
-    cp target/release/jam-board-tui "$HOME/.local/bin/"
+    cargo build --release -p jam-board
+    rm -f "$HOME/.local/bin/jam-board"
+    cp target/release/jam-board "$HOME/.local/bin/"
+
+# Create the self-signed code-signing certificate of Jam Board Desktop in the login keychain.
+create-signing-cert:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    identity="${JAM_BOARD_SIGNING_IDENTITY:-{{signing_identity}}}"
+    keychain="$HOME/Library/Keychains/login.keychain-db"
+
+    if security find-identity -p codesigning | grep -qF "\"${identity}\""; then
+        echo "The code-signing identity '${identity}' already exists."
+        exit 0
+    fi
+
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+
+    cat > "$work/cert.cnf" <<EOF
+    [req]
+    distinguished_name = dn
+    x509_extensions = ext
+    prompt = no
+
+    [dn]
+    CN = ${identity}
+
+    [ext]
+    basicConstraints = critical, CA:false
+    keyUsage = critical, digitalSignature
+    extendedKeyUsage = critical, codeSigning
+    EOF
+
+    password="$(openssl rand -hex 16)"
+
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+        -config "$work/cert.cnf" -keyout "$work/key.pem" -out "$work/cert.pem"
+
+    openssl pkcs12 -export -name "$identity" \
+        -inkey "$work/key.pem" -in "$work/cert.pem" -out "$work/identity.p12" \
+        -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 \
+        -passout "pass:${password}"
+
+    security import "$work/identity.p12" -k "$keychain" -P "$password" -T /usr/bin/codesign
+
+    echo "Trusting '${identity}' for code signing. macOS asks for your password."
+    security add-trusted-cert -p codeSign -k "$keychain" "$work/cert.pem"
+
+    echo "Created the code-signing identity '${identity}'."
 
 # Copy jam-factory-mcp to ~/.local/bin.
 [private]
@@ -165,24 +222,24 @@ uninstall-server:
 run *ARGS:
     #!/usr/bin/env bash
     # Build the binary when it is missing.
-    if [ ! -f target/release/jam-board ]; then
+    if [ ! -f target/release/jam-board-desktop ]; then
         cargo fmt --all
-        cargo build --release -p jam-board
+        cargo build --release -p jam-board-desktop
     else
         # Offer a rebuild when the binary is older than the latest commit that touched app/.
         latest_change="$(git log -1 --format=%ct -- .)"
-        binary_mtime="$(stat -f %m target/release/jam-board 2>/dev/null || stat -c %Y target/release/jam-board 2>/dev/null)"
+        binary_mtime="$(stat -f %m target/release/jam-board-desktop 2>/dev/null || stat -c %Y target/release/jam-board-desktop 2>/dev/null)"
         if [[ "$binary_mtime" -lt "$latest_change" ]]; then
-            echo "Warning: target/release/jam-board is older than the latest app change" >&2
+            echo "Warning: target/release/jam-board-desktop is older than the latest app change" >&2
             read -r -p "Do you want to rebuild first? (Y/n) " answer
             if [[ "$answer" != "n" && "$answer" != "N" ]]; then
                 cargo fmt --all
-                cargo build --release -p jam-board
+                cargo build --release -p jam-board-desktop
             fi
         fi
     fi
 
-    ./target/release/jam-board {{ARGS}}
+    ./target/release/jam-board-desktop {{ARGS}}
 
 # Bump the version (patch, minor, major or X.Y.Z), commit and tag it as vX.Y.Z, then install.
 release BUMP="patch":

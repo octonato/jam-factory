@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A terminal Jam Board that shows my worktrees and the PRs I review, read from `jam-factory-server`.
+//! Jam Board, the terminal app that shows my worktrees and the PRs I review, read from `jam-factory-server`.
 
 pub mod actions;
 pub mod app;

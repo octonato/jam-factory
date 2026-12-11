@@ -63,12 +63,12 @@ mod tests {
         );
         assert_eq!(sh("exit 3"), Err("sh failed: exit status: 3".to_string()));
 
-        let missing = SystemRunner.run("jam-board-tui-no-such-program", &[]);
+        let missing = SystemRunner.run("jam-board-no-such-program", &[]);
 
         assert!(
             missing
                 .as_ref()
-                .is_err_and(|error| error.starts_with("Cannot run jam-board-tui-no-such-program: ")),
+                .is_err_and(|error| error.starts_with("Cannot run jam-board-no-such-program: ")),
             "{missing:?}"
         );
     }

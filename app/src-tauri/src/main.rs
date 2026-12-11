@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Tauri entry point for the Jam Board desktop app.
+//! Tauri entry point for Jam Board Desktop.
 
 mod github_view;
 mod menu;
@@ -37,7 +37,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building Jam Board")
+        .expect("error while building Jam Board Desktop")
         .run(|app, event| {
             if let tauri::RunEvent::Opened { urls } = event {
                 windows::open_links(app, &urls);

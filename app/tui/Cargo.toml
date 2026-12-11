@@ -1,14 +1,14 @@
 [package]
-name = "jam-board-tui"
+name = "jam-board"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "jam_board_tui"
+name = "jam_board"
 
 [[bin]]
-name = "jam-board-tui"
+name = "jam-board"
 path = "src/main.rs"
 
 [dependencies]

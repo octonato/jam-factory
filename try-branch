@@ -51,7 +51,7 @@ fi
 
 version="$("$app/version" build)"
 
-(cd "$app" && JAM_FACTORY_VERSION="$version" cargo build --release -p jam-factory-server -p jam-board)
+(cd "$app" && JAM_FACTORY_VERSION="$version" cargo build --release -p jam-factory-server -p jam-board-desktop)
 
 mkdir -p "$logs"
 JAM_FACTORY_PORT="$port" JAM_FACTORY_MCP_PORT="$mcp_port" "$app/target/release/jam-factory-server" >"$log" 2>&1 &
@@ -86,4 +86,4 @@ fi
 
 echo "Branch server v$version on http://127.0.0.1:$port/dashboard.html, MCP on http://127.0.0.1:$mcp_port/mcp, log in $log"
 
-JAM_FACTORY_PORT="$port" "$app/target/release/jam-board"
+JAM_FACTORY_PORT="$port" "$app/target/release/jam-board-desktop"

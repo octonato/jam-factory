@@ -264,7 +264,7 @@ fn build_board_window(app: &AppHandle, label: &str, url: Url, port: u16) -> Resu
 
     let page = add_board_webview(&window, url, port).inspect_err(|_| destroy(&window))?;
     if let Err(e) = page.set_focus() {
-        eprintln!("jam-board: cannot focus the board page: {e}");
+        eprintln!("jam-board-desktop: cannot focus the board page: {e}");
     }
     ask_page_before_close(&window, &page);
 
@@ -316,7 +316,7 @@ pub fn step_text_size(app: &AppHandle, step: i32) {
     };
 
     if let Err(e) = page.eval(step_text_size_script(step)) {
-        eprintln!("jam-board: Cannot step the text size: {e}");
+        eprintln!("jam-board-desktop: Cannot step the text size: {e}");
     }
 }
 
@@ -339,11 +339,11 @@ pub fn run_menu_shortcut(app: &AppHandle, id: &str) {
         if acted(&answer)
             && let Err(e) = focusing.set_focus()
         {
-            eprintln!("jam-board: cannot focus the board page: {e}");
+            eprintln!("jam-board-desktop: cannot focus the board page: {e}");
         }
     });
     if let Err(e) = asked {
-        eprintln!("jam-board: Cannot run the menu shortcut {id}: {e}");
+        eprintln!("jam-board-desktop: Cannot run the menu shortcut {id}: {e}");
     }
 }
 
@@ -407,7 +407,7 @@ fn may_close(answer: &str) -> bool {
 
 fn destroy(window: &Window) {
     if let Err(e) = window.destroy() {
-        eprintln!("jam-board: cannot close the board window: {e}");
+        eprintln!("jam-board-desktop: cannot close the board window: {e}");
     }
 }
 

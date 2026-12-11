@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Opens a worktree of the configured repos in its own Jam Board window.
+//! Opens a worktree of the configured repos in its own Jam Board Desktop window.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ use jam_board_core::server::repos::{FixedRepos, RepoList, is_worktree};
 use jam_factory_store::root::resolve_repos;
 use url::Url;
 
-const USAGE: &str = "Usage: jb [dir]\n\nOpens the worktree that holds dir, or the current folder, in its own Jam Board window.";
+const USAGE: &str = "Usage: jb [dir]\n\nOpens the worktree that holds dir, or the current folder, in its own Jam Board Desktop window.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -92,7 +92,7 @@ fn open(url: &Url) -> Result<(), String> {
 
     if !status.success() {
         return Err(format!(
-            "open {url} failed: {status}. Is Jam Board in /Applications?"
+            "open {url} failed: {status}. Is Jam Board Desktop in /Applications?"
         ));
     }
 

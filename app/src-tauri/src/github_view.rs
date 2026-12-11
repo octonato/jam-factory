@@ -172,7 +172,7 @@ pub fn reload_focused(app: &AppHandle) {
     };
 
     if let Err(e) = reload(&view) {
-        eprintln!("jam-board: {e}");
+        eprintln!("jam-board-desktop: {e}");
     }
 }
 
@@ -261,7 +261,7 @@ fn show_on_commit(view: &Webview, label: &str) {
     }
 
     if let Err(e) = view.show() {
-        eprintln!("jam-board: Cannot show the GitHub view: {e}");
+        eprintln!("jam-board-desktop: Cannot show the GitHub view: {e}");
     }
 }
 
@@ -318,7 +318,7 @@ fn open_new_window(app: &AppHandle, label: &str, url: Url, sign_in_hosts: &[Stri
             if let Some(view) = app.get_webview(label)
                 && let Err(e) = navigate(&view, url)
             {
-                eprintln!("jam-board: {e}");
+                eprintln!("jam-board-desktop: {e}");
             }
         }
         Navigation::Browser => navigation::open_in_browser(&url),

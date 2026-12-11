@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Jam Board",
+  "productName": "Jam Board Desktop",
   "identifier": "io.cavalcanti.jam-board",
   "build": {
     "frontendDist": "../ui"

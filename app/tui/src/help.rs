@@ -67,7 +67,10 @@ pub const SECTIONS: [Section; 5] = [
             ("↑ ↓ k j", "Select a PR"),
             ("c", "Check out the PR and open its Rex session"),
             ("r", "Check out the PR and run /jam:review in it"),
-            ("o", "Open the checkout in Jam Board, else on GitHub"),
+            (
+                "o",
+                "Open the checkout in Jam Board Desktop, else on GitHub",
+            ),
             ("/", "Filter the PRs"),
             ("esc", "Close"),
         ],

@@ -107,7 +107,7 @@ pub fn open_in_browser(url: &Url) {
             Err(e) => e.to_string(),
         };
 
-        eprintln!("jam-board: cannot open {url}: {failure}");
+        eprintln!("jam-board-desktop: cannot open {url}: {failure}");
     });
 }
 

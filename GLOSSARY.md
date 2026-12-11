@@ -1,14 +1,14 @@
 # Glossary
 
-The terms of Jam Board and of the workflow around it. An alias in parentheses names the same thing.
+The terms of Jam Board, Jam Board Desktop and the workflow around them. An alias in parentheses names the same thing.
 
 ## Workflow
 
-**Main checkout**: A repository clone listed in `repos` in `~/.jam-factory/config.json`, at its `location`. Jam Board lists it with its linked worktrees.
+**Main checkout**: A repository clone listed in `repos` in `~/.jam-factory/config.json`, at its `location`. Jam Board and Jam Board Desktop list it with its linked worktrees.
 
 **Worktree**: A linked git worktree of a main checkout, in a sibling folder. It holds one feature branch.
 
-**Session**: One run of the factory on one branch. Jam Board shows its stages and files.
+**Session**: One run of the factory on one branch. Jam Board Desktop shows its stages and files.
 
 **Session type**: What a session does. Its `flow` in `session.json` sets it:
 
@@ -19,7 +19,7 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Live session**: A session that is not archived. A branch holds at most one live build or vibe session and one live review session.
 
-**Archived session**: A session with `archived: true`. Jam Board hides it. Archive a session to start a new one of its type on the same branch. Commit and archive also commits the session's Markdown files to the repo's spec folder.
+**Archived session**: A session with `archived: true`. Jam Board Desktop hides it. Archive a session to start a new one of its type on the same branch. Commit and archive also commits the session's Markdown files to the repo's spec folder.
 
 **Spec folder**: The folder of a repo, set by `specDir` in its `repos` entry, that receives the Markdown files of its committed sessions.
 
@@ -27,11 +27,11 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Deferred walk**: The step of `/jam:finalize-session` that goes through the session's deferred findings, one by one. For each one, I decide to fix it, dismiss it, keep it or open an issue for it. A kept finding is marked reviewed, and later walks skip it.
 
-## Jam Board
+## Jam Board Desktop
 
-**Jam Board**: The desktop app that shows sessions, worktrees, PRs and GitHub pages. `jam-factory-server` serves its pages.
+**Jam Board Desktop** (board GUI, board desktop): The desktop app `Jam Board Desktop.app`, run by the binary `jam-board-desktop`. It shows sessions, worktrees, PRs and GitHub pages. `jam-factory-server` serves its pages.
 
-**Home page** (main page): The page at the root of Jam Board. It shows one repo tile per main checkout, grouped by org under a title. Orgs come in alphabetical order, tiles in config order.
+**Home page** (main page): The page at the root of Jam Board Desktop. It shows one repo tile per main checkout, grouped by org under a title. Orgs come in alphabetical order, tiles in config order.
 
 **Repo tile**: The card of one main checkout on the home page. It shows the repo's name, version and counts, and opens its PRs page. The name is the config `name`, else the GitHub name.
 
@@ -53,7 +53,7 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Terminal item**: The bar item that shows the worktree's terminal tabs.
 
-**Terminal wrapper**: The command, set by `terminalWrapper` in `~/.jam-factory/config.json`, that runs every Jam Board terminal. An example is a script that runs the terminal in a VM.
+**Terminal wrapper**: The command, set by `terminalWrapper` in `~/.jam-factory/config.json`, that runs every Jam Board Desktop terminal. An example is a script that runs the terminal in a VM.
 
 **Sidebar**: The left column of the worktree page while a session item is selected. It holds the session strip and the session timeline.
 
@@ -65,19 +65,19 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 
 **Viewer**: The pane right of the sidebar. It shows the file of the selected node.
 
-**Submit**: The Jam Board action that posts a review round's PR comment on GitHub as a comment review. It records the post in `round-N/submitted.md`.
+**Submit**: The Jam Board Desktop action that posts a review round's PR comment on GitHub as a comment review. It records the post in `round-N/submitted.md`.
 
 **Follow-up question**: A question in a review round's comment about a finding of the last posted round that the PR author neither addressed nor answered. The factory asks it once.
 
-**Branch refresh**: The Jam Board action that brings a worktree's PR branch to the PR head. It fast-forwards the branch, or resets it after a rebase or a force push. It refuses when it would lose uncommitted changes or local commits.
+**Branch refresh**: The Jam Board Desktop action that brings a worktree's PR branch to the PR head. It fast-forwards the branch, or resets it after a rebase or a force push. It refuses when it would lose uncommitted changes or local commits.
 
 **Watch**: The server's record of a PR being reviewed in a linked worktree, including its submitted reviews and acknowledged commit and comment activity. Submitted reviews still count after their sessions are archived. The watch ends when the PR is merged or closed, or its worktree is removed.
 
-**Reviewed chip**: The chip on a PR row and a worktree card when a Jam Board review of the PR posted its comment from the PR's worktree, including an archived review. It turns orange with a bell when new commits or comments need attention. Dismissing the bell acknowledges the activity.
+**Reviewed chip**: The chip on a PR row and a worktree card when a Jam Board Desktop review of the PR posted its comment from the PR's worktree, including an archived review. It turns orange with a bell when new commits or comments need attention. Dismissing the bell acknowledges the activity.
 
 **Notification bell**: The orange bell that marks new commits or comments on a PR you review. It shows in the reviewed chip, on a PR row without one, on the dismiss button of the worktree card, and on a repo tile for any of its PRs.
 
-**GitHub view** (GitHub page): A GitHub page shown inside Jam Board, on a GitHub item or a PR page.
+**GitHub view** (GitHub page): A GitHub page shown inside Jam Board Desktop, on a GitHub item or a PR page.
 
 **Go menu** (navigation menu): The app menu that holds the board-wide keys. They work on every page, even while a GitHub view has the focus:
 
@@ -88,32 +88,34 @@ The terms of Jam Board and of the workflow around it. An alias in parentheses na
 - **GitHub Item** (⌘G) selects the GitHub item.
 - **First Session Item** (⌘S) selects the first session item. It does nothing when the bar has no session item.
 - **Open in New Window** (⌘N) opens the shown bar item of a worktree page in its own window.
-- **Jam Board Window** (⌘0) opens the main Jam Board window from a worktree's own window.
+- **Jam Board Window** (⌘0) opens the main Jam Board Desktop window from a worktree's own window.
 
 **Jump pop-up**: The pop-up of ⇧⌘B, ⇧⌘W and ⇧⌘T. Its Branches, Worktrees and Terminals tabs list the pages to jump to.
 
 **GitHub pop-up**: The pop-up of ⇧⌘G over a GitHub view. It checks out a PR, starts work on an issue or loads a repo page.
 
-**Jam Board TUI**: The terminal app `jam-board-tui`. It shows my worktrees and the PRs I review, and opens them in my tools.
+## Jam Board
 
-**Worktrees pane**: The top pane of the Jam Board TUI. It lists every linked worktree, mine and the ones that hold other people's PRs, under the main line of its repo.
+**Jam Board** (board): The terminal app `jam-board`. It shows my worktrees and the PRs I review, and opens them in my tools.
 
-**Repos pane**: The bottom pane of the Jam Board TUI. It lists the main line of each repo, with its PR, worktree and Rex session counts and its version.
+**Worktrees pane**: The top pane of Jam Board. It lists every linked worktree, mine and the ones that hold other people's PRs, under the main line of its repo.
 
-**Main line**: The line of a repo's main branch in a Jam Board TUI pane. In the Worktrees pane, it heads the rows of its repo. It opens the PRs modal and creates worktrees.
+**Repos pane**: The bottom pane of Jam Board. It lists the main line of each repo, with its PR, worktree and Rex session counts and its version.
 
-**Hidden worktree**: A worktree that the Jam Board TUI leaves out of the Worktrees pane. A main line whose rows are all hidden is left out too. `~/.jam-factory/tui-hidden.json` keeps the hidden worktrees.
+**Main line**: The line of a repo's main branch in a pane of Jam Board. In the Worktrees pane, it heads the rows of its repo. It opens the PRs modal and creates worktrees.
 
-**PRs modal**: The Jam Board TUI dialog that lists the open PRs of a repo. It checks out a PR into a worktree and opens it in Rex, and can start a review there.
+**Hidden worktree**: A worktree that Jam Board leaves out of the Worktrees pane. A main line whose rows are all hidden is left out too. `~/.jam-factory/tui-hidden.json` keeps the hidden worktrees.
 
-**Help page**: The Jam Board TUI popup that lists every key and what it does, grouped by where the key works.
+**PRs modal**: The Jam Board dialog that lists the open PRs of a repo. It checks out a PR into a worktree and opens it in Rex, and can start a review there.
 
-**Filter**: The query typed after `/` in the Worktrees pane or the PRs modal of the Jam Board TUI. It keeps only the lines that match it.
+**Help page**: The Jam Board popup that lists every key and what it does, grouped by where the key works.
 
-**Action mark**: The orange dot on a Jam Board TUI row that needs action. On my PR, someone else reviewed or commented. On a PR I review, the author pushed commits or someone commented.
+**Filter**: The query typed after `/` in the Worktrees pane or the PRs modal of Jam Board. It keeps only the lines that match it.
 
-**Rex mark**: The green `▶` on a Jam Board TUI row whose worktree has a Rex session.
+**Action mark**: The orange dot on a row of Jam Board that needs action. On my PR, someone else reviewed or commented. On a PR I review, the author pushed commits or someone commented.
 
-**PR status**: The `Status` column of a Jam Board TUI row: `draft`, `approved`, `review requested`, `to review` or `merged`.
+**Rex mark**: The green `▶` on a row of Jam Board whose worktree has a Rex session.
+
+**PR status**: The `Status` column of a row of Jam Board: `draft`, `approved`, `review requested`, `to review` or `merged`.
 
 **Own-PR watch**: The server's record of my open PR in a linked worktree. It notes reviews and comments by other people since my last dismissal.

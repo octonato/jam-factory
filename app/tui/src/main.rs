@@ -18,8 +18,8 @@ use std::env;
 use std::path::Path;
 use std::process::ExitCode;
 
-use jam_board_tui::hidden;
-use jam_board_tui::run::run;
+use jam_board::hidden;
+use jam_board::run::run;
 use jam_factory_store::root::{resolve_github_user, resolve_port};
 
 fn main() -> ExitCode {
@@ -34,7 +34,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("jam-board-tui: {error}");
+            eprintln!("jam-board: {error}");
             ExitCode::FAILURE
         }
     }
