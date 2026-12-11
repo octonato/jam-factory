@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::cursor::Show;
 use crossterm::event::{
@@ -133,6 +133,7 @@ fn event_loop(
     let refresher = Refresher::default();
     let mut feed = Feed::default();
     let mut app = new_app(user.clone(), hidden_file);
+    let start = Instant::now();
 
     thread::spawn({
         let api = Arc::clone(&api);
@@ -151,7 +152,7 @@ fn event_loop(
         );
 
         let frame = terminal
-            .draw(|frame| ui::draw(frame, &app))
+            .draw(|frame| ui::draw(frame, &app, ui::blink_on(start.elapsed())))
             .map_err(failed)?;
 
         app.set_height(frame.area.height);

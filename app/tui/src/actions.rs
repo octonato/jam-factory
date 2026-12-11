@@ -296,6 +296,7 @@ mod tests {
             stats: None,
             marked: false,
             rex: false,
+            agent: None,
         })
     }
 

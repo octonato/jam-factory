@@ -15,6 +15,7 @@
 //! Jam Board, the terminal app that shows my worktrees and the PRs I review, read from `jam-factory-server`.
 
 pub mod actions;
+pub mod agents;
 pub mod app;
 pub mod board;
 pub mod branch;

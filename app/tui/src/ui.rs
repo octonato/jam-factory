@@ -14,6 +14,8 @@
 
 //! The drawing of the TUI: the Worktrees and Repos panes, the PRs modal, the footer, the dialogs and the help page.
 
+use std::time::Duration;
+
 use jam_board_core::version::BUILD_VERSION;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
@@ -23,6 +25,7 @@ use ratatui::widgets::{
     Block, BorderType, Clear, Padding, Paragraph, Row as TableRow, Table, TableState,
 };
 
+use crate::agents::AgentState;
 use crate::app::{App, Dialog, Pane, PrList, shown_prs};
 use crate::board::{Item, RepoRow, Row, Status, pr_status};
 use crate::filter::Filter;
@@ -80,8 +83,11 @@ const QUIT: &str = " Quit jam-board?  Confirm (q), Cancel (n/Esc) ";
 /// The last line of the delete and reset dialogs.
 const CONFIRM: &str = " Confirm (y), Cancel (n/Esc) ";
 
-/// The color of the action mark.
+/// The color of the action mark and of a blocked agent mark.
 const ORANGE: Color = Color::Rgb(255, 165, 0);
+
+/// The length of one blink of a working agent mark: shown for its first half, blank for its second.
+pub const BLINK_CYCLE: Duration = Duration::from_secs(3);
 
 /// The header texts of the table columns of the Worktrees pane.
 const HEADER: [&str; 10] = [
@@ -115,8 +121,8 @@ const PR_TITLE_COLUMN: usize = 2;
 /// The index of the added lines column of the PRs modal. The deleted lines column follows it.
 const PR_ADDED_COLUMN: usize = 6;
 
-/// Draws `app` on `frame`.
-pub fn draw(frame: &mut Frame, app: &App) {
+/// Draws `app` on `frame`. `blink` is whether a working agent mark shows.
+pub fn draw(frame: &mut Frame, app: &App, blink: bool) {
     let [worktrees, repos, footer] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(repos_height(app)),
@@ -124,8 +130,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
     ])
     .areas(frame.area());
 
-    draw_pane(frame, app, Pane::Worktrees, worktrees);
-    draw_pane(frame, app, Pane::Repos, repos);
+    draw_pane(frame, app, Pane::Worktrees, worktrees, blink);
+    draw_pane(frame, app, Pane::Repos, repos, blink);
     draw_footer(frame, app, footer);
 
     if let Some(modal) = app.modal() {
@@ -141,6 +147,13 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
 }
 
+/// Whether `elapsed` falls in the first half of a `BLINK_CYCLE`.
+pub fn blink_on(elapsed: Duration) -> bool {
+    let cycle = BLINK_CYCLE.as_millis();
+
+    elapsed.as_millis() % cycle < cycle / 2
+}
+
 /// The height of the Repos pane: its borders, its header and one line per repo, or its borders and one text line.
 fn repos_height(app: &App) -> u16 {
     let lines = app
@@ -151,8 +164,8 @@ fn repos_height(app: &App) -> u16 {
     length(lines + 2)
 }
 
-/// Draws `pane` in `area`: its lines, or its loading or empty text.
-fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect) {
+/// Draws `pane` in `area`: its lines, or its loading or empty text. `blink` is whether a working agent mark shows.
+fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect, blink: bool) {
     let focused = app.focus() == pane;
 
     let block = frame_block(focused)
@@ -192,7 +205,7 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect) {
             header: header(&HEADER, |column| column >= ADDED_COLUMN),
             cells: items
                 .iter()
-                .map(|item| item_cells(item, app.hidden().contains(item.path())))
+                .map(|item| item_cells(item, app.hidden().contains(item.path()), blink))
                 .collect(),
             fill: Some(TITLE_COLUMN),
         },
@@ -319,11 +332,11 @@ fn frame_block(focused: bool) -> Block<'static> {
         .border_style(border_style(focused))
 }
 
-/// The cells of `item` in the Worktrees pane, all dark gray when `hidden`.
-fn item_cells(item: &Item, hidden: bool) -> Vec<Line<'static>> {
+/// The cells of `item` in the Worktrees pane, all dark gray when `hidden`. `blink` is whether a working agent mark shows.
+fn item_cells(item: &Item, hidden: bool, blink: bool) -> Vec<Line<'static>> {
     let mut cells = match item {
         Item::Main(repo) => main_cells(repo),
-        Item::Worktree(row) => row_cells(row),
+        Item::Worktree(row) => row_cells(row, blink),
     };
 
     if hidden {
@@ -347,25 +360,25 @@ fn main_cells(repo: &RepoRow) -> Vec<Line<'static>> {
     cells
 }
 
-/// The cells of a worktree row, in the order of `HEADER`.
-fn row_cells(row: &Row) -> Vec<Line<'static>> {
+/// The cells of a worktree row, in the order of `HEADER`. `blink` is whether a working agent mark shows.
+fn row_cells(row: &Row, blink: bool) -> Vec<Line<'static>> {
     let (added, deleted) = diff(row.lines());
 
     [
-        rex_mark(row),
-        mark(row),
-        branch(row),
-        number(row.pr.as_ref()),
-        row_title(row),
-        ci(row.pr.as_ref().map(|pr| &pr.ci)),
-        author(&row.author),
-        status(row.status()),
-        added,
-        deleted,
+        rex_mark(row).into(),
+        agent_mark(row.agent, blink).into(),
+        branch(row).into(),
+        pr_cell(row),
+        row_title(row).into(),
+        ci(row.pr.as_ref().map(|pr| &pr.ci)).into(),
+        author(&row.author).into(),
+        status(row.status()).into(),
+        added.into(),
+        deleted.into(),
     ]
     .into_iter()
     .enumerate()
-    .map(|(column, span)| align(span.into(), column >= ADDED_COLUMN))
+    .map(|(column, line)| align(line, column >= ADDED_COLUMN))
     .collect()
 }
 
@@ -446,12 +459,15 @@ fn rex_mark(row: &Row) -> Span<'static> {
     }
 }
 
-/// The action mark of `row`: an orange dot, or a blank.
-fn mark(row: &Row) -> Span<'static> {
-    if row.marked {
-        Span::styled("●", Style::new().fg(ORANGE))
-    } else {
-        Span::raw(" ")
+/// The agent mark of `agent`: a circle in the color of its state, or a blank. A working mark is blank unless `blink`.
+fn agent_mark(agent: Option<AgentState>, blink: bool) -> Span<'static> {
+    match agent {
+        Some(AgentState::Error) => Span::styled("●", Style::new().fg(Color::Red)),
+        Some(AgentState::Blocked) => Span::styled("●", Style::new().fg(ORANGE)),
+        Some(AgentState::Done) => Span::styled("●", Style::new().fg(Color::Green)),
+        Some(AgentState::Working) if blink => Span::styled("○", Style::new().fg(Color::Green)),
+        Some(AgentState::Idle) => Span::styled("○", Style::new().fg(Color::Green)),
+        Some(AgentState::Working) | None => Span::raw(" "),
     }
 }
 
@@ -478,6 +494,18 @@ fn number(pr: Option<&Pr>) -> Span<'static> {
         Some(pr) => Span::styled(format!("#{}", pr.number), Style::new().fg(Color::Yellow)),
         None => Span::raw(""),
     }
+}
+
+/// The PR number of `row`, followed by one space and the action mark, an orange dot, when `row.marked`.
+fn pr_cell(row: &Row) -> Line<'static> {
+    let mut line = Line::from(number(row.pr.as_ref()));
+
+    if row.marked {
+        line.push_span(Span::raw(" "));
+        line.push_span(Span::styled("●", Style::new().fg(ORANGE)));
+    }
+
+    line
 }
 
 /// The title of `row`, or a blank.
@@ -793,10 +821,10 @@ mod tests {
 
     const USER: &str = "octonato";
 
-    /// The 140×32 screen buffer that shows `app`.
+    /// The 140×32 screen buffer that shows `app`, with working agent marks shown.
     fn buffer(app: &App) -> Buffer {
         let mut terminal = Terminal::new(TestBackend::new(140, 32)).unwrap();
-        terminal.draw(|frame| draw(frame, app)).unwrap();
+        terminal.draw(|frame| draw(frame, app, true)).unwrap();
 
         terminal.backend().buffer().clone()
     }
@@ -911,6 +939,7 @@ mod tests {
             stats: None,
             marked: false,
             rex: false,
+            agent: None,
         }
     }
 
@@ -1028,6 +1057,19 @@ mod tests {
                 repo_row("akka", "gateway"),
             ],
         }
+    }
+
+    /// The board of `board()`, with the agent state `agent` on the row of `branch`.
+    fn board_with_agent(branch: &str, agent: AgentState) -> Board {
+        let mut board = board();
+
+        for row in &mut board.worktrees {
+            if row.branch == branch {
+                row.agent = Some(agent);
+            }
+        }
+
+        board
     }
 
     #[test]
@@ -1273,16 +1315,82 @@ mod tests {
     }
 
     #[test]
-    fn rex_mark_comes_before_the_action_mark() {
-        let screen = render(&app(Some(board())));
+    fn blink_on_shows_the_first_half_of_each_cycle() {
+        for millis in [0, 1499, 3000] {
+            assert!(blink_on(Duration::from_millis(millis)), "{millis}");
+        }
+
+        for millis in [1500, 2999, 4500] {
+            assert!(!blink_on(Duration::from_millis(millis)), "{millis}");
+        }
+    }
+
+    #[test]
+    fn each_agent_state_has_its_mark() {
+        for (agent, blink, symbol, color) in [
+            (Some(AgentState::Error), true, "●", Some(Color::Red)),
+            (Some(AgentState::Blocked), true, "●", Some(ORANGE)),
+            (Some(AgentState::Done), true, "●", Some(Color::Green)),
+            (Some(AgentState::Working), true, "○", Some(Color::Green)),
+            (Some(AgentState::Working), false, " ", None),
+            (Some(AgentState::Idle), false, "○", Some(Color::Green)),
+            (None, true, " ", None),
+        ] {
+            let mark = agent_mark(agent, blink);
+
+            assert_eq!(mark.content, symbol, "{agent:?} {blink}");
+            assert_eq!(mark.style.fg, color, "{agent:?} {blink}");
+        }
+    }
+
+    #[test]
+    fn the_agent_mark_sits_between_the_rex_mark_and_the_branch() {
+        let screen = render(&app(Some(board_with_agent("jb-tui", AgentState::Done))));
 
         let line = line_with(&screen, "jb-tui");
         let rex = column(line, "▶").unwrap();
-        let mark = column(line, "●").unwrap();
+        let agent = column(line, "●").unwrap();
         let branch = column(line, "jb-tui").unwrap();
 
-        assert!(rex < mark && mark < branch, "{line}");
+        assert!(rex < agent && agent < branch, "{line}");
         assert!(!line_with(&screen, "fix-footer").contains('▶'));
+    }
+
+    #[test]
+    fn the_action_mark_follows_the_pr_number() {
+        let buffer = buffer(&app(Some(board())));
+        let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
+
+        let index = index_of(&screen, "jb-tui");
+        let marked = &screen[index];
+        assert!(marked.contains("#212 ●"), "{marked}");
+
+        let mark = column(marked, "●").unwrap();
+        let cells = cell_lines(&buffer).nth(index).unwrap();
+        assert_eq!(cells[mark].fg, ORANGE);
+
+        let unmarked = line_with(&screen, "retry-budget");
+        assert!(unmarked.contains("#87"), "{unmarked}");
+        assert!(!unmarked.contains('●'), "{unmarked}");
+    }
+
+    #[test]
+    fn a_hidden_row_grays_its_agent_mark() {
+        let mut app = App::new(
+            USER.to_string(),
+            Hidden::new(["/w/retry-budget".to_string()]),
+        );
+        app.set_board(board_with_agent("retry-budget", AgentState::Error));
+        app.key(press(KeyCode::Char('H')));
+
+        let buffer = buffer(&app);
+        let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
+
+        let index = index_of(&screen, "retry-budget");
+        let mark = column(&screen[index], "●").unwrap();
+        let cells = cell_lines(&buffer).nth(index).unwrap();
+
+        assert_eq!(cells[mark].fg, Color::DarkGray);
     }
 
     #[test]
@@ -1697,10 +1805,10 @@ mod tests {
         assert!(footer.contains(&format!("v{BUILD_VERSION}")), "{footer}");
     }
 
-    /// The `width`×`height` screen lines that show `app`.
+    /// The `width`×`height` screen lines that show `app`, with working agent marks shown.
     fn render_sized(app: &App, width: u16, height: u16) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|frame| draw(frame, app)).unwrap();
+        terminal.draw(|frame| draw(frame, app, true)).unwrap();
 
         cell_lines(terminal.backend().buffer()).map(text).collect()
     }

@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The cache cycle that reads the local board data and the Rex session labels.
+//! The cache cycle that reads the local board data, the Rex session labels and the agent states.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
+use crate::agents;
 use crate::client::Api;
 use crate::feed::Update;
 use crate::model::Repo;
@@ -149,6 +150,11 @@ fn cache_cycle(
         .send(Update::Rex(rex::session_labels(runner).unwrap_or_default()))
         .map_err(|_| ())?;
     updates
+        .send(Update::Agents(
+            agents::agent_states(runner).unwrap_or_default(),
+        ))
+        .map_err(|_| ())?;
+    updates
         .send(Update::Error(errors.into_iter().next()))
         .map_err(|_| ())
 }
@@ -159,7 +165,7 @@ fn named(repo: &Repo, error: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::sync::mpsc::{self, Receiver};
     use std::sync::{Arc, Mutex};
     use std::thread;
@@ -168,6 +174,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::agents::AgentState;
     use crate::client::Api;
     use crate::feed::{Feed, Update};
     use crate::model::{
@@ -286,14 +293,43 @@ mod tests {
     #[derive(Default)]
     struct StubRunner {
         labels: Vec<&'static str>,
+        /// The labels of the working Claude records in the `rex do` reply.
+        agents: Vec<&'static str>,
         failing: bool,
-        calls: Mutex<usize>,
+        agents_failing: bool,
+        calls: Mutex<Vec<&'static str>>,
+    }
+
+    impl StubRunner {
+        /// Takes the `session.list` and `do` calls so far, in order.
+        fn calls(&self) -> Vec<&'static str> {
+            std::mem::take(&mut self.calls.lock().unwrap())
+        }
     }
 
     impl Runner for StubRunner {
         fn run(&self, program: &str, args: &[String]) -> Result<String, String> {
-            *self.calls.lock().unwrap() += 1;
             assert_eq!(program, "rex");
+
+            if args[0] == "do" {
+                self.calls.lock().unwrap().push("do");
+
+                if self.failing || self.agents_failing {
+                    return Err("rex do failed".to_string());
+                }
+
+                let records: Vec<_> = self
+                    .agents
+                    .iter()
+                    .map(
+                        |label| json!({ "label": label, "state": "working", "app": "claude-code" }),
+                    )
+                    .collect();
+
+                return Ok(json!({ "records": records }).to_string());
+            }
+
+            self.calls.lock().unwrap().push("session.list");
             assert_eq!(args[..3], ["api", "call", "session.list"]);
 
             if self.failing {
@@ -388,8 +424,8 @@ mod tests {
                 api.calls(),
                 ["repos", "cached-prs /m", "cached-github /m", "marks"]
             );
+            assert_eq!(runner.calls(), ["session.list", "do"]);
         }
-        assert_eq!(*runner.calls.lock().unwrap(), 3);
     }
 
     #[test]
@@ -403,6 +439,7 @@ mod tests {
         assert!(matches!(&updates[2], Update::Github { main, .. } if main == "/m"));
         assert!(matches!(&updates[3], Update::Marks(_)));
         assert!(matches!(&updates[4], Update::Rex(_)));
+        assert!(matches!(&updates[5], Update::Agents(_)));
     }
 
     #[test]
@@ -415,6 +452,7 @@ mod tests {
             updates,
             vec![
                 Update::Rex(HashSet::new()),
+                Update::Agents(HashMap::new()),
                 Update::Error(Some(UNREACHABLE.to_string()))
             ]
         );
@@ -614,7 +652,7 @@ mod tests {
                     .all(|row| row.rex)
             );
         }
-        assert_eq!(*runner.calls.lock().unwrap(), 2);
+        assert_eq!(runner.calls(), ["session.list", "do"].repeat(2));
         let failed = StubRunner {
             failing: true,
             ..StubRunner::default()
@@ -627,6 +665,32 @@ mod tests {
                 .iter()
                 .all(|row| !row.rex)
         );
+    }
+
+    #[test]
+    fn a_poll_sends_the_agent_states() {
+        let api = populated();
+        let runner = StubRunner {
+            agents: vec!["me@o/r/a"],
+            ..StubRunner::default()
+        };
+
+        let (updates, _) = read_cycle(&api, &runner);
+
+        let working = HashMap::from([("me@o/r/a".to_string(), AgentState::Working)]);
+
+        assert!(updates.contains(&Update::Agents(working)));
+
+        let failed = StubRunner {
+            agents: vec!["me@o/r/a"],
+            agents_failing: true,
+            ..StubRunner::default()
+        };
+
+        let (updates, _) = read_cycle(&api, &failed);
+
+        assert!(updates.contains(&Update::Agents(HashMap::new())));
+        assert_eq!(updates.last(), Some(&Update::Error(None)));
     }
 
     fn finish_cycle(updates: &Receiver<Update>) {

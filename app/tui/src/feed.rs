@@ -16,6 +16,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::agents::AgentState;
 use crate::board::{self, Board};
 use crate::model::{Marks, Pr, Repo, RepoGithub, WorktreeStats};
 
@@ -33,6 +34,8 @@ pub enum Update {
     },
     Marks(Marks),
     Rex(HashSet<String>),
+    /// The most urgent agent state per Rex session label.
+    Agents(HashMap<String, AgentState>),
     Stats(WorktreeStats),
     /// The first error of a cache cycle, or `None` after a cycle without one.
     Error(Option<String>),
@@ -46,6 +49,7 @@ pub struct Feed {
     github: HashMap<String, RepoGithub>,
     marks: Marks,
     rex: HashSet<String>,
+    agents: HashMap<String, AgentState>,
     stats: HashMap<String, WorktreeStats>,
     deleted: HashSet<String>,
 }
@@ -77,6 +81,7 @@ impl Feed {
             }
             Update::Marks(marks) => self.marks = marks,
             Update::Rex(rex) => self.rex = rex,
+            Update::Agents(agents) => self.agents = agents,
             Update::Stats(stats) => {
                 if !self.deleted.contains(&stats.path) {
                     self.stats.insert(stats.path.clone(), stats);
@@ -118,6 +123,7 @@ impl Feed {
             &self.github,
             &self.marks,
             &self.rex,
+            &self.agents,
             user,
         ))
     }
@@ -257,6 +263,25 @@ mod tests {
         assert!(board.worktrees[0].rex);
         assert_eq!(board.repos[0].name, "Project");
         assert_eq!(board.repos[0].version.as_deref(), Some("v2"));
+    }
+
+    #[test]
+    fn agents_update_reaches_the_board() {
+        let mut feed = Feed::default();
+        feed.apply(Update::Repos(vec![repo(&["/w/a"])]));
+        feed.apply(Update::Agents(HashMap::from([(
+            "me@o/r/a".to_string(),
+            AgentState::Working,
+        )])));
+
+        assert_eq!(
+            feed.board(USER).unwrap().worktrees[0].agent,
+            Some(AgentState::Working)
+        );
+
+        feed.apply(Update::Agents(HashMap::new()));
+
+        assert_eq!(feed.board(USER).unwrap().worktrees[0].agent, None);
     }
 
     #[test]

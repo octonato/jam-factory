@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The rows of the Worktrees and Repos panes. Built from the repos, their open PRs, the worktree stats, the GitHub data, the marks and the Rex session labels.
+//! The rows of the Worktrees and Repos panes. Built from the repos, their open PRs, the worktree stats, the GitHub data, the marks, the Rex session labels and the agent states.
 
 use std::collections::{HashMap, HashSet};
 
+use crate::agents::AgentState;
 use crate::model::{Marks, Pr, Repo, RepoGithub, Review, Worktree, WorktreeStats};
 use crate::rex;
 
@@ -38,6 +39,8 @@ pub struct Row {
     pub marked: bool,
     /// Whether a Rex session exists for the row.
     pub rex: bool,
+    /// The agent state of the row's Rex session, or `None` without an agent record.
+    pub agent: Option<AgentState>,
 }
 
 /// The PR status of a row.
@@ -184,7 +187,8 @@ impl Board {
 }
 
 /// Builds the board from the linked worktrees of `repos`, their PRs in `prs`, their `stats` keyed by worktree path,
-/// the `github` data keyed by main checkout path, the `marks` and the Rex session labels in `rex`.
+/// the `github` data keyed by main checkout path, the `marks`, the Rex session labels in `rex` and the `agents` states keyed by label.
+#[allow(clippy::too_many_arguments)]
 pub fn build(
     repos: &[Repo],
     prs: &HashMap<String, Vec<Pr>>,
@@ -192,6 +196,7 @@ pub fn build(
     github: &HashMap<String, RepoGithub>,
     marks: &Marks,
     rex: &HashSet<String>,
+    agents: &HashMap<String, AgentState>,
     user: &str,
 ) -> Board {
     let mut board = Board::default();
@@ -210,7 +215,7 @@ pub fn build(
             .worktrees
             .iter()
             .filter(|worktree| worktree.path != repo.path)
-            .map(|worktree| row(repo, worktree, open, stats, rex, user))
+            .map(|worktree| row(repo, worktree, open, stats, rex, agents, user))
             .collect();
 
         rows.sort_by(|a, b| a.branch.cmp(&b.branch));
@@ -265,13 +270,14 @@ fn repo_row(
     }
 }
 
-/// The unmarked row for `worktree` in `repo`, with the first PR in `open` on the worktree's branch, the worktree's entry of `stats`, and whether `rex` holds the row's label.
+/// The unmarked row for `worktree` in `repo`, with the first PR in `open` on the worktree's branch, the worktree's entry of `stats`, whether `rex` holds the row's label, and the label's entry of `agents`.
 fn row(
     repo: &Repo,
     worktree: &Worktree,
     open: &[Pr],
     stats: &HashMap<String, WorktreeStats>,
     rex: &HashSet<String>,
+    agents: &HashMap<String, AgentState>,
     user: &str,
 ) -> Row {
     let pr = worktree
@@ -303,6 +309,7 @@ fn row(
         stats: stats.get(&worktree.path).cloned(),
         marked: false,
         rex: rex.contains(&label),
+        agent: agents.get(&label).copied(),
     }
 }
 
@@ -401,7 +408,7 @@ mod tests {
         }
     }
 
-    /// The unmarked row of `worktree` of `o/r` on `branch`, with `pr`, no stats and no Rex session.
+    /// The unmarked row of `worktree` of `o/r` on `branch`, with `pr`, no stats, no Rex session and no agent state.
     fn row(worktree: &str, branch: &str, pr: Option<Pr>) -> Row {
         let author = pr
             .as_ref()
@@ -419,6 +426,7 @@ mod tests {
             stats: None,
             marked: false,
             rex: false,
+            agent: None,
         }
     }
 
@@ -439,6 +447,7 @@ mod tests {
             &HashMap::new(),
             &Marks::default(),
             &HashSet::new(),
+            &HashMap::new(),
             USER,
         );
 
@@ -457,6 +466,7 @@ mod tests {
             &HashMap::new(),
             &Marks::default(),
             &HashSet::new(),
+            &HashMap::new(),
             USER,
         );
 
@@ -481,6 +491,7 @@ mod tests {
             &HashMap::new(),
             &Marks::default(),
             &HashSet::new(),
+            &HashMap::new(),
             USER,
         );
 
@@ -503,6 +514,7 @@ mod tests {
             &HashMap::new(),
             &Marks::default(),
             &HashSet::new(),
+            &HashMap::new(),
             USER,
         );
 
@@ -524,6 +536,7 @@ mod tests {
             &HashMap::new(),
             &Marks::default(),
             &HashSet::new(),
+            &HashMap::new(),
             USER,
         );
 
@@ -549,6 +562,7 @@ mod tests {
             &HashMap::new(),
             &Marks::default(),
             &HashSet::new(),
+            &HashMap::new(),
             USER,
         );
 
@@ -599,6 +613,7 @@ mod tests {
             &HashMap::new(),
             &Marks::default(),
             &HashSet::new(),
+            &HashMap::new(),
             USER,
         );
 
@@ -654,6 +669,7 @@ mod tests {
             &HashMap::new(),
             &marks,
             &HashSet::new(),
+            &HashMap::new(),
             USER,
         );
 
@@ -695,6 +711,7 @@ mod tests {
             &HashMap::new(),
             &Marks::default(),
             &HashSet::new(),
+            &HashMap::new(),
             USER,
         );
 
@@ -827,6 +844,7 @@ mod tests {
             &HashMap::new(),
             &Marks::default(),
             &rex,
+            &HashMap::new(),
             USER,
         );
 
@@ -865,6 +883,47 @@ mod tests {
     }
 
     #[test]
+    fn rows_carry_the_agent_state_of_their_rex_session() {
+        let repos = [repo(
+            "o",
+            "r",
+            vec![on("/w/a", "a"), on("/w/b", "b"), on("/w/f", "alice/f")],
+        )];
+        let prs = prs(vec![(main("o", "r"), vec![pr(1, "alice", "alice/f")])]);
+        let agents = HashMap::from([
+            ("me@o/r/a".to_string(), AgentState::Done),
+            ("alice@o/r/f".to_string(), AgentState::Blocked),
+            ("me@o/r/f".to_string(), AgentState::Error),
+        ]);
+
+        let board = build(
+            &repos,
+            &prs,
+            &HashMap::new(),
+            &HashMap::new(),
+            &Marks::default(),
+            &HashSet::new(),
+            &agents,
+            USER,
+        );
+
+        let states: Vec<(&str, Option<AgentState>)> = board
+            .worktrees
+            .iter()
+            .map(|row| (row.worktree.as_str(), row.agent))
+            .collect();
+
+        assert_eq!(
+            states,
+            vec![
+                ("/w/a", Some(AgentState::Done)),
+                ("/w/f", Some(AgentState::Blocked)),
+                ("/w/b", None),
+            ]
+        );
+    }
+
+    #[test]
     fn repo_rows_carry_the_counts_the_version_and_the_prs() {
         let repos = [repo(
             "o",
@@ -897,6 +956,7 @@ mod tests {
             &github,
             &Marks::default(),
             &rex,
+            &HashMap::new(),
             USER,
         );
 
@@ -954,6 +1014,7 @@ mod tests {
             &github,
             &Marks::default(),
             &HashSet::new(),
+            &HashMap::new(),
             USER,
         );
 
@@ -983,6 +1044,7 @@ mod tests {
             &HashMap::new(),
             &Marks::default(),
             &HashSet::new(),
+            &HashMap::new(),
             USER,
         );
 
@@ -1006,6 +1068,7 @@ mod tests {
             &HashMap::new(),
             &Marks::default(),
             &HashSet::new(),
+            &HashMap::new(),
             USER,
         );
 
@@ -1042,6 +1105,7 @@ mod tests {
             &HashMap::new(),
             &Marks::default(),
             &HashSet::new(),
+            &HashMap::new(),
             USER,
         );
 

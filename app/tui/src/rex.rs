@@ -37,7 +37,7 @@ const LOST: &str = "lost";
 const MACOS: &str = "macos";
 
 /// The `rex` flag that stops it from starting a missing local server.
-const NO_AUTOSTART: &str = "--autostart=false";
+pub(crate) const NO_AUTOSTART: &str = "--autostart=false";
 
 /// A Rex ID, given as a string or a number.
 #[derive(Deserialize, serde::Serialize, Debug, Clone, PartialEq)]
