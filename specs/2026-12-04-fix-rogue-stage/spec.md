@@ -44,6 +44,6 @@ Add tests in `app/core/dashboard/dashboard.test.cjs`:
 ## Assumptions
 
 - The field is `origin`, with the single value `branch`. A later start path can add another value.
-- Sessions started before this change, such as `akka/runtime/wip-kv-internal-rows-patriknw/session-20261204-0953-472144bad`, keep the old drawing until someone adds `"origin": "branch"` to their `session.json` by hand.
+- Sessions started before this change, such as `acme/runtime/wip-kv-internal-rows-patriknw/session-20261204-0953-472144bad`, keep the old drawing until someone adds `"origin": "branch"` to their `session.json` by hand.
 - The step label (`default · vibe · review · round 1`) and the `session` pill stay as they are.
 - `GLOSSARY.md` needs no new term. `origin` is a `session.json` field, not domain language.

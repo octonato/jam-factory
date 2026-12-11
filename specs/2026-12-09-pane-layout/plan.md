@@ -180,15 +180,15 @@ Expected: PASS. The existing `ui.rs` tests still pass, since the drawing has not
 **Interfaces:**
 - Consumes: `Row`, `Row::status`, `Row::title`, `Row::lines`, `Status` from Task 2.
 
-- [ ] **Step 1: Write the failing tests** in `ui.rs`. Render on a 140×24 `TestBackend`. Give the `board()` fixture two repos in `mine` (`octonato/jam-factory` with two rows, `akka/sdk` with one) and one row in `reviews`.
+- [ ] **Step 1: Write the failing tests** in `ui.rs`. Render on a 140×24 `TestBackend`. Give the `board()` fixture two repos in `mine` (`octonato/jam-factory` with two rows, `acme/foo` with one) and one row in `reviews`.
 
 - `both_panes_show_the_header_row`: each pane has a line with `Worktree`, `PR`, `Title`, `CI`, `Author`, `Status`, `Diff`, in that order.
-- `rows_sit_under_their_section_header`: the line with `octonato/jam-factory` comes before both of its branch lines, and `akka/sdk` comes after them. Each branch starts 2 columns right of its section header text.
+- `rows_sit_under_their_section_header`: the line with `octonato/jam-factory` comes before both of its branch lines, and `acme/foo` comes after them. Each branch starts 2 columns right of its section header text.
 - `cells_show_the_spec_texts`: a PR row shows `#212`, the title, `passing`, the author, `draft`, `+120 −12`. A row without PR shows the stats title, `octonato` as author and the stats counts. A failing PR shows `failing`; a pending one `running`.
 - `status_texts`: rows show `approved`, `review requested`, `to review` and `merged` for the matching rows.
 - `rex_mark_comes_before_the_action_mark`: on a row with both, `column(line, "▶") < column(line, "●")`, and both come before the branch.
 - `the_selection_skips_section_headers`: with the second section's row selected (press `Down` twice in My work), the reversed line holds that row's branch, not a section header. Read the style of the buffer cells to find the reversed line.
-- `columns_align_across_sections`: `PR` header, `#212` and the `akka/sdk` row's PR number start at the same column.
+- `columns_align_across_sections`: `PR` header, `#212` and the `acme/foo` row's PR number start at the same column.
 - Drop the old `rows_show_mark_repo_branch_and_pr` test. Keep the loading, empty, footer, error and quit tests.
 
 - [ ] **Step 2: Run the tests and see them fail**

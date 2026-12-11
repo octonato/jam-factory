@@ -97,7 +97,7 @@ Clicks: a button click runs its action and stops there (`refresh` → `refreshRe
 
 - [ ] **Step 1: Write the failing JS tests** in `dashboard.test.cjs`, using the `dashboard({ fetcher, hash, tauri })` harness:
   - `the root route shows the repo dashboard in the app and in a browser`.
-  - `tiles follow the config order and show name, key, version and counts`: two repos with cached replies; first tile title is the GitHub name, key `akka/sdk`, version, `3 PRs`, worktree count, session count excludes a done session, terminal count.
+  - `tiles follow the config order and show name, key, version and counts`: two repos with cached replies; first tile title is the GitHub name, key `acme/foo`, version, `3 PRs`, worktree count, session count excludes a done session, terminal count.
   - `a tile shows the config repo name until the GitHub data loads`.
   - `a tile without a version shows no version`.
   - `the session and terminal marks take the most urgent state`: a blocked session gives `session-blocked`; an attention tab gives `term-attention`.

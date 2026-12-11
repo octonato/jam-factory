@@ -459,9 +459,9 @@ mod tests {
 
     #[test]
     fn names_org_and_repo_from_the_path() {
-        let (org, repo) = names(Path::new("/s/akka/sdk/main"));
+        let (org, repo) = names(Path::new("/s/acme/foo/main"));
 
-        assert_eq!(org, "akka");
+        assert_eq!(org, "acme");
         assert_eq!(repo, "sdk");
     }
 

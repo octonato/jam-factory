@@ -27,12 +27,12 @@ Step 1, the failing tests. Add a `prPageApp(repos = plain(prPageRepos), hash = p
 
 - `parseRoute reads a PR page route`: `parseRoute(prHash('/a b', 12))` deep-equals `{ kind: 'pr', path: '/a b', number: 12 }`.
 - `a PR page shows the PR card and only the GitHub item`: the page HTML holds `#12` and the PR title, one `bar-item` with `GitHub`, no `Terminal` item, and `posts` is `[]`.
-- `a PR page in the app shows the PR in the GitHub view`: with a Tauri invoke stub, the invokes include `['github_view_show', { view: 'worktree', path: 'pr:/s/akka/sdk/main#12', url: <pr 12 url>, ... }]`.
+- `a PR page in the app shows the PR in the GitHub view`: with a Tauri invoke stub, the invokes include `['github_view_show', { view: 'worktree', path: 'pr:/s/acme/foo/main#12', url: <pr 12 url>, ... }]`.
 - `a PR page in a browser links to the PR`: the page holds `<a` with `href="<pr 12 url>"` and `target="_blank"`. No invoke.
 - `a PR page whose PR is not open says so`: on `prHash(sdkMain, 99)`, after the fresh list lands, the page text holds `PR #99 is not open.`. Before it lands, it holds `loading…`.
 - `a PR page of an unconfigured checkout shows the reason`: on `prHash('/nowhere', 12)`, the page holds `not a configured repo` and the fetches hold no `api/prs` call.
 - `a PR page whose PR gains a worktree shows its GitHub item`: push `fixLogin` to the repos, poll, settle. `location.hash` equals `githubHashOf(fixLogin.path)`.
-- `o on a PR page posts to the PR open route`: `posts` equals `['api/prs/open?path=%2Fs%2Fakka%2Fsdk%2Fmain&number=12']`. The hash stays.
+- `o on a PR page posts to the PR open route`: `posts` equals `['api/prs/open?path=%2Fs%2Facme%2Fsdk%2Fmain&number=12']`. The hash stays.
 - `u on a PR page refreshes the PR card`: answer the view with a new title. The card shows it. Answer a second `u` with `{ pr: null }`. The page shows `PR #12 is not open.`.
 - `l, Escape and Cmd+[ on a PR page return to the PRs page with the PR selected`: for each key, the hash becomes `prsHashOf(sdkMain)` and `selectedItem` is `12`.
 - The shortcuts-table test (~1228) also iterates `PR_PAGE_KEYS`.

@@ -1122,12 +1122,12 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         write_config(
             home.path(),
-            r#"{ "githubSignInHosts": ["Akka.Okta.com", "*.okta.com"] }"#,
+            r#"{ "githubSignInHosts": ["acme.Okta.com", "*.okta.com"] }"#,
         );
 
         let hosts = resolve_sign_in_hosts(home.path()).unwrap();
 
-        assert_eq!(hosts, vec!["akka.okta.com", "*.okta.com"]);
+        assert_eq!(hosts, vec!["acme.okta.com", "*.okta.com"]);
     }
 
     #[test]

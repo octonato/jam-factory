@@ -32,7 +32,7 @@ The diff removes the session rows and the Sessions-list keys. Those were the onl
 
 `refreshRepoGithub` replaces the tile's data with the server reply. The server keeps the last values only in its in-memory cache (app/core/src/server/repo_github.rs:163). After `jam-factory-server` restarts, a failed `gh` call returns a null name, version and PR count, and the tile drops the values it showed. The function's own comment (dashboard.html:1925) says a failed fetch keeps the shown values, and the sibling `loadPrs` keeps its shown list on an error reply (dashboard.html:1827).
 
-**Evidence:** Probe test in a scratch copy. The tile shows `akka-javasdk akka/sdk v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals`. A refresh returns `{name: null, version: null, prs: null, error: 'gh: offline'}`. The tile then reads `sdk akka/sdk – PRs 2 worktrees 0 sessions 0 terminals gh: offline`. The test `a tile shows the GitHub error, and a failed refresh keeps its values` (dashboard.test.cjs:4509) covers only an error reply that carries values and a transport failure.
+**Evidence:** Probe test in a scratch copy. The tile shows `acme-javasdk acme/foo v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals`. A refresh returns `{name: null, version: null, prs: null, error: 'gh: offline'}`. The tile then reads `sdk acme/foo – PRs 2 worktrees 0 sessions 0 terminals gh: offline`. The test `a tile shows the GitHub error, and a failed refresh keeps its values` (dashboard.test.cjs:4509) covers only an error reply that carries values and a transport failure.
 
 **Suggested fix:** When the reply has an error, keep each shown value whose reply field is null (`name: reply.name ?? shown.name`, and the same for `version` and `prs`). Add a test for the null reply.
 

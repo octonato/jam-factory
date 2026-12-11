@@ -186,8 +186,8 @@ To list main checkouts in the Jam Board Desktop pop-ups (⇧⌘B, ⇧⌘W and �
 ```json
 {
   "repos": {
-    "akka/sdk": { "github": "akka/akka-sdk" },
-    "akka/runtime": { "location": "~/Code/akka/runtime/main" },
+    "acme/foo": { "github": "acme/acme-foo" },
+    "acme/bar": { "location": "~/Code/acme/bar/main" },
     "octonato/jam-factory": { "specDir": "specs" }
   }
 }
@@ -202,7 +202,7 @@ Each key is two non-empty parts split by one `/`. Each value is an object with t
 - `name`: the title of the repo tile. Without it, the tile shows the GitHub name. It must not be blank.
 - `rexTemplate`: a nonblank path to a shared JSON file describing the Rex session the TUI creates for a worktree. See [Rex session templates](#rex-session-templates).
 
-An empty object, such as `"akka/sdk": {}`, lists the repo at `~/Sources/akka/sdk/main` with the GitHub name `akka/sdk`. The key must match the folders of `location`: the name of the folder above the checkout's parent, then the parent's name. `~/Code/akka/runtime/main` gives `akka/runtime`, so it fits only the key `akka/runtime`. Jam Board Desktop lists the repos in the key order of the file.
+An empty object, such as `"acme/foo": {}`, lists the repo at `~/Sources/acme/foo/main` with the GitHub name `acme/foo`. The key must match the folders of `location`: the name of the folder above the checkout's parent, then the parent's name. `~/Code/acme/bar/main` gives `acme/bar`, so it fits only the key `acme/bar`. Jam Board Desktop lists the repos in the key order of the file.
 
 A bad key or value, or a key that does not match its `location`, is a config error: Jam Board Desktop lists no repos and shows the error. Jam Board Desktop ignores unknown fields. Two errors point to the old format:
 
@@ -251,10 +251,10 @@ Press ⇧⌘G while a GitHub tab shows to open the GitHub pop-up over it. Type t
 
 Then the pop-up lists each repo in `repos` by its local `org/repo`, with its GitHub `owner/name` when the two differ. `Enter` on a repo loads its GitHub page in the tab.
 
-The pop-up finds the repo of a PR or an issue by the repo's GitHub name. When the repo has another name on GitHub, set `github` in its `repos` entry. If `akka/runtime` lives on GitHub as `lightbend/akka-runtime`, its PR and issue pages show no action row until you set it:
+The pop-up finds the repo of a PR or an issue by the repo's GitHub name. When the repo has another name on GitHub, set `github` in its `repos` entry. If `acme/bar` lives on GitHub as `lightbend/acme-bar`, its PR and issue pages show no action row until you set it:
 
 ```json
-{ "repos": { "akka/runtime": { "github": "lightbend/akka-runtime" } } }
+{ "repos": { "acme/bar": { "github": "lightbend/acme-bar" } } }
 ```
 
 The Go menu of Jam Board Desktop holds the board-wide keys: ⇧⌘B, ⇧⌘W, ⇧⌘T, ⇧⌘G, ⌥⌘[, ⌥⌘], ⌘T, ⌘G, ⌘S, ⌘N and ⌘0. The menu gets these keys before the focused view does, so they work while the GitHub tab has focus. Every other key goes to the focused view.
@@ -307,8 +307,8 @@ Jam Board TUI can create reusable Rex layouts when you press Enter on a worktree
 ```json
 {
   "repos": {
-    "akka/runtime": {
-      "location": "~/Code/akka/runtime/main",
+    "acme/bar": {
+      "location": "~/Code/acme/bar/main",
       "rexTemplate": "octonato/dotfiles/rex/dev.json"
     },
     "octonato/jam-factory": {
@@ -393,7 +393,7 @@ On the host, the script `sb` runs a command in the VM that mounts the current fo
 # Runs a command, or a shell, in the Lima VM that mounts the current folder.
 
 case "$PWD/" in
-  "$HOME/Sources/akka/"*) vm=akka ;;
+  "$HOME/Sources/acme/"*) vm=acme ;;
   "$HOME/Sources/octonato/"*) vm=personal ;;
   *)
     echo "sb: $PWD is not in a VM's source tree" >&2

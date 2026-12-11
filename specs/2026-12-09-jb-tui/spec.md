@@ -92,7 +92,7 @@ The watches file keeps own-PR watches next to review watches. A watches file wri
 │ ● octonato/jam-factory  jb-tui       #212 Jam Board TUI   ✓  changes │
 │   octonato/jam-factory  fix-footer                                   │
 ├ 2 Reviews ──────────────────────────────────────────────────────────┤
-│ ● akka/sdk              #4120 alice  Rate limit the gateway   ✗      │
+│ ● acme/foo              #4120 alice  Rate limit the gateway   ✗      │
 └─────────────────────────────────────────────────────────────────────┘
  z zed  i intellij  g lazygit  t rex  j board  esc dismiss  r refresh  q quit   v0.1.5
 ```

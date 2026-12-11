@@ -103,7 +103,7 @@ Create it once with `start_session`, as **Start a session** says. After that, ch
   "id": "session-20261015-1402-3f00486",
   "category": "session",
   "repo": "sdk",
-  "worktree": "/Users/renato/Sources/akka/sdk/feature-1",
+  "worktree": "/Users/renato/Sources/acme/foo/feature-1",
   "branch": "feature-1",
   "base": "main",
   "mode": "default",

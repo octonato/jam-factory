@@ -176,7 +176,7 @@ mod tests {
         let sign_in_hosts = ["*.okta.com", "sso.example.org"];
 
         for url in [
-            "https://akka.okta.com/app",
+            "https://acme.okta.com/app",
             "https://a.b.okta.com/",
             "https://SSO.example.org/",
         ] {
@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn host_patterns_ignore_case() {
-        assert!(host_matches("Akka.Okta.com", "*.OKTA.com"));
+        assert!(host_matches("acme.Okta.com", "*.OKTA.com"));
         assert!(host_matches("SSO.example.org", "sso.EXAMPLE.org"));
         assert!(!host_matches("okta.com", "*.okta.com"));
         assert!(!host_matches("evilokta.com", "*.okta.com"));

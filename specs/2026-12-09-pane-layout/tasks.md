@@ -99,14 +99,14 @@ Read `plan.md`, section **Task 3: The table layout and the glossary**, and the *
 
 Columns, in order: Rex mark (green `▶` or blank), action mark (orange `●` or blank), `Worktree` (two spaces + branch), `PR` (`#{number}` or blank), `Title` (`Row::title` or blank; fills the free width), `CI` (`passing` green, `failing` red, `running` yellow, blank for none), `Author` (`row.author`), `Status` (`draft`, `approved`, `review requested`, `to review`, `merged` or blank), `Diff` (`+{a}` green, space, `−{d}` red with U+2212, or blank). The first two columns have no header text.
 
-1. Write failing tests in `ui.rs`. Render on a 140×24 `TestBackend`. Give the `board()` fixture two repos in `mine` (`octonato/jam-factory` with two rows, `akka/sdk` with one) and one row in `reviews`.
+1. Write failing tests in `ui.rs`. Render on a 140×24 `TestBackend`. Give the `board()` fixture two repos in `mine` (`octonato/jam-factory` with two rows, `acme/foo` with one) and one row in `reviews`.
    - `both_panes_show_the_header_row`: each pane has a line with `Worktree`, `PR`, `Title`, `CI`, `Author`, `Status`, `Diff`, in order.
-   - `rows_sit_under_their_section_header`: `octonato/jam-factory` comes before both of its branch lines, `akka/sdk` after them. Each branch starts 2 columns right of its section header text.
+   - `rows_sit_under_their_section_header`: `octonato/jam-factory` comes before both of its branch lines, `acme/foo` after them. Each branch starts 2 columns right of its section header text.
    - `cells_show_the_spec_texts`: a PR row shows `#212`, its title, `passing`, its author, `draft`, `+120 −12`. A row without PR shows the stats title, `octonato` as author and the stats counts. A failing PR shows `failing`; a pending one `running`.
    - `status_texts`: rows show `approved`, `review requested`, `to review` and `merged`.
    - `rex_mark_comes_before_the_action_mark`: on a row with both, `column(line, "▶") < column(line, "●")`, both before the branch.
    - `the_selection_skips_section_headers`: select the second section's row (`Down` twice in My work). The reversed line holds that row's branch, not a section header. Find the reversed line from the buffer cell styles.
-   - `columns_align_across_sections`: the `PR` header, `#212` and the `akka/sdk` row's PR number start at the same column.
+   - `columns_align_across_sections`: the `PR` header, `#212` and the `acme/foo` row's PR number start at the same column.
    - Drop `rows_show_mark_repo_branch_and_pr`. Keep the loading, empty, footer, error and quit tests.
 2. Run `cargo test -p jam-board-tui ui::` in `app/`. Expect a failure.
 3. Implement:

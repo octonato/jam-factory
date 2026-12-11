@@ -45,7 +45,7 @@ None.
 - **Where:** dashboard.html:1935 (1926-1944).
 - **Spec:** "A failed GitHub fetch keeps the last good values beside the error."
 - **What goes wrong:** the server keeps the last values only in its in-memory cache. After `jam-factory-server` restarts that cache is empty: `just install-server`, a launchd KeepAlive restart, or the restart README asks for after a config change all do this. On the next refresh with `gh` failing (offline, or expired auth), the server replies `{name:null, version:null, prs:null, error}`. `refreshRepoGithub` then replaces the tile's good values with those nulls.
-- **Evidence (probe):** the tile text went from `akka-javasdk akka/sdk v3.4.1 3 PRs …` to `sdk akka/sdk – PRs … gh: network down`.
+- **Evidence (probe):** the tile text went from `acme-javasdk acme/foo v3.4.1 3 PRs …` to `sdk acme/foo – PRs … gh: network down`.
 - **Fix:** when `reply.error !== null`, keep each shown value whose reply field is null (`name: reply.name ?? shown.name`, and so on). Add a test.
 
 **3. The removed Sessions page leaves dead code.**

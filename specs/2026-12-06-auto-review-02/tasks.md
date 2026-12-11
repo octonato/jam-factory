@@ -207,7 +207,7 @@ test('the worktree card offers Refresh branch after Review with an open PR')
 // pathA, a pending PR list and sdkMain have no data-action="refresh-branch"
 
 test('the Refresh branch button posts the refresh')
-// clickCard(app, 'refresh-branch') → posts == ['api/worktrees/refresh?path=%2Fs%2Fakka%2Fsdk%2Ffix-login&number=12']
+// clickCard(app, 'refresh-branch') → posts == ['api/worktrees/refresh?path=%2Fs%2Facme%2Fsdk%2Ffix-login&number=12']
 
 test('u refreshes the branch from the worktree page and a session item')
 // press 'u' on the worktree page → one post as above; hash unchanged

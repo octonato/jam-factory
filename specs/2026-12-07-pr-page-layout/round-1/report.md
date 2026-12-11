@@ -23,7 +23,7 @@
 
 **Evidence:** The independent reviewer added a probe test at 51af4f6. Setup: `prPageRepos` plus `{ path: '/private/tmp/claude-502/agent', branch: 'alice/fix-login' }`. Steps: press ArrowDown, press `c`, and answer the checkout with the temp path, as prs.rs:601 does. Output:
 ```
-PROBE posts ["api/prs/checkout?path=%2Fs%2Fakka%2Fsdk%2Fmain&number=12"]
+PROBE posts ["api/prs/checkout?path=%2Fs%2Facme%2Fsdk%2Fmain&number=12"]
 PROBE hash #/worktree/%2Fprivate%2Ftmp%2Fclaude-502%2Fagent
 PROBE page not a configured worktree
 ```

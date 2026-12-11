@@ -14,10 +14,10 @@
 
 - [ ] **Step 1: Write the failing tests**
 
-Test `the repos list drops worktrees in temp folders`: answer `api/repos` with one repo whose worktrees are `/s/akka/sdk/fix-login`, `/tmp/claude-502/a`, `/private/tmp/claude-502/b`, `/var/folders/xy/T/c` and `/private/var/folders/xy/T/d`. Assert:
-- `reposState.repos[0].worktrees.map((w) => w.path)` deep-equals `['/s/akka/sdk/fix-login']`.
+Test `the repos list drops worktrees in temp folders`: answer `api/repos` with one repo whose worktrees are `/s/acme/foo/fix-login`, `/tmp/claude-502/a`, `/private/tmp/claude-502/b`, `/var/folders/xy/T/c` and `/private/var/folders/xy/T/d`. Assert:
+- `reposState.repos[0].worktrees.map((w) => w.path)` deep-equals `['/s/acme/foo/fix-login']`.
 - The repo tile counts read `1 worktree`.
-- The jump pop-up `worktree` rows list only `/s/akka/sdk/fix-login`.
+- The jump pop-up `worktree` rows list only `/s/acme/foo/fix-login`.
 
 Test `a temp worktree on a PR branch leaves the PR row without a path line`: add a worktree `{ path: '/private/tmp/claude-502/x', branch: 'alice/fix-login', head: null }` to `prPageRepos`. Assert that `prWorktree(reposState.repos[0], prsState.prs[0])` is `undefined` and the PR 12 row text equals `prTexts[0]`.
 
@@ -68,9 +68,9 @@ Body children, in order:
 
 - [ ] **Step 1: Update the tests to the new layout**
 
-- `a checked-out PR shows the marker and its worktree`: the PR 12 row text becomes `'#12 Fix login alice · +10 −3 akka/sdk/fix-login main ← alice/fix-login CI passing · approved'`. Also assert the HTML holds `<span class="label path"><span class="marker">akka/sdk/fix-login</span></span>` and no `●` before the path.
+- `a checked-out PR shows the marker and its worktree`: the PR 12 row text becomes `'#12 Fix login alice · +10 −3 acme/foo/fix-login main ← alice/fix-login CI passing · approved'`. Also assert the HTML holds `<span class="label path"><span class="marker">acme/foo/fix-login</span></span>` and no `●` before the path.
 - New test `a PR row shows the checkout and refresh states on the path line`: add the busy key of PR 7 to `prBusy`, then render. Assert the row holds `<span class="label path"><span class="marker">checking out…</span></span>` before `main ← docs`. Repeat with `prRefreshing` and `refreshing…` for PR 12 with `fixLogin` checked out.
-- Worktree row tests (`wipRows`): a worktree row with stats `{ additions: 3, deletions: 1, title: 'Add the bell icon' }` on branch `bell` reads `Add the bell icon +3 −1 akka/sdk/bell bell`. Without stats it reads `--- akka/sdk/bell bell`, and the body still holds an empty `<span class="label end"></span>` second.
+- Worktree row tests (`wipRows`): a worktree row with stats `{ additions: 3, deletions: 1, title: 'Add the bell icon' }` on branch `bell` reads `Add the bell icon +3 −1 acme/foo/bell bell`. Without stats it reads `--- acme/foo/bell bell`, and the body still holds an empty `<span class="label end"></span>` second.
 - New test `the path marker is green`: assert the stylesheet holds `.row .marker { color: var(--good); }`.
 
 - [ ] **Step 2: Run them to verify they fail**

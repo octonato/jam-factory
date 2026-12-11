@@ -56,7 +56,7 @@ Problem: `refreshRepoGithub` (app/core/dashboard/dashboard.html:1926 (1926-1943)
 
 Location: app/core/dashboard/dashboard.html:1940
 
-Suggested fix: when the reply has an error, keep each shown value whose reply field is null (`name: reply.name ?? shown.name`, and the same for `version` and `prs`). Add a JS test: a tile shows `akka-javasdk`, `v3.4.1`, `3 PRs`; a refresh returns `{name: null, version: null, prs: null, error: 'gh: offline'}`; the tile still shows the three values beside `gh: offline`.
+Suggested fix: when the reply has an error, keep each shown value whose reply field is null (`name: reply.name ?? shown.name`, and the same for `version` and `prs`). Add a JS test: a tile shows `acme-javasdk`, `v3.4.1`, `3 PRs`; a refresh returns `{name: null, version: null, prs: null, error: 'gh: offline'}`; the tile still shows the three values beside `gh: offline`.
 
 ### T7: An error tile still opens the PRs page
 - source: round 1 F3
