@@ -117,5 +117,6 @@ The terms of Jam Board, Jam Board Desktop and the workflow around them. An alias
 **Rex mark**: The green `▶` on a row of Jam Board whose worktree has a Rex session.
 
 **PR status**: The `Status` column of a row of Jam Board: `draft`, `approved`, `review requested`, `to review` or `merged`.
+**Rex template**: A shared JSON file that defines a new Rex session's terminal layout, commands and initial focus. Several main checkouts can reference the same file, and every terminal starts in the selected worktree.
 
 **Own-PR watch**: The server's record of my open PR in a linked worktree. It notes reviews and comments by other people since my last dismissal.

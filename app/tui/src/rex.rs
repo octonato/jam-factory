@@ -14,13 +14,17 @@
 
 //! Lists the Rex session labels and opens the Rex session of a worktree in the Rex app, with the local `rex` CLI.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::path::Path;
+
+use jam_factory_store::root::resolve_repo_entries;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::rex_template::Template;
 use crate::runner::Runner;
 
 /// The block flavor of a terminal.
@@ -36,7 +40,7 @@ const MACOS: &str = "macos";
 const NO_AUTOSTART: &str = "--autostart=false";
 
 /// A Rex ID, given as a string or a number.
-#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[derive(Deserialize, serde::Serialize, Debug, Clone, PartialEq)]
 #[serde(untagged)]
 enum Id {
     Text(String),
@@ -69,6 +73,58 @@ struct Session {
 #[derive(Deserialize)]
 struct Created {
     session_id: Id,
+    // Decode the windows separately so a malformed layout reply still names the
+    // session whose programs have already started. Older single-shell replies
+    // do not include these fields.
+    #[serde(default)]
+    initial_windows: Value,
+}
+
+#[derive(Deserialize)]
+struct CreatedWindow {
+    window_id: Id,
+    block_ids: Vec<Id>,
+}
+
+#[derive(Deserialize)]
+struct CreatedLayer {
+    block_ids: Vec<Id>,
+}
+
+#[derive(Deserialize)]
+struct Focused {
+    #[serde(rename = "revision")]
+    _revision: u64,
+}
+
+/// The selected checkout and the configuration scope for opening its session.
+pub struct SessionContext<'a> {
+    pub label: &'a str,
+    pub window: &'a str,
+    pub worktree: &'a str,
+    pub main: &'a str,
+    pub home: Option<&'a Path>,
+}
+
+/// Focus is retained only for a newly created template, until any review tab starts.
+struct Opened {
+    session: Id,
+    focus: Option<Id>,
+}
+
+impl Opened {
+    fn finish(&self, runner: &dyn Runner, label: &str) -> Result<(), String> {
+        if let Some(block) = &self.focus {
+            let _: Focused = call_in_session(
+                runner,
+                &self.session,
+                "session.focus_block",
+                json!({"block_id": block}),
+            )
+            .map_err(|error| partial_failure(&self.session, "final focus", error))?;
+        }
+        select_session(runner, label, &self.session)
+    }
 }
 
 /// The reply of `client.list`.
@@ -135,37 +191,26 @@ pub fn session_labels(runner: &dyn Runner) -> Result<HashSet<String>, String> {
     Ok(labels)
 }
 
-/// Switches the Rex app to the session `label`. Creates the session first, with one shell in `worktree` and the window `window`, when none exists.
-pub fn open_session(
-    runner: &dyn Runner,
-    label: &str,
-    window: &str,
-    worktree: &str,
-) -> Result<(), String> {
-    let session = find_or_create_session(runner, label, window, worktree)?;
-
-    select_session(runner, label, &session)
+/// Opens the selected worktree's Rex session, applying its template only on creation.
+pub fn open_session(runner: &dyn Runner, context: &SessionContext<'_>) -> Result<(), String> {
+    find_or_create_session(runner, context)?.finish(runner, context.label)
 }
 
-/// Runs `command` in a new tab of the session `label`, in a terminal in `worktree` labelled `tab`, then switches the Rex app to the session.
-/// Creates the session first, with one shell in `worktree` and the window `window`, when none exists.
+/// Starts a command in an extra tab. A new template's final focus follows this tab.
 pub fn run_in_session(
     runner: &dyn Runner,
-    label: &str,
-    window: &str,
-    worktree: &str,
+    context: &SessionContext<'_>,
     tab: &str,
     command: &[&str],
 ) -> Result<(), String> {
-    let session = find_or_create_session(runner, label, window, worktree)?;
-    let session_arg = session.to_string();
-
+    let opened = find_or_create_session(runner, context)?;
+    let session_arg = opened.session.to_string();
     let args: Vec<String> = [
         "run",
         "-s",
         &session_arg,
         "-c",
-        worktree,
+        context.worktree,
         "--label",
         tab,
         "--",
@@ -175,23 +220,48 @@ pub fn run_in_session(
     .map(|arg| arg.to_string())
     .collect();
 
-    runner
-        .run("rex", &args)
-        .map_err(|error| format!("rex run failed: {error}"))?;
+    runner.run("rex", &args).map_err(|error| {
+        if opened.focus.is_some() {
+            partial_failure(&opened.session, "review command (rex run)", error)
+        } else {
+            format!("rex run failed: {error}")
+        }
+    })?;
 
-    select_session(runner, label, &session)
+    opened.finish(runner, context.label)
 }
 
-/// The ID of the session `label`. Creates it first, with one shell in `worktree` and the window `window`, when none exists.
 fn find_or_create_session(
     runner: &dyn Runner,
-    label: &str,
-    window: &str,
-    worktree: &str,
-) -> Result<Id, String> {
-    match find_session(runner, label)? {
-        Some(session) => Ok(session),
-        None => create_session(runner, label, window, worktree),
+    context: &SessionContext<'_>,
+) -> Result<Opened, String> {
+    if let Some(session) = find_session(runner, context.label)? {
+        return Ok(Opened {
+            session,
+            focus: None,
+        });
+    }
+
+    // Reuse deliberately precedes all home/config/template access.
+    let home = context
+        .home
+        .ok_or("Cannot find home folder for Rex configuration")?;
+    let entries = resolve_repo_entries(home).map_err(|error| error.to_string())?;
+    let path = entries
+        .iter()
+        .find(|entry| entry.location == Path::new(context.main))
+        .and_then(|entry| entry.rex_template.as_deref());
+
+    match path {
+        Some(path) => create_template_session(runner, context, path),
+        None => {
+            create_session(runner, context.label, context.window, context.worktree).map(|session| {
+                Opened {
+                    session,
+                    focus: None,
+                }
+            })
+        }
     }
 }
 
@@ -252,6 +322,132 @@ fn create_session(
     Ok(reply.session_id)
 }
 
+/// All errors after creation retain the session and its already-running programs.
+fn partial_failure(session: &Id, step: &str, error: impl fmt::Display) -> String {
+    format!(
+        "Rex template {step} failed in surviving session {session}: {error}. Started programs are preserved"
+    )
+}
+
+fn valid_id(id: &Id) -> Result<(), String> {
+    if matches!(id, Id::Text(text) if text.trim().is_empty()) {
+        Err("Rex returned a blank id".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+/// Associates returned ids with template ids in before/after traversal order.
+fn record_blocks(
+    blocks: &mut HashMap<String, Id>,
+    names: Vec<&str>,
+    ids: Vec<Id>,
+) -> Result<(), String> {
+    if names.len() != ids.len() {
+        return Err(format!(
+            "expected {} block ids, received {}",
+            names.len(),
+            ids.len()
+        ));
+    }
+    for (name, id) in names.into_iter().zip(ids) {
+        valid_id(&id)?;
+        if blocks
+            .values()
+            .any(|existing| existing.to_string() == id.to_string())
+        {
+            return Err(format!("Rex returned duplicate block id {id}"));
+        }
+        blocks.insert(name.to_string(), id);
+    }
+    Ok(())
+}
+
+fn create_template_session(
+    runner: &dyn Runner,
+    context: &SessionContext<'_>,
+    path: &Path,
+) -> Result<Opened, String> {
+    let template = Template::read(path)?;
+    let worktree = Path::new(context.worktree);
+    if !worktree.is_absolute() || !worktree.is_dir() {
+        return Err(format!(
+            "Rex template worktree {} must be an existing absolute directory",
+            worktree.display()
+        ));
+    }
+    let reply: Created = call(
+        runner,
+        "session.create",
+        json!({
+            "label": context.label,
+            "initial_windows": [{
+                "window_label": context.window,
+                "layout": template.layout(context.worktree)
+            }]
+        }),
+    )?;
+    let session = reply.session_id;
+    let initial_error = |error| partial_failure(&session, "initial window reply", error);
+    valid_id(&session).map_err(&initial_error)?;
+    let mut windows: Vec<CreatedWindow> = serde_json::from_value(reply.initial_windows)
+        .map_err(|error| initial_error(error.to_string()))?;
+    if windows.len() != 1 {
+        return Err(initial_error(format!(
+            "expected one window, received {}",
+            windows.len()
+        )));
+    }
+    let window = windows.remove(0);
+    valid_id(&window.window_id).map_err(&initial_error)?;
+    let mut blocks = HashMap::new();
+    record_blocks(&mut blocks, template.pane_ids(), window.block_ids).map_err(&initial_error)?;
+
+    for (index, floating) in template.floating().iter().enumerate() {
+        let step = format!("floating layer {} (session.new_layer)", index + 1);
+        let result: Result<CreatedLayer, String> = call_in_session(
+            runner,
+            &session,
+            "session.new_layer",
+            json!({
+                "window_id": window.window_id,
+                "bounds": floating.bounds(),
+                "layout": floating.layout(context.worktree),
+            }),
+        );
+        let layer = result.map_err(|error| partial_failure(&session, &step, error))?;
+        record_blocks(&mut blocks, floating.pane_ids(), layer.block_ids)
+            .map_err(|error| partial_failure(&session, &step, error))?;
+    }
+
+    Ok(Opened {
+        session,
+        focus: blocks.remove(template.focus()),
+    })
+}
+
+/// Each CLI invocation attaches independently; attachment in another process is insufficient.
+fn call_in_session<T: DeserializeOwned>(
+    runner: &dyn Runner,
+    session: &Id,
+    method: &str,
+    args: Value,
+) -> Result<T, String> {
+    let command = vec![
+        "api".to_string(),
+        "call".to_string(),
+        "-s".to_string(),
+        session.to_string(),
+        method.to_string(),
+        args.to_string(),
+    ];
+    let reply = runner
+        .run("rex", &command)
+        .map_err(|error| format!("rex api call {method} failed: {error}"))?;
+    serde_json::from_str(&reply)
+        .map_err(|error| format!("Bad reply to rex api call {method}: {error}"))
+}
+
 /// The ID of a connected Rex app, one on macOS first.
 fn app_client(runner: &dyn Runner) -> Result<Option<Id>, String> {
     let reply: Clients = call(runner, "client.list", json!({ "kinds": ["app"] }))?;
@@ -296,6 +492,48 @@ mod tests {
     use super::*;
 
     const LABEL: &str = "me@o/r/feat";
+
+    fn open_session(
+        runner: &dyn Runner,
+        label: &str,
+        window: &str,
+        worktree: &str,
+    ) -> Result<(), String> {
+        let home = tempfile::tempdir().unwrap();
+        super::open_session(
+            runner,
+            &SessionContext {
+                label,
+                window,
+                worktree,
+                main: "/main",
+                home: Some(home.path()),
+            },
+        )
+    }
+
+    fn run_in_session(
+        runner: &dyn Runner,
+        label: &str,
+        window: &str,
+        worktree: &str,
+        tab: &str,
+        command: &[&str],
+    ) -> Result<(), String> {
+        let home = tempfile::tempdir().unwrap();
+        super::run_in_session(
+            runner,
+            &SessionContext {
+                label,
+                window,
+                worktree,
+                main: "/main",
+                home: Some(home.path()),
+            },
+            tab,
+            command,
+        )
+    }
 
     /// A runner that records its calls. It returns the stdout of the first reply whose key matches an arg.
     struct StubRunner {
@@ -648,5 +886,425 @@ mod tests {
                 .is_err_and(|error| error.starts_with("Bad reply to rex api call session.list: ")),
             "{result:?}"
         );
+    }
+
+    /// Each reply belongs to exactly one recorded invocation, including failures.
+    struct RecordedRunner {
+        replies: Mutex<std::collections::VecDeque<Result<String, String>>>,
+        calls: Mutex<Vec<Vec<String>>>,
+    }
+
+    impl RecordedRunner {
+        fn new(replies: Vec<Result<Value, &str>>) -> Self {
+            Self {
+                replies: Mutex::new(
+                    replies
+                        .into_iter()
+                        .map(|reply| reply.map(|value| value.to_string()).map_err(str::to_string))
+                        .collect(),
+                ),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> Vec<Vec<String>> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl Runner for RecordedRunner {
+        fn run(&self, program: &str, args: &[String]) -> Result<String, String> {
+            let mut call = vec![program.to_string()];
+            call.extend_from_slice(args);
+            self.calls.lock().unwrap().push(call);
+            self.replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected Rex invocation")
+        }
+    }
+
+    struct TemplateHome {
+        home: tempfile::TempDir,
+        main: String,
+        worktree: String,
+        path: std::path::PathBuf,
+    }
+
+    impl TemplateHome {
+        fn new(focus: &str) -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let main = home.path().join("Code/o/r/main");
+            let worktree = home.path().join("Code/o/r/feature with spaces");
+            let path = home.path().join("Sources/shared template.json");
+            std::fs::create_dir_all(&main).unwrap();
+            std::fs::create_dir_all(&worktree).unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(home.path().join(".jam-factory")).unwrap();
+            std::fs::write(
+                home.path().join(".jam-factory/config.json"),
+                json!({
+                    "repos": {
+                        "another/repo": {"rexTemplate": "missing.json"},
+                        "o/r": {"location": main, "rexTemplate": "shared template.json"}
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::write(&path, json!({
+                "layout": {"split": {
+                    "direction": "horizontal", "ratio": 0.6,
+                    "before": {"block": {"id": "agent", "command": ["/bin/agent tool", "argument with spaces", "", "$HOME"]}},
+                    "after": {"split": {
+                        "direction": "vertical",
+                        "before": {"block": {"id": "shell"}},
+                        "after": {"block": {"id": "tests", "command": ["cargo", "test"]}}
+                    }}
+                }},
+                "floating": [{
+                    "bounds": [0.1, 0.2, 0.8, 0.6],
+                    "layout": {"split": {
+                        "direction": "vertical", "ratio": 0.7,
+                        "before": {"block": {"id": "logs", "command": ["tail", "-f", "a log"]}},
+                        "after": {"block": {"id": "notes"}}
+                    }}
+                }, {
+                    "bounds": [0.0, 0.0, 1.0, 1.0],
+                    "layout": {"block": {"id": "monitor", "command": ["monitor", ""]}}
+                }],
+                "focus": focus
+            }).to_string()).unwrap();
+            Self {
+                home,
+                main: main.to_str().unwrap().to_string(),
+                worktree: worktree.to_str().unwrap().to_string(),
+                path,
+            }
+        }
+
+        fn context(&self) -> SessionContext<'_> {
+            SessionContext {
+                label: LABEL,
+                window: "feat",
+                worktree: &self.worktree,
+                main: &self.main,
+                home: Some(self.home.path()),
+            }
+        }
+    }
+
+    fn template_replies() -> Vec<Result<Value, &'static str>> {
+        vec![
+            Ok(json!({"sessions": []})),
+            Ok(json!({"session_id": "new-session", "initial_windows": [{
+                "window_id": 90, "block_ids": [101, "shell-returned", 103]
+            }]})),
+            Ok(json!({"layer_id": "l1", "block_ids": ["logs-returned", 105]})),
+            Ok(json!({"layer_id": "l2", "block_ids": ["monitor-returned"]})),
+            Ok(json!({"revision": 4})),
+            Ok(json!({"clients": [{"client_id": "app"}]})),
+            Ok(json!({})),
+        ]
+    }
+
+    fn scoped(method: &str, args: Value) -> Vec<String> {
+        words(&[
+            "rex",
+            "api",
+            "call",
+            "-s",
+            "new-session",
+            method,
+            &args.to_string(),
+        ])
+    }
+
+    fn terminal(id: &str, cwd: &str, command: Option<&[&str]>) -> Value {
+        let mut options = json!({"cwd": cwd});
+        if let Some(command) = command {
+            options["command"] = json!(command);
+        }
+        json!({"block": {"flavor": SHELL, "label": id, "options": options}})
+    }
+
+    #[test]
+    fn creates_nested_template_then_floating_layers_and_focuses_returned_tiled_or_floating_id() {
+        for (focus, returned) in [
+            ("agent", json!(101)),
+            ("shell", json!("shell-returned")),
+            ("tests", json!(103)),
+            ("logs", json!("logs-returned")),
+            ("notes", json!(105)),
+            ("monitor", json!("monitor-returned")),
+        ] {
+            let fixture = TemplateHome::new(focus);
+            let runner = RecordedRunner::new(template_replies());
+            assert_eq!(super::open_session(&runner, &fixture.context()), Ok(()));
+            let calls = runner.calls();
+            assert_eq!(calls.len(), 7, "{calls:?}");
+            assert_eq!(calls[0], list_sessions());
+            assert_eq!(
+                calls[1][..4],
+                words(&["rex", "api", "call", "session.create"])
+            );
+            let cwd = fixture.worktree.as_str();
+            assert_eq!(
+                serde_json::from_str::<Value>(&calls[1][4]).unwrap(),
+                json!({
+                    "label": LABEL, "initial_windows": [{"window_label": "feat", "layout": {"split": {
+                        "direction": "horizontal", "ratio": 0.6,
+                        "before": terminal("agent", cwd, Some(&["/bin/agent tool", "argument with spaces", "", "$HOME"])),
+                        "after": {"split": {"direction": "vertical", "ratio": 0.5,
+                            "before": terminal("shell", cwd, None),
+                            "after": terminal("tests", cwd, Some(&["cargo", "test"]))
+                        }}
+                    }}}]
+                })
+            );
+            assert_eq!(
+                calls[2],
+                scoped(
+                    "session.new_layer",
+                    json!({
+                        "window_id": 90, "bounds": [0.1, 0.2, 0.8, 0.6],
+                        "layout": {"split": {"direction": "vertical", "ratio": 0.7,
+                            "before": terminal("logs", cwd, Some(&["tail", "-f", "a log"])),
+                            "after": terminal("notes", cwd, None)
+                        }}
+                    })
+                )
+            );
+            assert_eq!(
+                calls[3],
+                scoped(
+                    "session.new_layer",
+                    json!({
+                        "window_id": 90, "bounds": [0.0, 0.0, 1.0, 1.0],
+                        "layout": terminal("monitor", cwd, Some(&["monitor", ""]))
+                    })
+                )
+            );
+            assert_eq!(
+                calls[4],
+                scoped("session.focus_block", json!({"block_id": returned}))
+            );
+            assert_eq!(calls[5], list_clients());
+            assert_eq!(calls[6], select("app", "new-session"));
+        }
+    }
+
+    #[test]
+    fn template_focus_follows_the_review_command_only_when_the_session_is_new() {
+        let fixture = TemplateHome::new("notes");
+        let mut replies = template_replies();
+        replies.insert(4, Ok(json!({})));
+        let runner = RecordedRunner::new(replies);
+        assert_eq!(
+            super::run_in_session(
+                &runner,
+                &fixture.context(),
+                "review",
+                &["claude", "/jam:review"]
+            ),
+            Ok(())
+        );
+        let calls = runner.calls();
+        assert_eq!(
+            calls[4],
+            words(&[
+                "rex",
+                "run",
+                "-s",
+                "new-session",
+                "-c",
+                &fixture.worktree,
+                "--label",
+                "review",
+                "--",
+                "claude",
+                "/jam:review"
+            ])
+        );
+        assert_eq!(
+            calls[5],
+            scoped("session.focus_block", json!({"block_id": 105}))
+        );
+        assert_eq!(calls[7], select("app", "new-session"));
+    }
+
+    #[test]
+    fn existing_sessions_skip_missing_invalid_and_unreadable_templates_and_config() {
+        let fixture = TemplateHome::new("notes");
+        for contents in [
+            None,
+            Some("bad json"),
+            Some("directory"),
+            Some("bad config"),
+        ] {
+            if fixture.path.is_file() {
+                std::fs::remove_file(&fixture.path).unwrap();
+            }
+            if fixture.path.is_dir() {
+                std::fs::remove_dir(&fixture.path).unwrap();
+            }
+            match contents {
+                Some("directory") => std::fs::create_dir(&fixture.path).unwrap(),
+                Some("bad config") => std::fs::write(
+                    fixture.home.path().join(".jam-factory/config.json"),
+                    "bad config",
+                )
+                .unwrap(),
+                Some(contents) => std::fs::write(&fixture.path, contents).unwrap(),
+                None => (),
+            }
+            for review in [false, true] {
+                let mut replies = vec![Ok(
+                    json!({"sessions": [{"session_id": "existing", "label": LABEL}]}),
+                )];
+                if review {
+                    replies.push(Ok(json!({})));
+                }
+                replies.extend([
+                    Ok(json!({"clients": [{"client_id": "app"}]})),
+                    Ok(json!({})),
+                ]);
+                let runner = RecordedRunner::new(replies);
+                let result = if review {
+                    super::run_in_session(
+                        &runner,
+                        &fixture.context(),
+                        "review",
+                        &["claude", "/jam:review"],
+                    )
+                } else {
+                    super::open_session(&runner, &fixture.context())
+                };
+                assert_eq!(result, Ok(()));
+                let calls = runner.calls();
+                assert_eq!(calls.len(), if review { 4 } else { 3 });
+                assert_eq!(calls.last(), Some(&select("app", "existing")));
+                assert!(calls.iter().all(|call| !call.iter().any(|arg| {
+                    ["session.create", "session.new_layer", "session.focus_block"]
+                        .contains(&arg.as_str())
+                })));
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_unreadable_templates_and_missing_worktrees_fail_before_creation() {
+        for failure in [
+            "missing",
+            "invalid",
+            "directory",
+            "worktree",
+            "relative worktree",
+            "file worktree",
+        ] {
+            let fixture = TemplateHome::new("notes");
+            let mut context = fixture.context();
+            match failure {
+                "missing" => std::fs::remove_file(&fixture.path).unwrap(),
+                "invalid" => std::fs::write(
+                    &fixture.path,
+                    r#"{"layout":{"block":{"id":"a"}},"focus":"unknown"}"#,
+                )
+                .unwrap(),
+                "directory" => {
+                    std::fs::remove_file(&fixture.path).unwrap();
+                    std::fs::create_dir(&fixture.path).unwrap();
+                }
+                "worktree" => std::fs::remove_dir(&fixture.worktree).unwrap(),
+                "relative worktree" => context.worktree = "relative",
+                "file worktree" => {
+                    std::fs::remove_dir(&fixture.worktree).unwrap();
+                    std::fs::write(&fixture.worktree, "file").unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let runner = RecordedRunner::new(vec![Ok(json!({"sessions": []}))]);
+            let error = super::open_session(&runner, &context).unwrap_err();
+            let path = if failure.contains("worktree") {
+                context.worktree
+            } else {
+                fixture.path.to_str().unwrap()
+            };
+            assert!(error.contains(path), "{failure}: {error}");
+            assert_eq!(runner.calls(), vec![list_sessions()]);
+        }
+    }
+
+    #[test]
+    fn partial_template_failures_identify_the_step_and_session_and_stop() {
+        for (failed_call, reply, step) in [
+            (
+                1,
+                Ok(json!({"session_id": "new-session"})),
+                "initial window",
+            ),
+            (
+                1,
+                Ok(
+                    json!({"session_id": "new-session", "initial_windows": [{"window_id": 90, "block_ids": [1]}]}),
+                ),
+                "initial window",
+            ),
+            (
+                1,
+                Ok(
+                    json!({"session_id": "new-session", "initial_windows": [{"window_id": "", "block_ids": [1, 2, 3]}]}),
+                ),
+                "initial window",
+            ),
+            (
+                2,
+                Ok(json!({"layer_id": "l1", "block_ids": [1]})),
+                "floating layer 1",
+            ),
+            (
+                2,
+                Ok(json!({"layer_id": "l1", "block_ids": [null, 2]})),
+                "floating layer 1",
+            ),
+            (
+                2,
+                Ok(json!({"layer_id": "l1", "block_ids": ["", 2]})),
+                "floating layer 1",
+            ),
+            (
+                2,
+                Ok(json!({"layer_id": "l1", "block_ids": [101, 2]})),
+                "floating layer 1",
+            ),
+            (3, Err("creator failed"), "floating layer 2"),
+            (3, Ok(json!({"layer_id": "l2"})), "floating layer 2"),
+            (4, Err("focus failed"), "final focus"),
+            (4, Ok(json!({})), "final focus"),
+        ] {
+            let fixture = TemplateHome::new("notes");
+            let mut replies = template_replies();
+            replies[failed_call] = reply;
+            replies.truncate(failed_call + 1);
+            let runner = RecordedRunner::new(replies);
+            let error = super::open_session(&runner, &fixture.context()).unwrap_err();
+            assert!(
+                error.contains("new-session") && error.contains(step),
+                "{error}"
+            );
+            let calls = runner.calls();
+            assert_eq!(calls.len(), failed_call + 1, "{calls:?}");
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|call| call.iter().any(|arg| arg == "session.create"))
+                    .count(),
+                1
+            );
+            assert!(calls.iter().all(|call| !call.iter().any(|arg| {
+                ["session.destroy", "client.list", "session.select"].contains(&arg.as_str())
+            })));
+        }
     }
 }

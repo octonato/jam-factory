@@ -27,6 +27,7 @@ pub mod model;
 pub mod poll;
 pub mod refresh;
 pub mod rex;
+pub mod rex_template;
 pub mod run;
 pub mod runner;
 pub mod stats;

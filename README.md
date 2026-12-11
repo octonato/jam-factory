@@ -200,6 +200,7 @@ Each key is two non-empty parts split by one `/`. Each value is an object with t
 - `specDir`: the folder, relative to the worktree root, that receives the session files. It must not be empty or absolute, and it must not hold a `..` segment. Without it, the repo never commits session files. [Commit and archive](#commit-and-archive) describes it.
 - `prEnabled`: `true` when you open a PR for the repo's branches, `false` when you merge them into the base yourself. `true` by default. `/jam:finalize-session` reads it.
 - `name`: the title of the repo tile. Without it, the tile shows the GitHub name. It must not be blank.
+- `rexTemplate`: a nonblank path to a shared JSON file describing the Rex session the TUI creates for a worktree. See [Rex session templates](#rex-session-templates).
 
 An empty object, such as `"akka/sdk": {}`, lists the repo at `~/Sources/akka/sdk/main` with the GitHub name `akka/sdk`. The key must match the folders of `location`: the name of the folder above the checkout's parent, then the parent's name. `~/Code/akka/runtime/main` gives `akka/runtime`, so it fits only the key `akka/runtime`. Jam Board Desktop lists the repos in the key order of the file.
 
@@ -298,6 +299,68 @@ git switch -c my-feature
 ```
 
 Then invoke the factory with a description: `/jam:take Add rate limiting` in Claude Code or Antigravity, `$jam:take Add rate limiting` in Codex, or `/take Add rate limiting` in Gemini.
+
+### Rex session templates
+
+Jam Board TUI can create reusable Rex layouts when you press Enter on a worktree, create a worktree, check out a PR or start a review. Set `rexTemplate` on each repo that uses the file. The configured main checkout selects the template; every terminal starts in the selected worktree's root. These two repos share the same template, even though their checkouts live in different folders:
+
+```json
+{
+  "repos": {
+    "akka/runtime": {
+      "location": "~/Code/akka/runtime/main",
+      "rexTemplate": "octonato/dotfiles/rex/dev.json"
+    },
+    "octonato/jam-factory": {
+      "rexTemplate": "octonato/dotfiles/rex/dev.json"
+    }
+  }
+}
+```
+
+Ordinary relative paths resolve from `~/Sources`: the example reads `~/Sources/octonato/dotfiles/rex/dev.json`. A `~/...` path resolves from your home folder, such as `~/dotfiles/rex/dev.json`. Absolute paths, such as `/opt/team/rex/dev.json`, are used directly. The shared file can live outside either checkout.
+
+A complete template with nested splits, a floating terminal and initial focus on the agent pane:
+
+```json
+{
+  "layout": {
+    "split": {
+      "direction": "horizontal",
+      "ratio": 0.6,
+      "before": {
+        "block": { "id": "agent", "command": ["claude"] }
+      },
+      "after": {
+        "split": {
+          "direction": "vertical",
+          "before": { "block": { "id": "shell" } },
+          "after": {
+            "block": { "id": "tests", "command": ["cargo", "test"] }
+          }
+        }
+      }
+    }
+  },
+  "floating": [
+    {
+      "bounds": [0.1, 0.1, 0.8, 0.6],
+      "layout": {
+        "block": { "id": "monitor", "command": ["top"] }
+      }
+    }
+  ],
+  "focus": "agent"
+}
+```
+
+`horizontal` puts `before` on the left and `after` on the right; `vertical` puts them above and below. `ratio` is the fraction given to `before`, strictly between 0 and 1, and defaults to 0.5. Floating `bounds` are `[x, y, width, height]` fractions of the window, with positive dimensions that fit inside it. `floating` defaults to an empty list. Each block needs a unique, nonblank `id` of at most 128 characters. Required `focus` names any tiled or floating block's id. Unknown fields and malformed layouts are rejected.
+
+`command` is a nonempty executable-and-arguments array. Rex receives each argument exactly, including spaces and empty arguments after the executable, using its login-shell environment. Jam Board performs no shell interpolation: `"$HOME"` remains a literal argument. To use shell syntax, explicitly request a shell, for example `["sh", "-c", "printf '%s\\n' hello"]`. Omit `command` to open the default login shell. Every pane uses the worktree's absolute path as its working directory and its id as its label.
+
+Without `rexTemplate`, the TUI creates the usual single shell. A matching existing Rex session is reused without reading the template or reapplying focus, even if the file is now missing or invalid. For a new session, the whole file and worktree directory are checked before creation. Rex creates the tiled window, adds floating layers in file order, then explicitly focuses the requested pane before selecting the session in Rex.app. A review still starts its extra review tab; final template focus follows that command.
+
+If a later layer or final focus fails, the TUI reports the failed step and surviving session id. Programs already started keep running. It does not destroy the session, retry creation or switch Rex.app to a partial setup. Reopening that session uses its current layout.
 
 ### Run agents in a VM
 
@@ -588,7 +651,7 @@ Adapted from the `teach` skill of https://github.com/mattpocock/skills (MIT). Se
 
 ```
 ~/.jam-factory/
-  config.json                    optional: { "root": "<root>", "port": <port>, "mcpPort": <port>, "allowedHosts": ["<host>", ...], "repos": { "<org/repo>": { "location": "<path>", "github": "<owner/name>", "specDir": "<folder>", "prEnabled": false, "name": "<title>" }, ... }, "githubUser": "<login>", "githubSignInHosts": ["<host>", ...], "terminalWrapper": ["<command>", "<argument>", ...] }
+  config.json                    optional: { "root": "<root>", "port": <port>, "mcpPort": <port>, "allowedHosts": ["<host>", ...], "repos": { "<org/repo>": { "location": "<path>", "github": "<owner/name>", "specDir": "<folder>", "prEnabled": false, "name": "<title>", "rexTemplate": "<path>" }, ... }, "githubUser": "<login>", "githubSignInHosts": ["<host>", ...], "terminalWrapper": ["<command>", "<argument>", ...] }
 <root>/                          ~/.jam-factory/factory by default
   <org>/<repo>/sessions/<branch>/<session id>/
     session.json                 the session's mode, stage, round and counts

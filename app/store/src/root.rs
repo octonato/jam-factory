@@ -138,7 +138,7 @@ pub struct SignInHostsError {
     pub reason: String,
 }
 
-/// One entry of `repos`: a local `org/repo` with its main checkout, its GitHub name, its spec folder, its PR setting and its display name.
+/// One entry of `repos`: a local `org/repo` with its checkout, GitHub name, spec folder, PR setting, display name and optional Rex template.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RepoEntry {
     pub key: String,
@@ -147,6 +147,7 @@ pub struct RepoEntry {
     pub spec_dir: Option<String>,
     pub pr_enabled: bool,
     pub name: Option<String>,
+    pub rex_template: Option<PathBuf>,
 }
 
 #[derive(Default, Deserialize)]
@@ -164,6 +165,21 @@ struct RepoConfig {
     #[serde(rename = "prEnabled")]
     pr_enabled: Option<bool>,
     name: Option<String>,
+    #[serde(
+        rename = "rexTemplate",
+        default,
+        deserialize_with = "template_reference"
+    )]
+    rex_template: Option<String>,
+}
+
+/// Reads a configured template path, rejecting explicit null and other non-string values.
+fn template_reference<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer)
+        .map(Some)
+        .map_err(|error| serde::de::Error::custom(format!("rexTemplate: {error}")))
 }
 
 #[derive(Default, Deserialize)]
@@ -359,6 +375,21 @@ fn repo_entry(home: &Path, key: String, value: Value) -> Result<RepoEntry, Strin
         return Err(format!("name of {key:?} is blank"));
     }
 
+    let rex_template = config
+        .rex_template
+        .map(|reference| {
+            if reference.trim().is_empty() {
+                return Err(format!("rexTemplate of {key:?} is blank"));
+            }
+            let path = expand(home, &reference);
+            Ok(if path.is_absolute() {
+                path
+            } else {
+                home.join("Sources").join(path)
+            })
+        })
+        .transpose()?;
+
     Ok(RepoEntry {
         key,
         location,
@@ -366,6 +397,7 @@ fn repo_entry(home: &Path, key: String, value: Value) -> Result<RepoEntry, Strin
         spec_dir: config.spec_dir,
         pr_enabled: config.pr_enabled.unwrap_or(true),
         name: config.name,
+        rex_template,
     })
 }
 
@@ -771,6 +803,7 @@ mod tests {
                 spec_dir: None,
                 pr_enabled: true,
                 name: None,
+                rex_template: None,
             }]
         );
     }
@@ -794,8 +827,72 @@ mod tests {
                 spec_dir: Some("specs".to_string()),
                 pr_enabled: false,
                 name: Some("Runtime".to_string()),
+                rex_template: None,
             }]
         );
+    }
+
+    #[test]
+    fn rex_template_defaults_to_none() {
+        let home = tempfile::tempdir().unwrap();
+        write_config(home.path(), r#"{ "repos": { "a/b": {} } }"#);
+
+        let entries = resolve_repo_entries(home.path()).unwrap();
+
+        assert_eq!(entries[0].rex_template, None);
+    }
+
+    #[test]
+    fn repo_entries_share_resolved_rex_templates_without_reading_them() {
+        let home = tempfile::tempdir().unwrap();
+
+        for (reference, expected) in [
+            (
+                "/shared templates/dev.json",
+                PathBuf::from("/shared templates/dev.json"),
+            ),
+            (
+                "dotfiles/rex/shared dev.json",
+                home.path().join("Sources/dotfiles/rex/shared dev.json"),
+            ),
+            (
+                "~/templates/shared dev.json",
+                home.path().join("templates/shared dev.json"),
+            ),
+        ] {
+            let config = serde_json::json!({"repos": {
+                "a/b": {"location": "/checkouts/a/b/main", "rexTemplate": reference},
+                "x/y": {"location": "/elsewhere/x/y/main", "rexTemplate": reference}
+            }});
+            write_config(home.path(), &config.to_string());
+
+            let entries = resolve_repo_entries(home.path()).unwrap();
+
+            assert_eq!(entries.len(), 2);
+            assert_eq!(entries[0].rex_template.as_ref(), Some(&expected));
+            assert_eq!(entries[1].rex_template.as_ref(), Some(&expected));
+            assert_eq!(entries[0].location, PathBuf::from("/checkouts/a/b/main"));
+            assert_eq!(entries[1].location, PathBuf::from("/elsewhere/x/y/main"));
+        }
+    }
+
+    #[test]
+    fn blank_or_non_string_rex_template_is_an_error() {
+        let home = tempfile::tempdir().unwrap();
+
+        for reference in ["\"\"", "\"  \\t\"", "null", "3", "true", "[]", "{}"] {
+            let text = format!(r#"{{"repos": {{"a/b": {{"rexTemplate": {reference}}}}}}}"#);
+            let config = write_config(home.path(), &text);
+
+            let err = resolve_repo_entries(home.path()).unwrap_err();
+
+            assert!(
+                err.to_string().contains(&config.display().to_string()),
+                "{reference}: {err}"
+            );
+            assert!(err.reason.contains("rexTemplate"), "{reference}: {err}");
+            assert!(err.reason.contains("a/b"), "{reference}: {err}");
+        }
     }
 
     #[test]

@@ -31,6 +31,17 @@ const REVIEW: [&str; 2] = ["claude", "/jam:review"];
 
 /// Runs `action` with `api` and `runner`. Does nothing for `Lazygit`, `RefreshPrs`, `SaveHidden` and `Quit`.
 pub fn run(action: &Action, api: &dyn Api, runner: &dyn Runner) -> Result<Outcome, String> {
+    let home = std::env::home_dir();
+    run_with_home(action, api, runner, home.as_deref())
+}
+
+/// The supplied home keeps configuration access isolated in recorded-runner tests.
+fn run_with_home(
+    action: &Action,
+    api: &dyn Api,
+    runner: &dyn Runner,
+    home: Option<&Path>,
+) -> Result<Outcome, String> {
     match action {
         Action::Open { tool, worktree } => api.open(tool, worktree).map(done),
         Action::Dismiss { worktree, number } => api.dismiss(worktree, *number).map(done),
@@ -43,12 +54,26 @@ pub fn run(action: &Action, api: &dyn Api, runner: &dyn Runner) -> Result<Outcom
         Action::Rex { author, row } => {
             let (label, window) = session(author, row);
 
-            rex::open_session(runner, &label, window, &row.worktree).map(done)
+            let context = rex::SessionContext {
+                label: &label,
+                window,
+                worktree: &row.worktree,
+                main: &row.main,
+                home,
+            };
+            rex::open_session(runner, &context).map(done)
         }
         Action::Review { author, row } => {
             let (label, window) = session(author, row);
 
-            rex::run_in_session(runner, &label, window, &row.worktree, "review", &REVIEW).map(done)
+            let context = rex::SessionContext {
+                label: &label,
+                window,
+                worktree: &row.worktree,
+                main: &row.main,
+                home,
+            };
+            rex::run_in_session(runner, &context, "review", &REVIEW).map(done)
         }
         Action::CheckBranch { worktree, branch } => {
             let outcome = match branch::check(runner, worktree, branch)? {
@@ -87,10 +112,17 @@ pub fn run(action: &Action, api: &dyn Api, runner: &dyn Runner) -> Result<Outcom
             let label = rex::label(&pr.author, org, repo, &pr.branch);
             let window = rex::last_segment(&pr.branch);
 
+            let context = rex::SessionContext {
+                label: &label,
+                window,
+                worktree: &worktree,
+                main,
+                home,
+            };
             if *review {
-                rex::run_in_session(runner, &label, window, &worktree, "review", &REVIEW)
+                rex::run_in_session(runner, &context, "review", &REVIEW)
             } else {
-                rex::open_session(runner, &label, window, &worktree)
+                rex::open_session(runner, &context)
             }
             .map(done)
         }
@@ -98,7 +130,14 @@ pub fn run(action: &Action, api: &dyn Api, runner: &dyn Runner) -> Result<Outcom
             let worktree = api.add_worktree(&new.main, &new.name)?;
             let label = rex::label(&new.author, &new.org, &new.repo, &new.name);
 
-            rex::open_session(runner, &label, &new.name, &worktree).map(done)
+            let context = rex::SessionContext {
+                label: &label,
+                window: &new.name,
+                worktree: &worktree,
+                main: &new.main,
+                home,
+            };
+            rex::open_session(runner, &context).map(done)
         }
         Action::Lazygit { .. } | Action::RefreshPrs | Action::SaveHidden(_) | Action::Quit => {
             Ok(Outcome::Done)
@@ -140,6 +179,11 @@ mod tests {
     use crate::app::NewWorktree;
     use crate::branch::Reset;
     use crate::model::{Ci, Marks, Pr, PrsReply, RepoGithub, ReposReply, Review, WorktreeStats};
+
+    fn run(action: &Action, api: &dyn Api, runner: &dyn Runner) -> Result<Outcome, String> {
+        let home = tempfile::tempdir().unwrap();
+        run_with_home(action, api, runner, Some(home.path()))
+    }
 
     /// A runner that records its calls. It returns the stdout of the first reply whose key matches an arg.
     #[derive(Default)]
@@ -608,5 +652,65 @@ mod tests {
             calls.last().unwrap().1,
             vec!["-C", "c1", "do", "session.select", "session_id=s1"]
         );
+    }
+
+    #[test]
+    fn all_session_creation_actions_pass_the_configured_main_checkout() {
+        let home = tempfile::tempdir().unwrap();
+        let main = home.path().join("Code/o/r/main");
+        let template = home.path().join("bad template.json");
+        std::fs::create_dir_all(home.path().join(".jam-factory")).unwrap();
+        std::fs::write(&template, "invalid template").unwrap();
+        std::fs::write(
+            home.path().join(".jam-factory/config.json"),
+            serde_json::json!({
+                "repos": {"o/r": {"location": main, "rexTemplate": template}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut row = feat();
+        row.main = main.to_str().unwrap().to_string();
+        let mut checkout = checkout(false);
+        if let Action::Checkout {
+            main: checkout_main,
+            ..
+        } = &mut checkout
+        {
+            *checkout_main = row.main.clone();
+        }
+        let mut review_checkout = checkout.clone();
+        if let Action::Checkout { review, .. } = &mut review_checkout {
+            *review = true;
+        }
+        let actions = [
+            Action::Rex {
+                author: "me".to_string(),
+                row: row.clone(),
+            },
+            Action::Review {
+                author: "me".to_string(),
+                row: row.clone(),
+            },
+            checkout,
+            review_checkout,
+            Action::NewWorktree(NewWorktree {
+                main: row.main,
+                org: "o".to_string(),
+                repo: "r".to_string(),
+                author: "me".to_string(),
+                name: "feat".to_string(),
+            }),
+        ];
+        for action in actions {
+            let runner = StubRunner {
+                replies: vec![("session.list", r#"{"sessions":[]}"#)],
+                ..StubRunner::default()
+            };
+            let error = run_with_home(&action, &StubApi::default(), &runner, Some(home.path()))
+                .unwrap_err();
+            assert!(error.contains(template.to_str().unwrap()), "{error}");
+            assert_eq!(runner.calls.lock().unwrap().len(), 1);
+        }
     }
 }
