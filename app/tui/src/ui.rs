@@ -86,6 +86,9 @@ const CONFIRM: &str = " Confirm (y), Cancel (n/Esc) ";
 /// The color of the action mark and of a blocked agent mark.
 const ORANGE: Color = Color::Rgb(255, 165, 0);
 
+/// The background of the selected line in the focused pane.
+const SELECTED: Color = Color::Indexed(236);
+
 /// The length of one blink of a working agent mark: shown for its first half, blank for its second.
 pub const BLINK_CYCLE: Duration = Duration::from_secs(3);
 
@@ -221,7 +224,7 @@ struct Lines {
     fill: Option<usize>,
 }
 
-/// Draws the table `lines` in `block`, with the row `selected` on a blue background when `focused`, else in bold.
+/// Draws the table `lines` in `block`, with the row `selected` on a dark gray background when `focused`, else in bold.
 fn draw_table(
     frame: &mut Frame,
     block: Block,
@@ -233,7 +236,7 @@ fn draw_table(
     let widths = widths(&lines.header, &lines.cells, lines.fill);
 
     let highlight = if focused {
-        Style::new().bg(Color::Blue)
+        Style::new().bg(SELECTED)
     } else {
         Style::new().add_modifier(Modifier::BOLD)
     };
@@ -843,10 +846,10 @@ mod tests {
         cell_lines(&buffer(app)).map(text).collect()
     }
 
-    /// The lines of the screen that shows `app` with a cell on a blue background.
+    /// The lines of the screen that shows `app` with a cell on the selected background.
     fn selected_lines(app: &App) -> Vec<String> {
         cell_lines(&buffer(app))
-            .filter(|cells| cells.iter().any(|cell| cell.bg == Color::Blue))
+            .filter(|cells| cells.iter().any(|cell| cell.bg == SELECTED))
             .map(text)
             .collect()
     }
@@ -1425,7 +1428,7 @@ mod tests {
         let buffer = buffer(&app(Some(board())));
 
         let branch = cell_of(&buffer, "jb-tui");
-        assert_eq!(branch.bg, Color::Blue);
+        assert_eq!(branch.bg, SELECTED);
         assert_eq!(branch.fg, Color::LightBlue);
         assert!(!branch.modifier.contains(Modifier::REVERSED));
         assert!(!branch.modifier.contains(Modifier::BOLD));
