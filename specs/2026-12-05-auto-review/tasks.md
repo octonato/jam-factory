@@ -94,7 +94,7 @@ Add the review tab to the list: "a review tab runs `$SHELL -l -i -c 'claude "/ja
   - From a session item of a session whose `worktree` is `fixLogin.path`: same result.
 - `r does nothing without an open PR`:
   - On `pathA` (no PR on `alpha`), `press(app, 'r')` returns false and `sockets.length` is 0.
-  - On `sdkMain`, same.
+  - On `fooMain`, same.
   - With `prsReply` a promise that never resolves, on `fixLogin.path`, same.
 - `a review tab of another window takes its name`: `api/terminals` lists `{ id: 8, path: fixLogin.path, program: 'review', name: 'review', renamed: false, state: 'idle', command: null }`. After a poll, `r` opens `name=review%202`.
 - `r in a terminal or with Cmd starts no review`:
@@ -150,7 +150,7 @@ Expected: PASS.
 - Update `the worktree card is the row of the open PR…` (`:4801`): the actions are `['review', 'lazygit', 'iterm', 'zed', 'intellij', 'github']`.
 - `the Review button opens a review tab`: on `reviewApp()`, the card holds `data-action="review" title="Start a review (r)"`. `clickCard(app, 'review')` opens `name=review` and `tabNames` is `['review*']`. A second click opens `review 2`.
 - `the Review button opens a review tab from a session item`: on a session item of `fixLogin.path`, `clickCard(app, 'review')` goes to `worktreeHashOf(fixLogin.path)` and shows `['review*']`.
-- `the worktree card has no Review button without an open PR`: on `pathA`, on `sdkMain`, and on `fixLogin.path` while the PR list is pending, the card has no `data-action="review"`.
+- `the worktree card has no Review button without an open PR`: on `pathA`, on `fooMain`, and on `fixLogin.path` while the PR list is pending, the card has no `data-action="review"`.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 

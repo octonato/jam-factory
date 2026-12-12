@@ -5,12 +5,12 @@
 In some occassions I want to run /jam:feedback on a worktree/branch that doesn't have a session. 
 Then I get something similar to this:
 
-⏺ The branch model-call-context-prior-decisions has no live build session in acme/runtime, so I stopped without changing anything.
+⏺ The branch model-call-context-prior-decisions has no live build session in acme/bar, so I stopped without changing anything.
 
-  The only session with that branch name is in the sdk repo, under the sdk worktree: acme/foo session session-20261130-1716-d0e88344a. Its stage is
-  done. Run /jam:feedback from the sdk worktree to import feedback for the sdk PR.
+  The only session with that branch name is in the foo repo, under the foo worktree: acme/foo session session-20261130-1716-d0e88344a. Its stage is
+  done. Run /jam:feedback from the foo worktree to import feedback for the foo PR.
 
-  To track the runtime PR, start a session in this worktree with /jam:take.
+  To track the bar PR, start a session in this worktree with /jam:take.
 
 It should be possible to start a new session to accomodate the feedback. 
 Same for a /jam:review (with or withouth --fix)

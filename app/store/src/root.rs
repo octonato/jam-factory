@@ -813,7 +813,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         write_config(
             home.path(),
-            r#"{ "repos": { "x/r": { "location": "~/c/x/r/main", "github": "o/n", "specDir": "specs", "prEnabled": false, "name": "Runtime" } } }"#,
+            r#"{ "repos": { "x/r": { "location": "~/c/x/r/main", "github": "o/n", "specDir": "specs", "prEnabled": false, "name": "Bar" } } }"#,
         );
 
         let entries = resolve_repo_entries(home.path()).unwrap();
@@ -826,7 +826,7 @@ mod tests {
                 github: "o/n".to_string(),
                 spec_dir: Some("specs".to_string()),
                 pr_enabled: false,
-                name: Some("Runtime".to_string()),
+                name: Some("Bar".to_string()),
                 rex_template: None,
             }]
         );

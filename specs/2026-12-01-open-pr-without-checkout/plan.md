@@ -52,7 +52,7 @@
 
 - [ ] **Step 1: Write the failing tests**
 
-Add a `prPageApp(repos = plain(prPageRepos), hash = prHash(sdkMain, 12), tauri = undefined)` helper modelled on `checkoutApp`. It records POSTs and invokes, answers `api/prs/cached` with 404 and `api/prs?path=` with `prsJson(prList)()`, and `api/prs/view?` with pending promises.
+Add a `prPageApp(repos = plain(prPageRepos), hash = prHash(fooMain, 12), tauri = undefined)` helper modelled on `checkoutApp`. It records POSTs and invokes, answers `api/prs/cached` with 404 and `api/prs?path=` with `prsJson(prList)()`, and `api/prs/view?` with pending promises.
 
 Tests:
 
@@ -60,12 +60,12 @@ Tests:
 - `a PR page shows the PR card and only the GitHub item`: the page HTML holds `#12` and the PR title, one `bar-item` with `GitHub`, no `Terminal` item, and `posts` is `[]`.
 - `a PR page in the app shows the PR in the GitHub view`: with a Tauri invoke stub, the invokes include `['github_view_show', { view: 'worktree', path: 'pr:/s/acme/foo/main#12', url: <pr 12 url>, ... }]`.
 - `a PR page in a browser links to the PR`: the page holds `<a` with `href="<pr 12 url>"` and `target="_blank"`. No invoke.
-- `a PR page whose PR is not open says so`: on `prHash(sdkMain, 99)`, after the fresh list lands, the page text holds `PR #99 is not open.`. Before it lands, it holds `loading…`.
+- `a PR page whose PR is not open says so`: on `prHash(fooMain, 99)`, after the fresh list lands, the page text holds `PR #99 is not open.`. Before it lands, it holds `loading…`.
 - `a PR page of an unconfigured checkout shows the reason`: on `prHash('/nowhere', 12)`, the page holds `not a configured repo` and `fetches` hold no `api/prs` call.
 - `a PR page whose PR gains a worktree shows its GitHub item`: push `fixLogin` to the repos, poll, settle. `location.hash` equals `githubHashOf(fixLogin.path)`.
-- `o on a PR page posts to the PR open route`: `posts` equals `['api/prs/open?path=%2Fs%2Facme%2Fsdk%2Fmain&number=12']`. The hash stays.
+- `o on a PR page posts to the PR open route`: `posts` equals `['api/prs/open?path=%2Fs%2Facme%2Ffoo%2Fmain&number=12']`. The hash stays.
 - `u on a PR page refreshes the PR card`: answer the view with a new title. The card shows it. Answer a second `u` with `{ pr: null }`. The page shows `PR #12 is not open.`.
-- `l, Escape and Cmd+[ on a PR page return to the PRs page with the PR selected`: for each key, the hash becomes `prsHashOf(sdkMain)` and `selectedItem` is `12`.
+- `l, Escape and Cmd+[ on a PR page return to the PRs page with the PR selected`: for each key, the hash becomes `prsHashOf(fooMain)` and `selectedItem` is `12`.
 - The shortcuts-table test (~1228) also iterates `PR_PAGE_KEYS`.
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -118,15 +118,15 @@ Expected: all PASS.
 
 - [ ] **Step 1: Write the failing tests**
 
-- `Enter on a new PR opens its PR page and posts nothing`: `checkoutApp()`, `ArrowDown`, `Enter`. The hash equals `prHash(sdkMain, 12)`. `posts` is `[]`.
-- `Enter in the filter field opens the PR page of the selected PR`: update the test at ~4841. After `Enter` in the field, the hash equals `prHash(sdkMain, 12)`.
-- `Cmd+click on a new PR opens its PR page in a new app window`: replace the test at ~5260. `opened` equals `[prHash(sdkMain, 12)]`, `posts` is `[]` and the hash stays on the PRs page.
+- `Enter on a new PR opens its PR page and posts nothing`: `checkoutApp()`, `ArrowDown`, `Enter`. The hash equals `prHash(fooMain, 12)`. `posts` is `[]`.
+- `Enter in the filter field opens the PR page of the selected PR`: update the test at ~4841. After `Enter` in the field, the hash equals `prHash(fooMain, 12)`.
+- `Cmd+click on a new PR opens its PR page in a new app window`: replace the test at ~5260. `opened` equals `[prHash(fooMain, 12)]`, `posts` is `[]` and the hash stays on the PRs page.
 - `c on a checked-out PR goes to its worktree page` (~5092) still passes for `c` and `Enter`.
 - `Cmd+click on a checked-out PR opens its worktree page in a new app window` (~5246) still passes.
 - `c on a new PR checks it out, reloads the repos, then goes to the worktree page` (~5107) still passes.
-- `a standalone PRs window may open a PR page of its checkout`: a standalone window on `prsHashOf(sdkMain)`. `Enter` on PR 12 moves the hash to `prHash(sdkMain, 12)`.
-- `a standalone PR window names its repo and PR`: `titledApp(prHash(sdkMain, 12), ...)` records `['Jam · sdk #12 <pr 12 title>']`.
-- `a standalone PR window keeps other pages out of scope`: navigating to `prsHashOf(sdkMain)` restores the PR page hash.
+- `a standalone PRs window may open a PR page of its checkout`: a standalone window on `prsHashOf(fooMain)`. `Enter` on PR 12 moves the hash to `prHash(fooMain, 12)`.
+- `a standalone PR window names its repo and PR`: `titledApp(prHash(fooMain, 12), ...)` records `['Jam · foo #12 <pr 12 title>']`.
+- `a standalone PR window keeps other pages out of scope`: navigating to `prsHashOf(fooMain)` restores the PR page hash.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
@@ -176,10 +176,10 @@ Use `prPageApp` from Task 1 with `terminalStubs(app)`, and `finishCheckout`.
 - `the repos reload of the page's own check out does not show the GitHub item`: during `finishCheckout`, no recorded hash equals `githubHashOf(fixLogin.path)`.
 - `a second key during a PR page check out sends nothing`: `c`, `c`, button click. `posts` equals `[checkoutUrl(12)]`.
 - `a failed PR page check out keeps the page and tells the error`: answer the check out with a 409. The hash stays on the PR page. The modal text is `Could not check out PR #12: <body>`. `prBusy.size` is `0`.
-- `leaving the PR page during its check out opens no tab`: `c`, then navigate to `prsHashOf(sdkMain)`, then `finishCheckout`. No socket opens. The hash stays on the PRs page.
-- `c on a PR page whose PR is not open does nothing`: on `prHash(sdkMain, 99)`, `press(app, 'c')` returns false and `posts` is `[]`.
-- `a standalone PR window keeps the new worktree in scope after check out`: a standalone window on `prHash(sdkMain, 12)`. After `c` and `finishCheckout`, the hash equals `worktreeHashOf(fixLogin.path)`. A back key there returns to `prHash(sdkMain, 12)`, which then shows `githubHashOf(fixLogin.path)`.
-- `a back key on a worktree page entered from a PR page returns to the PRs page`: main window, `c` on the PR page, `finishCheckout`, then `l`. The hash equals `prsHashOf(sdkMain)` and `selectedItem` is `12`.
+- `leaving the PR page during its check out opens no tab`: `c`, then navigate to `prsHashOf(fooMain)`, then `finishCheckout`. No socket opens. The hash stays on the PRs page.
+- `c on a PR page whose PR is not open does nothing`: on `prHash(fooMain, 99)`, `press(app, 'c')` returns false and `posts` is `[]`.
+- `a standalone PR window keeps the new worktree in scope after check out`: a standalone window on `prHash(fooMain, 12)`. After `c` and `finishCheckout`, the hash equals `worktreeHashOf(fixLogin.path)`. A back key there returns to `prHash(fooMain, 12)`, which then shows `githubHashOf(fixLogin.path)`.
+- `a back key on a worktree page entered from a PR page returns to the PRs page`: main window, `c` on the PR page, `finishCheckout`, then `l`. The hash equals `prsHashOf(fooMain)` and `selectedItem` is `12`.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 

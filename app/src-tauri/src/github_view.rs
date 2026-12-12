@@ -407,7 +407,7 @@ mod tests {
 
         for url in [
             "https://github.com/",
-            "https://github.com/lightbend/acme-bar",
+            "https://github.com/acme/acme-bar",
             "https://github.com:443/o/r",
             "https://GitHub.com/o/r",
         ] {

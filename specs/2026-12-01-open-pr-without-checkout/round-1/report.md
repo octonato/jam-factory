@@ -21,7 +21,7 @@
 
 `render()` always replaces a PR page whose PR has a worktree with `githubHash(holder)`. In a browser, `hasGithubItem` is false (dashboard.html:2547), so that route has no GitHub item. The user sees a worktree card, a bar with only `Terminal`, no current item and an empty pane. The sibling `opensOnGithub` (dashboard.html:2551) checks `hasGithubItem` before it goes to the GitHub item.
 
-**Evidence:** Both reviewers ran a probe: `prPageApp()` in browser mode, push `fixLogin` into the repos, then poll. The hash becomes `#/github/%2Fs%2Facme%2Fsdk%2Ffix-login`. `currentBarLinks` is `[]`, the bar holds only `▣ Terminal`, and `github-view` is `""`. `renderGithubTab` returns at once without a GitHub item (dashboard.html:2741). A common trigger: in a browser, press `c` on the PR page, then the browser's Back button. The test at app/core/dashboard/dashboard.test.cjs:5597 runs in browser mode and asserts this empty page.
+**Evidence:** Both reviewers ran a probe: `prPageApp()` in browser mode, push `fixLogin` into the repos, then poll. The hash becomes `#/github/%2Fs%2Facme%2Ffoo%2Ffix-login`. `currentBarLinks` is `[]`, the bar holds only `▣ Terminal`, and `github-view` is `""`. `renderGithubTab` returns at once without a GitHub item (dashboard.html:2741). A common trigger: in a browser, press `c` on the PR page, then the browser's Back button. The test at app/core/dashboard/dashboard.test.cjs:5597 runs in browser mode and asserts this empty page.
 
 **Suggested fix:** Go to `hasGithubItem(holder) ? githubHash(holder) : worktreeHash(holder)`. Make the browser test at dashboard.test.cjs:5597 expect the worktree hash. Add an app variant that expects the GitHub item.
 
@@ -32,7 +32,7 @@
 
 Enter on a filtered PRs page now opens the PR page, and a back key then lands on an unfiltered list. `render()` clears `prFilter` on every route but `prs` (dashboard.html:5829). `prPageKey` restores only `selectedItem`, and the `pr` branch of `recordPageOrigin` (dashboard.html:5866) records no filter. Before this change, Enter opened the worktree page, and `leavePage` (dashboard.html:6106) restored the filter. The test "back from a page entered from a PRs page restores its selection and filter" (dashboard.test.cjs:5402) sets that convention.
 
-**Evidence:** Probe: `checkoutApp()`, type `fix` in the filter, ArrowDown, Enter, then Escape. The hash is `#/prs/%2Fs%2Facme%2Fsdk%2Fmain`, `prFilter` is `""` and the field is `""`. The same steps through a PR that a worktree holds keep `fix`. PR page, then `c`, then a back key on the worktree page also gives `prFilter` `""`.
+**Evidence:** Probe: `checkoutApp()`, type `fix` in the filter, ArrowDown, Enter, then Escape. The hash is `#/prs/%2Fs%2Facme%2Ffoo%2Fmain`, `prFilter` is `""` and the field is `""`. The same steps through a PR that a worktree holds keep `fix`. PR page, then `c`, then a back key on the worktree page also gives `prFilter` `""`.
 
 **Suggested fix:** Keep the PRs page filter with the PR page as its origin when Enter leaves the PRs page. Restore it in `prPageKey`, and carry it in the `pr` branch of `recordPageOrigin`. Extend the test at dashboard.test.cjs:5644 to type a filter first, and cover PR page, `c`, then back.
 

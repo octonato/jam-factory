@@ -10,7 +10,7 @@ NEEDS WORK
    The new test `a temp worktree on a PR branch leaves the PR row without a path line` sets up this exact case, but it checks only the row.
    Evidence: I added a probe test in a throwaway worktree at 51af4f6. Setup: `prPageRepos` plus `{ path: '/private/tmp/claude-502/agent', branch: 'alice/fix-login' }`. Steps: press ArrowDown, then `c`, then answer the checkout with the temp path, as `prs.rs:601` does. Output:
    ```
-   PROBE posts ["api/prs/checkout?path=%2Fs%2Facme%2Fsdk%2Fmain&number=12"]
+   PROBE posts ["api/prs/checkout?path=%2Fs%2Facme%2Ffoo%2Fmain&number=12"]
    PROBE hash #/worktree/%2Fprivate%2Ftmp%2Fclaude-502%2Fagent
    PROBE page not a configured worktree
    ```

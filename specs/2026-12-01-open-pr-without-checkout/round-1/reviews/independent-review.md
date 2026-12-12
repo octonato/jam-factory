@@ -5,11 +5,11 @@ NEEDS WORK
 1. **should-fix**: `app/core/dashboard/dashboard.html:6160` (6160-6168) and `dashboard.html:5866`. Going back from the PR page drops the PRs page filter.
    - Enter on a filtered PRs page now opens the PR page. A back key then lands on an unfiltered list. Before this change, Enter opened the worktree page, and back restored the filter through `leavePage` (`dashboard.html:6106`). The existing test "back from a page entered from a PRs page restores its selection and filter" sets that convention.
    - `prPageKey` restores only `selectedItem`. `recordPageOrigin` for a `pr` origin sets no `prFilter`, so PR page, then `c`, then back loses the filter too.
-   - Evidence, a probe in a throwaway worktree: `checkoutApp()`, type `fix` in the filter, ArrowDown, Enter, then Escape. Result: hash `#/prs/%2Fs%2Facme%2Fsdk%2Fmain`, `prFilter` is `""`, and the field is `""`.
+   - Evidence, a probe in a throwaway worktree: `checkoutApp()`, type `fix` in the filter, ArrowDown, Enter, then Escape. Result: hash `#/prs/%2Fs%2Facme%2Ffoo%2Fmain`, `prFilter` is `""`, and the field is `""`.
 
 2. **should-fix**: `dashboard.html:5814`. In a browser, a PR page whose PR gains a worktree goes to a GitHub item that a browser does not have.
    - `render()` always replaces the hash with `githubHash(holder)`. The sibling `opensOnGithub` (`dashboard.html:2551`) goes to the GitHub item only when `hasGithubItem` holds, which is app-only.
-   - Evidence, a probe: `prPageApp()` (browser), push `fixLogin` into the repos, then poll. The hash becomes `#/github/%2Fs%2Facme%2Fsdk%2Ffix-login`. The bar shows only `Terminal`, no item is current (`currentBarLinks` is `[]`), and `github-view` is empty. The user sees a blank worktree page.
+   - Evidence, a probe: `prPageApp()` (browser), push `fixLogin` into the repos, then poll. The hash becomes `#/github/%2Fs%2Facme%2Ffoo%2Ffix-login`. The bar shows only `Terminal`, no item is current (`currentBarLinks` is `[]`), and `github-view` is empty. The user sees a blank worktree page.
    - `app/core/dashboard/dashboard.test.cjs:5597` runs in browser mode and checks only the page ids, so it accepts this page.
 
 3. **should-fix**: `dashboard.test.cjs:5777`. "a standalone PR window keeps the new worktree in scope after check out" does not test scope.

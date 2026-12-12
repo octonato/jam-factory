@@ -115,7 +115,7 @@ mod tests {
 
     /// The `gh issue view` output of the issue `45` of `o/r`.
     const ISSUE: &str =
-        r#"{"number":45,"title":"[SDK] Add rate-limit","url":"https://github.com/o/r/issues/45"}"#;
+        r#"{"number":45,"title":"[FOO] Add rate-limit","url":"https://github.com/o/r/issues/45"}"#;
 
     /// A runner call: the folder, the program and its arguments.
     type Call = (PathBuf, String, Vec<String>);
@@ -180,8 +180,8 @@ mod tests {
     #[test]
     fn slug_follows_the_rule() {
         assert_eq!(
-            slug("[SDK] Add rate-limit: per tenant, configurable", 45),
-            "sdk-add-rate-limit-45"
+            slug("[FOO] Add rate-limit: per tenant, configurable", 45),
+            "foo-add-rate-limit-45"
         );
         assert_eq!(slug("Fix bug", 7), "fix-bug-7");
         assert_eq!(slug("Élan: café crème", 3), "élan-café-crème-3");
@@ -202,9 +202,9 @@ mod tests {
             body(&response),
             json!({
                 "number": 45,
-                "title": "[SDK] Add rate-limit",
+                "title": "[FOO] Add rate-limit",
                 "url": "https://github.com/o/r/issues/45",
-                "slug": "sdk-add-rate-limit-45",
+                "slug": "foo-add-rate-limit-45",
             })
         );
 

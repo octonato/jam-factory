@@ -146,7 +146,7 @@ A lesson session holds no `pr`, `base`, `round` or `lastRound`.
 
 ```json
 {
-  "summary": "How a trace forms in the runtime and the SDK, and where a user reads it.",
+  "summary": "How a trace forms in the application, and where a user reads it.",
   "lessons": [
     { "n": 1, "title": "What is a trace?", "summary": "Spans, parents, waterfalls.", "file": "lessons/0001-what-is-a-trace.html" }
   ],

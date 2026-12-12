@@ -1024,8 +1024,8 @@ mod tests {
         };
 
         let retry_budget = row(
-            "akka",
-            "sdk",
+            "acme",
+            "foo",
             "retry-budget",
             Some(Pr {
                 ci: Ci::Pending,
@@ -1037,7 +1037,7 @@ mod tests {
         );
 
         let rate_limit = row(
-            "akka",
+            "acme",
             "gateway",
             "alice/rate-limit",
             Some(Pr {
@@ -1053,8 +1053,8 @@ mod tests {
             worktrees: vec![jb_tui, fix_footer, retry_budget, rate_limit],
             repos: vec![
                 jam_factory(),
-                repo_row("akka", "sdk"),
-                repo_row("akka", "gateway"),
+                repo_row("acme", "foo"),
+                repo_row("acme", "gateway"),
             ],
         }
     }
@@ -1204,14 +1204,14 @@ mod tests {
         let jam_factory = index_of(&screen, "octonato/jam-factory");
         let jb_tui = index_of(&screen, "jb-tui");
         let fix_footer = index_of(&screen, "fix-footer");
-        let sdk = index_of(&screen, "akka/sdk");
+        let foo = index_of(&screen, "acme/foo");
         let retry_budget = index_of(&screen, "retry-budget");
-        let gateway = index_of(&screen, "akka/gateway");
+        let gateway = index_of(&screen, "acme/gateway");
         let rate_limit = index_of(&screen, "alice/rate-limit");
 
         assert!(jam_factory < jb_tui && jam_factory < fix_footer);
-        assert!(jb_tui < sdk && fix_footer < sdk);
-        assert!(sdk < retry_budget);
+        assert!(jb_tui < foo && fix_footer < foo);
+        assert!(foo < retry_budget);
         assert!(gateway < rate_limit);
 
         for (section, name, rows) in [
@@ -1220,10 +1220,10 @@ mod tests {
                 "octonato/jam-factory",
                 vec![(jb_tui, "jb-tui"), (fix_footer, "fix-footer")],
             ),
-            (sdk, "akka/sdk", vec![(retry_budget, "retry-budget")]),
+            (foo, "acme/foo", vec![(retry_budget, "retry-budget")]),
             (
                 gateway,
-                "akka/gateway",
+                "acme/gateway",
                 vec![(rate_limit, "alice/rate-limit")],
             ),
         ] {
@@ -1270,7 +1270,7 @@ mod tests {
     fn status_texts() {
         let mut board = board();
         board.worktrees.push(row(
-            "akka",
+            "acme",
             "gateway",
             "bob/cache",
             Some(Pr {
@@ -1417,7 +1417,7 @@ mod tests {
 
         let selected = selected_lines(&app);
         assert_eq!(selected.len(), 1, "{selected:#?}");
-        assert!(selected[0].contains("akka/sdk"), "{}", selected[0]);
+        assert!(selected[0].contains("acme/foo"), "{}", selected[0]);
     }
 
     #[test]
@@ -1488,11 +1488,8 @@ mod tests {
             "{jam_factory}"
         );
 
-        let sdk = lines_with(&screen, "sdk")
-            .into_iter()
-            .find(|line| !line.contains("akka/sdk"))
-            .unwrap();
-        assert_eq!(end(sdk, "0"), end(header, "Worktrees"), "{sdk}");
+        let foo = line_with(&screen, " foo ");
+        assert_eq!(end(foo, "0"), end(header, "Worktrees"), "{foo}");
     }
 
     #[test]
@@ -1514,7 +1511,7 @@ mod tests {
         let screen = render(&app);
 
         assert!(lines_with(&screen, "retry-budget").is_empty());
-        assert!(lines_with(&screen, "akka/sdk").is_empty());
+        assert!(lines_with(&screen, "acme/foo").is_empty());
         assert_eq!(lines_with(&screen, "jb-tui").len(), 1);
 
         app.key(press(KeyCode::Char('H')));
@@ -1522,7 +1519,7 @@ mod tests {
         let buffer = buffer(&app);
         let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
 
-        assert_eq!(lines_with(&screen, "akka/sdk").len(), 1);
+        assert_eq!(lines_with(&screen, "acme/foo").len(), 1);
 
         let index = index_of(&screen, "retry-budget");
         let start = column(&screen[index], "retry-budget").unwrap();
@@ -1617,7 +1614,7 @@ mod tests {
 
         let screen = render(&app);
 
-        assert_eq!(lines_with(&screen, "PRs akka/sdk").len(), 1);
+        assert_eq!(lines_with(&screen, "PRs acme/foo").len(), 1);
         assert_eq!(lines_with(&screen, "Loading…").len(), 1);
     }
 

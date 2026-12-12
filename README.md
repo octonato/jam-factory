@@ -247,14 +247,14 @@ Jam Board Desktop reads `githubSignInHosts` when a window first shows its GitHub
 Press ⇧⌘G while a GitHub tab shows to open the GitHub pop-up over it. Type to filter the rows. Press ↑ and ↓ to move, `Enter` to run the selected row and `Esc` to close. When the tab shows a PR or an issue of a repo in `repos`, the pop-up lists an action row first:
 
 - **Check out PR #N** checks out the PR into a new sibling worktree, or finds the worktree that holds it. A new worktree gets the PR title and link in `.nogit/pr.md`. Then it opens the worktree in its own window.
-- **Start work on issue #N** asks for the worktree name, with a suggested name in the field. The suggestion joins the first 4 words of the issue title with `_`, in lowercase, and appends `_N`. Every character that is not a letter or a digit splits words. The issue `[SDK] Add rate-limit: per tenant` #45 gives `sdk_add_rate_limit_45`, and a title with no words gives `issue_45`. Edit the name, or press `Enter` to keep it. Jam Board Desktop creates the worktree as `b` does on the PRs page. It writes the issue title and link to `.nogit/issue.md` in the worktree, then opens the worktree in its own window.
+- **Start work on issue #N** asks for the worktree name, with a suggested name in the field. The suggestion joins the first 4 words of the issue title with `_`, in lowercase, and appends `_N`. Every character that is not a letter or a digit splits words. The issue `[FOO] Add rate-limit: per tenant` #45 gives `foo_add_rate_limit_45`, and a title with no words gives `issue_45`. Edit the name, or press `Enter` to keep it. Jam Board Desktop creates the worktree as `b` does on the PRs page. It writes the issue title and link to `.nogit/issue.md` in the worktree, then opens the worktree in its own window.
 
 Then the pop-up lists each repo in `repos` by its local `org/repo`, with its GitHub `owner/name` when the two differ. `Enter` on a repo loads its GitHub page in the tab.
 
-The pop-up finds the repo of a PR or an issue by the repo's GitHub name. When the repo has another name on GitHub, set `github` in its `repos` entry. If `acme/bar` lives on GitHub as `lightbend/acme-bar`, its PR and issue pages show no action row until you set it:
+The pop-up finds the repo of a PR or an issue by the repo's GitHub name. When the repo has another name on GitHub, set `github` in its `repos` entry. If `acme/bar` lives on GitHub as `acme/acme-bar`, its PR and issue pages show no action row until you set it:
 
 ```json
-{ "repos": { "acme/bar": { "github": "lightbend/acme-bar" } } }
+{ "repos": { "acme/bar": { "github": "acme/acme-bar" } } }
 ```
 
 The Go menu of Jam Board Desktop holds the board-wide keys: ⇧⌘B, ⇧⌘W, ⇧⌘T, ⇧⌘G, ⌥⌘[, ⌥⌘], ⌘T, ⌘G, ⌘S, ⌘N and ⌘0. The menu gets these keys before the focused view does, so they work while the GitHub tab has focus. Every other key goes to the focused view.
@@ -279,7 +279,7 @@ Restart `jam-factory-server` after you change `root`, `port`, `mcpPort` or `allo
 launchctl kickstart -k "gui/$(id -u)/io.github.octonato.jam-factory.server"
 ```
 
-Each session lives in `<root>/<org>/<repo>/sessions/<branch>/<session id>/`. `<repo>` is the name of the worktree's parent folder, and `<org>` is the name of the folder above it. For the worktree `~/Sources/my-team/sdk/rate-limit`, `<org>` is `my-team` and `<repo>` is `sdk`. `<branch>` is the last segment of the branch name: `octonato/rate-limit` gives `rate-limit`.
+Each session lives in `<root>/<org>/<repo>/sessions/<branch>/<session id>/`. `<repo>` is the name of the worktree's parent folder, and `<org>` is the name of the folder above it. For the worktree `~/Sources/my-team/foo/rate-limit`, `<org>` is `my-team` and `<repo>` is `foo`. `<branch>` is the last segment of the branch name: `octonato/rate-limit` gives `rate-limit`.
 
 A branch holds one folder per session. The session id is `<category>-<YYYYMMDD-HHMM>-<short sha>`. It uses the UTC minute and HEAD at the start, such as `review-20261104-0905-3f00486`. The category tells the sessions of a branch apart, and Jam Board Desktop shows it:
 

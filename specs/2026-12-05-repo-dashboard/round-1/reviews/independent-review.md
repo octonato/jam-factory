@@ -15,7 +15,7 @@ NEEDS WORK
 
 3. **nit**: `dashboard.html:1940` (`refreshRepoGithub`). The page replaces its values with the server reply. So it keeps the last good values only while the server still caches them.
    - After a `jam-factory-server` restart, an open dashboard whose next refresh fails loses the name, version and PR count.
-   - Scenario: the cached sdk tile shows. Then the refresh returns `{name: null, version: null, prs: null, error: 'gh: offline'}`, the reply of a restarted server whose `gh` calls fail. The tile then reads `sdk acme/foo – PRs … gh: offline` instead of `acme-javasdk acme/foo v3.4.1 3 PRs … gh: offline`.
+   - Scenario: the cached foo tile shows. Then the refresh returns `{name: null, version: null, prs: null, error: 'gh: offline'}`, the reply of a restarted server whose `gh` calls fail. The tile then reads `foo acme/foo – PRs … gh: offline` instead of `acme-javafoo acme/foo v3.4.1 3 PRs … gh: offline`.
 
 4. **nit**: `README.md:217`. The new paragraph on the home page leaves out the automatic refresh: every 5 minutes, one repo at a time, while the page shows. A reader learns only about the refresh button.
 

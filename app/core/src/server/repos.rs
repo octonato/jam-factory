@@ -462,7 +462,7 @@ mod tests {
         let (org, repo) = names(Path::new("/s/acme/foo/main"));
 
         assert_eq!(org, "acme");
-        assert_eq!(repo, "sdk");
+        assert_eq!(repo, "foo");
     }
 
     #[test]

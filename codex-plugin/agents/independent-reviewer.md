@@ -35,7 +35,7 @@ The prompt gives you:
 - **The original problem**: what the change was asked to solve.
 - **The output mode**: `file` or `chat`. Without a run directory, it is `chat`.
 - **The run directory**, in file mode: `factory:{org}/{repo}/{branch}/{session}/{dir}/`, a directory of a factory session, such
-  as `factory:octonato/sdk/rate-limit/round-2/reviews/`. The first three segments
+  as `factory:octonato/foo/rate-limit/round-2/reviews/`. The first three segments
   name the session. `{dir}` is the directory's path in the session.
 
 ## What to do

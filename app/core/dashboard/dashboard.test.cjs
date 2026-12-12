@@ -1000,7 +1000,7 @@ test('the header has no tabs and the title links to the dashboard', () => {
 test('archive and open post to the api routes with the org', async () => {
   const posts = []
   const app = dashboard({
-    hash: prsHashOf(sdkMain),
+    hash: prsHashOf(fooMain),
     fetcher: (url, options) => {
       if (options?.method === 'POST') posts.push(url)
       return url === 'api/sessions' ? sessionsReply([]) : response('')
@@ -1029,7 +1029,7 @@ test('archive and open post to the api routes with the org', async () => {
 function archiveApp(committable, reply = () => response('', true, { status: 204 })) {
   const posts = []
   const app = dashboard({
-    hash: prsHashOf(sdkMain),
+    hash: prsHashOf(fooMain),
     fetcher: (url, options) => {
       if (options?.method !== 'POST') return url === 'api/sessions' ? sessionsReply([]) : response('')
 
@@ -1060,7 +1060,7 @@ test('archive of a committable session offers three choices', async () => {
   assert.equal(element('modal-commit').hidden, true)
   assert.equal(element('modal-ok').textContent, 'OK')
   assert.deepEqual(posts, [])
-  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.context.location.hash, prsHashOf(fooMain))
 })
 
 test('Commit and archive posts to the commit route', async () => {
@@ -1093,7 +1093,7 @@ test('a failed commit shows the server reason', async () => {
   await archived
   assert.deepEqual(posts, ['api/archive/org/repo/main/s1/commit'])
   assert.deepEqual(app.context.messages, ['Could not commit and archive org/repo/main/s1: boom'])
-  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.context.location.hash, prsHashOf(fooMain))
 })
 
 test('archive of any other session keeps the confirm dialog', async () => {
@@ -1182,7 +1182,7 @@ const shortcutsDialog = (app) => app.elements.get('shortcuts')
 const shortcutsText = (app) => textOf(app.elements.get('shortcuts-list').innerHTML)
 
 test('? opens the shortcuts dialog on every page, and ? closes it', () => {
-  for (const hash of ['#/', '#/worktree/%2Fa', prsHashOf(sdkMain)]) {
+  for (const hash of ['#/', '#/worktree/%2Fa', prsHashOf(fooMain)]) {
     const app = dashboard()
     app.context.location.hash = hash
 
@@ -1240,14 +1240,14 @@ test('the shortcuts dialog lists every key of the key tables', () => {
 })
 
 const [pathA, pathB, pathC] = ['/s/acme/foo/alpha', '/s/acme/foo/beta', '/s/o/r/gamma']
-const [sdkMain, orMain] = ['/s/acme/foo/main', '/s/o/r/main']
+const [fooMain, orMain] = ['/s/acme/foo/main', '/s/o/r/main']
 const selectRepos = {
   error: null,
   repos: [
     {
       org: 'acme',
       repo: 'foo',
-      path: sdkMain,
+      path: fooMain,
       branch: 'main',
       error: null,
       worktrees: [
@@ -4519,7 +4519,7 @@ const prList = [
   },
 ]
 const fixLogin = { path: '/s/acme/foo/fix-login', branch: 'alice/fix-login', head: null }
-// The repos of `selectRepos` without the linked worktrees of `sdkMain`.
+// The repos of `selectRepos` without the linked worktrees of `fooMain`.
 const prPageRepos = { ...selectRepos, repos: [{ ...selectRepos.repos[0], worktrees: [] }, selectRepos.repos[1]] }
 
 // Returns a reply function that answers `api/prs` with `prs` and `error`.
@@ -4527,7 +4527,7 @@ const prsJson = (prs, error = null) => () => response(JSON.stringify({ error, pr
 
 // Returns a dashboard on `hash` after one poll of an api that answers `api/repos` with `repos`, `api/prs?path=…` with `prsReply()`,
 // `api/prs/cached?path=…` with `cachedReply()` and `api/worktrees/stats?path=…` with `statsReply()`, once a reply that is ready has landed.
-async function prsApp(repos, prsReply, hash = prsHashOf(sdkMain), cachedReply = () => response('', false, { status: 404 }), statsReply = () => response('', false, { status: 404 })) {
+async function prsApp(repos, prsReply, hash = prsHashOf(fooMain), cachedReply = () => response('', false, { status: 404 }), statsReply = () => response('', false, { status: 404 })) {
   const app = dashboard({
     fetcher: (url) => {
       if (url === 'api/repos') return response(JSON.stringify(repos))
@@ -4581,11 +4581,11 @@ const prTexts = ['#12 Fix login alice · +10 −3 main ← alice/fix-login CI pa
 test('the PRs page fetches the list once and shows it', async () => {
   const app = await prsApp(prPageRepos, prsJson(prList))
 
-  assert.deepEqual(prsCalls(app), ['api/prs?path=%2Fs%2Facme%2Fsdk%2Fmain'])
-  assert.deepEqual(cachedCalls(app), ['api/prs/cached?path=%2Fs%2Facme%2Fsdk%2Fmain'])
+  assert.deepEqual(prsCalls(app), ['api/prs?path=%2Fs%2Facme%2Ffoo%2Fmain'])
+  assert.deepEqual(cachedCalls(app), ['api/prs/cached?path=%2Fs%2Facme%2Ffoo%2Fmain'])
   await app.run('poll()')
   await settle()
-  assert.deepEqual(prsCalls(app), ['api/prs?path=%2Fs%2Facme%2Fsdk%2Fmain'])
+  assert.deepEqual(prsCalls(app), ['api/prs?path=%2Fs%2Facme%2Ffoo%2Fmain'])
   assert.equal(cachedCalls(app).length, 1)
 
   assert.match(app.elements.get('page').innerHTML, /<input type="search" class="repo-filter" id="pr-filter" placeholder="Filter by number, title, author or branch"/)
@@ -4633,7 +4633,7 @@ test('a PR row shows the checkout and refresh states on the path line', async ()
   const login = prRowOf(app, 12)
   assert.ok(login.includes('<span class="label path"><span class="marker">refreshing…</span></span>'), login)
   assert.ok(login.indexOf('refreshing…') < login.indexOf('main ← alice/fix-login'), login)
-  assert.doesNotMatch(login, /acme\/sdk\/fix-login/)
+  assert.doesNotMatch(login, /acme\/foo\/fix-login/)
 })
 
 test('the path marker is green', () => {
@@ -4760,7 +4760,7 @@ const brokenPath = '/s/x/broken'
 const tileRepos = { error: null, repos: [...selectRepos.repos, { org: 'x', repo: 'broken', path: brokenPath, branch: null, error: 'not a git checkout', worktrees: [] }] }
 
 // The GitHub data of `acme/foo`.
-const sdkGithub = { name: 'acme-javasdk', version: 'v3.4.1', prs: 3, error: null, fetchedAt: '2026-12-05T08:00:00Z' }
+const fooGithub = { name: 'acme-javafoo', version: 'v3.4.1', prs: 3, error: null, fetchedAt: '2026-12-05T08:00:00Z' }
 
 // Returns the path that the URL `url` names after `prefix`, or null when `url` does not start with `prefix`.
 const pathAfter = (url, prefix) => (url.startsWith(prefix) ? decodeURIComponent(url.slice(prefix.length)) : null)
@@ -4768,7 +4768,7 @@ const pathAfter = (url, prefix) => (url.startsWith(prefix) ? decodeURIComponent(
 // Returns a dashboard on `hash` after one poll, and the `[command, args]` of each invoke in the app when `inApp` is set.
 // It answers `api/repos` with `repos`, `api/notifications` with `notifications` and `reviewed`, `api/repos/github/cached?path=…` with the entry of `cached` for the path or null,
 // and `api/repos/github?path=…` with `fresh(path)`.
-async function tilesApp({ cached = { [sdkMain]: sdkGithub }, fresh = () => response('', false, { status: 404 }), repos = tileRepos, hash = '#/', inApp = false, notifications = [], reviewed = [] } = {}) {
+async function tilesApp({ cached = { [fooMain]: fooGithub }, fresh = () => response('', false, { status: 404 }), repos = tileRepos, hash = '#/', inApp = false, notifications = [], reviewed = [] } = {}) {
   const invoked = []
   const invoke = async (command, args) => {
     invoked.push([command, plain(args)])
@@ -4838,19 +4838,19 @@ test('the root route shows the repo dashboard in the app and in a browser', asyn
 
 test('tiles follow the config order and show name, key, version and counts', async () => {
   const orGithub = { name: 'or-on-github', version: 'v1', prs: 1, error: null, fetchedAt: '2026-12-05T08:00:00Z' }
-  const { app } = await tilesApp({ cached: { [sdkMain]: sdkGithub, [orMain]: orGithub } })
-  app.run(`state.sessions = [{ id: 's1', worktree: ${JSON.stringify(pathA)}, stage: 'implement' }, { id: 's2', worktree: ${JSON.stringify(pathB)}, stage: 'done' }, { id: 's3', worktree: ${JSON.stringify(sdkMain)}, stage: 'verify' }]`)
+  const { app } = await tilesApp({ cached: { [fooMain]: fooGithub, [orMain]: orGithub } })
+  app.run(`state.sessions = [{ id: 's1', worktree: ${JSON.stringify(pathA)}, stage: 'implement' }, { id: 's2', worktree: ${JSON.stringify(pathB)}, stage: 'done' }, { id: 's3', worktree: ${JSON.stringify(fooMain)}, stage: 'verify' }]`)
   app.run(`worktreeTerms.set(${JSON.stringify(pathA)}, { tabs: [{ state: 'idle' }, { state: 'busy' }], active: null, shells: 0 })`)
-  app.run(`worktreeTerms.set(${JSON.stringify(sdkMain)}, { tabs: [{ state: 'idle' }], active: null, shells: 0 })`)
+  app.run(`worktreeTerms.set(${JSON.stringify(fooMain)}, { tabs: [{ state: 'idle' }], active: null, shells: 0 })`)
   app.run('render()')
 
-  const [sdk, or, broken] = repoTiles(app)
-  assert.deepEqual([sdk.path, or.path, broken.path], [sdkMain, orMain, brokenPath])
-  assert.equal(sdk.text, 'acme-javasdk acme/foo v3.4.1 3 PRs 2 worktrees 2 sessions 3 terminals')
+  const [foo, or, broken] = repoTiles(app)
+  assert.deepEqual([foo.path, or.path, broken.path], [fooMain, orMain, brokenPath])
+  assert.equal(foo.text, 'acme-javafoo acme/foo v3.4.1 3 PRs 2 worktrees 2 sessions 3 terminals')
   assert.equal(or.text, 'or-on-github o/r v1 1 PR 1 worktree 0 sessions 0 terminals')
-  assert.match(sdk.html, /<div class="title">acme-javasdk<\/div>\s*<div class="key">acme\/sdk<\/div>/)
-  assert.match(sdk.html, /<div class="version">v3\.4\.1<\/div>/)
-  assert.deepEqual(app.calls.filter((url) => url.startsWith('api/repos/github/cached?')), [sdkMain, orMain].map((path) => `api/repos/github/cached?path=${encodeURIComponent(path)}`))
+  assert.match(foo.html, /<div class="title">acme-javafoo<\/div>\s*<div class="key">acme\/foo<\/div>/)
+  assert.match(foo.html, /<div class="version">v3\.4\.1<\/div>/)
+  assert.deepEqual(app.calls.filter((url) => url.startsWith('api/repos/github/cached?')), [fooMain, orMain].map((path) => `api/repos/github/cached?path=${encodeURIComponent(path)}`))
 })
 
 test('the repos list drops worktrees in temp folders', async () => {
@@ -4859,39 +4859,39 @@ test('the repos list drops worktrees in temp folders', async () => {
   const { app } = await tilesApp({ repos: { error: null, repos: [{ ...selectRepos.repos[0], worktrees }] } })
 
   assert.deepEqual(plain(app.run('reposState.repos[0].worktrees.map((w) => w.path)')), ['/s/acme/foo/fix-login'])
-  assert.equal(repoTiles(app)[0].text, 'acme-javasdk acme/foo v3.4.1 3 PRs 1 worktree 0 sessions 0 terminals')
+  assert.equal(repoTiles(app)[0].text, 'acme-javafoo acme/foo v3.4.1 3 PRs 1 worktree 0 sessions 0 terminals')
   assert.deepEqual(plain(app.run("jumpRows().filter((row) => row.kind === 'worktree').map((row) => row.path)")), ['/s/acme/foo/fix-login'])
 })
 
 test('a tile shows the config repo name until the GitHub data loads', async () => {
   let release
   const { app } = await tilesApp({ cached: {}, fresh: () => new Promise((resolve) => { release = resolve }) })
-  assert.equal(repoTiles(app)[0].text, 'sdk acme/foo – PRs 2 worktrees 0 sessions 0 terminals')
+  assert.equal(repoTiles(app)[0].text, 'foo acme/foo – PRs 2 worktrees 0 sessions 0 terminals')
 
-  clickTile(app, sdkMain, 'refresh')
-  assert.equal(repoTiles(app)[0].text, 'sdk acme/foo – PRs 2 worktrees 0 sessions 0 terminals')
+  clickTile(app, fooMain, 'refresh')
+  assert.equal(repoTiles(app)[0].text, 'foo acme/foo – PRs 2 worktrees 0 sessions 0 terminals')
 
-  release(response(JSON.stringify(sdkGithub)))
+  release(response(JSON.stringify(fooGithub)))
   await settle()
-  assert.equal(repoTiles(app)[0].text, 'acme-javasdk acme/foo v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals')
+  assert.equal(repoTiles(app)[0].text, 'acme-javafoo acme/foo v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals')
 })
 
 test('a spinner replaces the refresh button while the repo refreshes', async () => {
   let release
   const { app } = await tilesApp({ fresh: () => new Promise((resolve) => { release = resolve }) })
-  const sdk = () => repoTiles(app)[0].html
-  assert.match(sdk(), /data-action="refresh"/)
-  assert.doesNotMatch(sdk(), /class="icon spinner"/)
+  const foo = () => repoTiles(app)[0].html
+  assert.match(foo(), /data-action="refresh"/)
+  assert.doesNotMatch(foo(), /class="icon spinner"/)
 
-  clickTile(app, sdkMain, 'refresh')
-  assert.match(sdk(), /<div class="actions"><span class="icon spinner" title="Refreshing">/)
-  assert.doesNotMatch(sdk(), /data-action="refresh"/)
-  assert.match(sdk(), /data-action="new-worktree"/)
+  clickTile(app, fooMain, 'refresh')
+  assert.match(foo(), /<div class="actions"><span class="icon spinner" title="Refreshing">/)
+  assert.doesNotMatch(foo(), /data-action="refresh"/)
+  assert.match(foo(), /data-action="new-worktree"/)
 
-  release(response(JSON.stringify(sdkGithub)))
+  release(response(JSON.stringify(fooGithub)))
   await settle()
-  assert.match(sdk(), /data-action="refresh"/)
-  assert.doesNotMatch(sdk(), /class="icon spinner"/)
+  assert.match(foo(), /data-action="refresh"/)
+  assert.doesNotMatch(foo(), /class="icon spinner"/)
 
   assert.match(html, /\.repo-tile \.spinner svg \{ animation: spin 1s linear infinite; \}/)
 })
@@ -4902,21 +4902,21 @@ test('tiles group by org under a title, orgs in alphabetical order and tiles in 
   const { app } = await tilesApp({ repos, cached: {} })
 
   assert.deepEqual(orgTitles(app), ['acme', 'octonato'])
-  assert.deepEqual(repoTiles(app).map((tile) => tile.path), ['/s/acme/foo/main', '/s/acme/runtime/main', '/s/octonato/jam/main', '/s/octonato/board/main'])
+  assert.deepEqual(repoTiles(app).map((tile) => tile.path), ['/s/acme/foo/main', '/s/acme/bar/main', '/s/octonato/jam/main', '/s/octonato/board/main'])
 })
 
 test('a tile shows the config name before the GitHub name', async () => {
-  const repos = { error: null, repos: [{ ...tileRepos.repos[0], name: 'acme SDK' }, ...tileRepos.repos.slice(1)] }
+  const repos = { error: null, repos: [{ ...tileRepos.repos[0], name: 'acme FOO' }, ...tileRepos.repos.slice(1)] }
   const { app } = await tilesApp({ repos })
 
-  assert.match(repoTiles(app)[0].html, /<div class="title">acme SDK<\/div>\s*<div class="key">acme\/sdk<\/div>/)
+  assert.match(repoTiles(app)[0].html, /<div class="title">acme FOO<\/div>\s*<div class="key">acme\/foo<\/div>/)
   assert.match(repoTiles(app)[1].html, /<div class="title">r<\/div>/)
 })
 
 test('entering the dashboard scrolls the page to the top', async () => {
   const { app } = await tilesApp()
 
-  navigate(app, prsHashOf(sdkMain))
+  navigate(app, prsHashOf(fooMain))
   await settle()
   app.elements.get('page').scrollTop = 600
 
@@ -4926,36 +4926,36 @@ test('entering the dashboard scrolls the page to the top', async () => {
 })
 
 test('a tile without a version shows no version', async () => {
-  const { app } = await tilesApp({ cached: { [sdkMain]: { ...sdkGithub, version: null } } })
-  const [sdk] = repoTiles(app)
+  const { app } = await tilesApp({ cached: { [fooMain]: { ...fooGithub, version: null } } })
+  const [foo] = repoTiles(app)
 
-  assert.equal(sdk.text, 'acme-javasdk acme/foo 3 PRs 2 worktrees 0 sessions 0 terminals')
-  assert.doesNotMatch(sdk.html, /class="version"|class="config-error"/)
+  assert.equal(foo.text, 'acme-javafoo acme/foo 3 PRs 2 worktrees 0 sessions 0 terminals')
+  assert.doesNotMatch(foo.html, /class="version"|class="config-error"/)
 })
 
 test('a tile shows the GitHub error, and a failed refresh keeps its values', async () => {
-  let reply = response(JSON.stringify({ ...sdkGithub, error: 'gh: not logged in' }))
+  let reply = response(JSON.stringify({ ...fooGithub, error: 'gh: not logged in' }))
   const { app } = await tilesApp({ fresh: () => reply })
 
-  clickTile(app, sdkMain, 'refresh')
+  clickTile(app, fooMain, 'refresh')
   await settle()
-  assert.equal(repoTiles(app)[0].text, 'acme-javasdk acme/foo v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals gh: not logged in')
+  assert.equal(repoTiles(app)[0].text, 'acme-javafoo acme/foo v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals gh: not logged in')
   assert.match(repoTiles(app)[0].html, /<div class="config-error">gh: not logged in<\/div>/)
 
   reply = response('', false, { status: 500 })
-  clickTile(app, sdkMain, 'refresh')
+  clickTile(app, fooMain, 'refresh')
   await settle()
-  assert.equal(repoTiles(app)[0].text, `acme-javasdk acme/foo v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals 500 api/repos/github?path=${encodeURIComponent(sdkMain)}`)
+  assert.equal(repoTiles(app)[0].text, `acme-javafoo acme/foo v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals 500 api/repos/github?path=${encodeURIComponent(fooMain)}`)
   assert.equal(app.run('repoGithub.get(reposState.repos[0].path).refreshing'), false)
 })
 
 test('a failed refresh with no cached values on the server keeps the shown values', async () => {
   const { app } = await tilesApp({ fresh: () => response(JSON.stringify({ name: null, version: null, prs: null, error: 'gh: offline', fetchedAt: '2026-12-05T08:05:00Z' })) })
-  assert.equal(repoTiles(app)[0].text, 'acme-javasdk acme/foo v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals')
+  assert.equal(repoTiles(app)[0].text, 'acme-javafoo acme/foo v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals')
 
-  clickTile(app, sdkMain, 'refresh')
+  clickTile(app, fooMain, 'refresh')
   await settle()
-  assert.equal(repoTiles(app)[0].text, 'acme-javasdk acme/foo v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals gh: offline')
+  assert.equal(repoTiles(app)[0].text, 'acme-javafoo acme/foo v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals gh: offline')
   assert.equal(app.run('repoGithub.get(reposState.repos[0].path).fetchedAt'), '2026-12-05T08:05:00Z')
 })
 
@@ -4967,7 +4967,7 @@ test('the session and terminal marks take the most urgent state', async () => {
 
   app.run(`state.sessions = [{ id: 's1', worktree: ${JSON.stringify(pathA)}, stage: 'implement' }, { id: 's2', worktree: ${JSON.stringify(pathB)}, stage: 'done' }]`)
   app.run(`worktreeTerms.set(${JSON.stringify(pathA)}, { tabs: [{ state: 'idle' }], active: null, shells: 0 })`)
-  app.run(`worktreeTerms.set(${JSON.stringify(sdkMain)}, { tabs: [{ state: 'busy' }], active: null, shells: 0 })`)
+  app.run(`worktreeTerms.set(${JSON.stringify(fooMain)}, { tabs: [{ state: 'busy' }], active: null, shells: 0 })`)
   app.run('render()')
   assert.deepEqual(marks(), ['session-ongoing: Sessions ongoing: s1 implement', 'term-busy: Terminal: busy'])
 
@@ -4975,7 +4975,7 @@ test('the session and terminal marks take the most urgent state', async () => {
   app.run('render()')
   assert.deepEqual(marks()[0], 'session-waiting: Sessions needs you: s1 implement, s3 triage')
 
-  app.run(`state.sessions.push({ id: 's4', worktree: ${JSON.stringify(sdkMain)}, stage: 'blocked' })`)
+  app.run(`state.sessions.push({ id: 's4', worktree: ${JSON.stringify(fooMain)}, stage: 'blocked' })`)
   app.run(`worktreeTerms.set(${JSON.stringify(pathB)}, { tabs: [{ state: 'attention' }], active: null, shells: 0 })`)
   app.run('render()')
   assert.deepEqual(marks(), ['session-blocked: Sessions blocked: s4 blocked, s1 implement, s3 triage', 'term-attention: Terminal: needs you'])
@@ -4986,8 +4986,8 @@ test('the session and terminal marks take the most urgent state', async () => {
 
 test('a tile click opens the PRs page and a command click opens its window', async () => {
   const { app: browser } = await tilesApp()
-  clickTile(browser, sdkMain)
-  assert.equal(browser.context.location.hash, prsHashOf(sdkMain))
+  clickTile(browser, fooMain)
+  assert.equal(browser.context.location.hash, prsHashOf(fooMain))
 
   const { app: commanded } = await tilesApp()
   clickTile(commanded, orMain, null, { metaKey: true })
@@ -5004,17 +5004,17 @@ test('a tile click opens the PRs page and a command click opens its window', asy
 })
 
 test('tile buttons do not navigate', async () => {
-  const { app } = await tilesApp({ fresh: () => response(JSON.stringify(sdkGithub)) })
-  const [sdk] = repoTiles(app)
-  assert.match(sdk.html, /data-action="refresh" title="Refresh"/)
-  assert.match(sdk.html, /data-action="new-worktree" title="Create a worktree"/)
+  const { app } = await tilesApp({ fresh: () => response(JSON.stringify(fooGithub)) })
+  const [foo] = repoTiles(app)
+  assert.match(foo.html, /data-action="refresh" title="Refresh"/)
+  assert.match(foo.html, /data-action="new-worktree" title="Create a worktree"/)
 
-  clickTile(app, sdkMain, 'refresh')
+  clickTile(app, fooMain, 'refresh')
   await settle()
-  assert.deepEqual(repoGithubCalls(app), [`api/repos/github?path=${encodeURIComponent(sdkMain)}`])
+  assert.deepEqual(repoGithubCalls(app), [`api/repos/github?path=${encodeURIComponent(fooMain)}`])
   assert.equal(app.context.location.hash, '#/')
 
-  clickTile(app, sdkMain, 'new-worktree')
+  clickTile(app, fooMain, 'new-worktree')
   assert.equal(app.elements.get('modal').open, true)
   assert.equal(app.elements.get('modal-text').textContent, 'Name of the new worktree of acme/foo')
   assert.equal(app.context.location.hash, '#/')
@@ -5033,7 +5033,7 @@ test('an error tile has no buttons', async () => {
 test('an error tile opens no page', async () => {
   const { app: browser } = await tilesApp()
   assert.match(browser.elements.get('dashboard').innerHTML, new RegExp(`<div class="repo-tile broken" data-path="${brokenPath}">`))
-  assert.doesNotMatch(browser.elements.get('dashboard').innerHTML, new RegExp(`<div class="repo-tile broken" data-path="${sdkMain}">`))
+  assert.doesNotMatch(browser.elements.get('dashboard').innerHTML, new RegExp(`<div class="repo-tile broken" data-path="${fooMain}">`))
 
   clickTile(browser, brokenPath)
   clickTile(browser, brokenPath, null, { metaKey: true })
@@ -5054,11 +5054,11 @@ test('an error tile opens no page', async () => {
 const freshUrl = (path) => `api/repos/github?path=${encodeURIComponent(path)}`
 
 // Returns a reply of the GitHub route fetched now.
-const freshNow = () => response(JSON.stringify({ ...sdkGithub, fetchedAt: new Date().toISOString() }))
+const freshNow = () => response(JSON.stringify({ ...fooGithub, fetchedAt: new Date().toISOString() }))
 
 // Sets the GitHub data of the repo at `path` as fetched at `ms`, and as refreshing when `refreshing` is set.
 function setGithub(app, path, ms, refreshing = false) {
-  const github = { ...sdkGithub, fetchedAt: new Date(ms).toISOString(), refreshing }
+  const github = { ...fooGithub, fetchedAt: new Date(ms).toISOString(), refreshing }
   app.run(`repoGithub.set(${JSON.stringify(path)}, ${JSON.stringify(github)})`)
 }
 
@@ -5072,9 +5072,9 @@ test('a repo is due without data or after five minutes', async () => {
   const { app } = await tilesApp({ cached: {} })
   const now = Date.now()
   const nextDue = () => app.run(`nextDueRepo(reposState.repos, ${now})`)
-  assert.equal(nextDue(), sdkMain)
+  assert.equal(nextDue(), fooMain)
 
-  setGithub(app, sdkMain, now - 299999)
+  setGithub(app, fooMain, now - 299999)
   setGithub(app, orMain, now - 300000)
   assert.equal(nextDue(), orMain)
 
@@ -5090,13 +5090,13 @@ test('the scheduler picks due repos in config order', async () => {
     app.run('lastRefreshEnded -= REPO_REFRESH_GAP_MS')
     await pollOnce(app)
   }
-  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain), freshUrl(orMain)])
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(fooMain), freshUrl(orMain)])
 })
 
 test('the scheduler waits for the cached data to load', async () => {
-  const { app } = await tilesApp({ cached: { [sdkMain]: { ...sdkGithub, fetchedAt: new Date().toISOString() } }, fresh: freshNow })
+  const { app } = await tilesApp({ cached: { [fooMain]: { ...fooGithub, fetchedAt: new Date().toISOString() } }, fresh: freshNow })
   assert.deepEqual(repoGithubCalls(app), [])
-  assert.equal(repoTiles(app)[0].text, 'acme-javasdk acme/foo v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals')
+  assert.equal(repoTiles(app)[0].text, 'acme-javafoo acme/foo v3.4.1 3 PRs 2 worktrees 0 sessions 0 terminals')
 
   await pollOnce(app)
   assert.deepEqual(repoGithubCalls(app), [freshUrl(orMain)])
@@ -5106,7 +5106,7 @@ test('the scheduler waits three seconds after a refresh ends', async () => {
   const { app } = await tilesApp({ cached: {}, fresh: freshNow })
   await pollOnce(app)
   await pollOnce(app)
-  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain)])
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(fooMain)])
 
   const now = Date.now()
   app.run(`lastRefreshEnded = ${now - 2999}`)
@@ -5120,20 +5120,20 @@ test('only one scheduled refresh runs at a time', async () => {
   const releases = []
   const { app } = await tilesApp({ cached: {}, fresh: () => new Promise((resolve) => releases.push(resolve)) })
   await pollOnce(app)
-  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain)])
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(fooMain)])
   assert.equal(app.run('repoGithub.get(reposState.repos[0].path).refreshing'), true)
 
   assert.equal(app.run(`nextDueRepo(reposState.repos, ${Date.now()})`), null)
   app.run('tickRepoRefresh()')
   await settle()
-  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain)])
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(fooMain)])
 
   releases[0](freshNow())
   await settle()
   app.run('lastRefreshEnded -= REPO_REFRESH_GAP_MS')
   app.run('tickRepoRefresh()')
   await settle()
-  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain), freshUrl(orMain)])
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(fooMain), freshUrl(orMain)])
 })
 
 test('the scheduler skips repos with an error', async () => {
@@ -5141,7 +5141,7 @@ test('the scheduler skips repos with an error', async () => {
   const now = Date.now()
   assert.equal(app.run(`nextDueRepo(reposState.repos.slice(2), ${now})`), null)
 
-  setGithub(app, sdkMain, now)
+  setGithub(app, fooMain, now)
   setGithub(app, orMain, now)
   assert.equal(app.run(`nextDueRepo(reposState.repos, ${now})`), null)
 
@@ -5152,7 +5152,7 @@ test('the scheduler skips repos with an error', async () => {
 
 test('the scheduler refreshes only on the visible dashboard', async () => {
   const { app } = await tilesApp({ cached: {}, fresh: freshNow })
-  app.context.location.hash = prsHashOf(sdkMain)
+  app.context.location.hash = prsHashOf(fooMain)
   app.run('tickRepoRefresh()')
   await settle()
   assert.deepEqual(repoGithubCalls(app), [], 'on the PRs page')
@@ -5166,29 +5166,29 @@ test('the scheduler refreshes only on the visible dashboard', async () => {
   app.context.document.visibilityState = 'visible'
   app.run('tickRepoRefresh()')
   await settle()
-  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain)])
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(fooMain)])
 })
 
 test('the refresh button does nothing while its repo refreshes', async () => {
   const releases = []
   const { app } = await tilesApp({ cached: {}, fresh: () => new Promise((resolve) => releases.push(resolve)) })
   await pollOnce(app)
-  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain)])
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(fooMain)])
 
-  clickTile(app, sdkMain, 'refresh')
+  clickTile(app, fooMain, 'refresh')
   await settle()
-  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain)])
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(fooMain)])
 
   clickTile(app, orMain, 'refresh')
   await settle()
-  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain), freshUrl(orMain)], 'another repo refreshes at once')
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(fooMain), freshUrl(orMain)], 'another repo refreshes at once')
 
   releases[0](freshNow())
   releases[1](freshNow())
   await settle()
-  clickTile(app, sdkMain, 'refresh')
+  clickTile(app, fooMain, 'refresh')
   await settle()
-  assert.deepEqual(repoGithubCalls(app), [freshUrl(sdkMain), freshUrl(orMain), freshUrl(sdkMain)], 'the button skips the gap')
+  assert.deepEqual(repoGithubCalls(app), [freshUrl(fooMain), freshUrl(orMain), freshUrl(fooMain)], 'the button skips the gap')
 })
 
 test('the PR list shows checked-out PRs, then open PRs without reviews, then open PRs with reviews, then drafts', async () => {
@@ -5235,8 +5235,8 @@ test('the worktree card is the row of the open PR of its branch as the PRs page 
   assert.deepEqual([...card.matchAll(/data-action="([^"]+)"/g)].map((match) => match[1]), ['review', 'refresh-branch', 'lazygit', 'iterm', 'zed', 'intellij', 'github'])
   assert.match(card, /<span class="ci passing">CI passing<\/span> · <span class="review approved" title="Reviewed by carol \(approved\), dan \(commented\)">approved<\/span>/)
   assert.doesNotMatch(card, /data-number=/)
-  assert.deepEqual(prsCalls(app), ['api/prs?path=%2Fs%2Facme%2Fsdk%2Fmain'])
-  assert.deepEqual(cachedCalls(app), ['api/prs/cached?path=%2Fs%2Facme%2Fsdk%2Fmain'])
+  assert.deepEqual(prsCalls(app), ['api/prs?path=%2Fs%2Facme%2Ffoo%2Fmain'])
+  assert.deepEqual(cachedCalls(app), ['api/prs/cached?path=%2Fs%2Facme%2Ffoo%2Fmain'])
 
   await app.run('poll()')
   await settle()
@@ -5262,7 +5262,7 @@ test('the worktree card shows no PR without an open PR on its branch', async () 
   const failed = await prsApp(prRepos(), prsJson([], 'not logged in'), worktreeHashOf(fixLogin.path))
   assert.equal(worktreeCardText(failed), 'acme/foo acme/foo/fix-login alice/fix-login')
 
-  const main = await prsApp(prRepos(), prsJson(prList), worktreeHashOf(sdkMain))
+  const main = await prsApp(prRepos(), prsJson(prList), worktreeHashOf(fooMain))
   assert.deepEqual(prsCalls(main), [])
   assert.deepEqual(cachedCalls(main), [])
 })
@@ -5331,7 +5331,7 @@ test('the PRs page states', async () => {
   assert.equal(prCardText(failed), 'acme/foo acme/foo/main')
 
   const broken = await prsApp(prPageRepos, () => response('', false, { status: 500 }))
-  assert.equal(prListText(broken), '500 api/prs?path=%2Fs%2Facme%2Fsdk%2Fmain')
+  assert.equal(prListText(broken), '500 api/prs?path=%2Fs%2Facme%2Ffoo%2Fmain')
 
   const offline = await prsApp(prPageRepos, () => { throw new Error('disconnected') })
   assert.equal(prListText(offline), 'disconnected')
@@ -5344,7 +5344,7 @@ test('the PRs page states', async () => {
 test('the PRs page shows the cached list while the fresh list loads', async () => {
   const releases = []
   const fresh = () => new Promise((resolve) => releases.push(resolve))
-  const app = await prsApp(prPageRepos, fresh, prsHashOf(sdkMain), prsJson(prList))
+  const app = await prsApp(prPageRepos, fresh, prsHashOf(fooMain), prsJson(prList))
 
   assert.deepEqual(prNumbers(app), [12, 7])
   assert.equal(prCardText(app), 'acme/foo acme/foo/main 2 PRs refreshing…')
@@ -5356,7 +5356,7 @@ test('the PRs page shows the cached list while the fresh list loads', async () =
   assert.equal(prCardText(app), 'acme/foo acme/foo/main 1 PR')
   assert.equal(app.run('selectedItem'), null, 'a PR the fresh list drops loses the selection')
 
-  const empty = await prsApp(prPageRepos, fresh, prsHashOf(sdkMain), prsJson(null))
+  const empty = await prsApp(prPageRepos, fresh, prsHashOf(fooMain), prsJson(null))
   assert.equal(prListText(empty), 'loading…')
   assert.equal(prCardText(empty), 'acme/foo acme/foo/main')
   releases[1](prsJson(prList)())
@@ -5367,7 +5367,7 @@ test('the PRs page shows the cached list while the fresh list loads', async () =
 test('a cached list that lands after the fresh list is dropped', async () => {
   let release
   const late = () => new Promise((resolve) => { release = resolve })
-  const app = await prsApp(prPageRepos, prsJson([prList[1]]), prsHashOf(sdkMain), late)
+  const app = await prsApp(prPageRepos, prsJson([prList[1]]), prsHashOf(fooMain), late)
 
   assert.deepEqual(prNumbers(app), [7])
   release(prsJson(prList)())
@@ -5376,7 +5376,7 @@ test('a cached list that lands after the fresh list is dropped', async () => {
 })
 
 test('a failed refresh keeps the cached list below its error', async () => {
-  const app = await prsApp(prPageRepos, prsJson([], 'not logged in'), prsHashOf(sdkMain), prsJson(prList))
+  const app = await prsApp(prPageRepos, prsJson([], 'not logged in'), prsHashOf(fooMain), prsJson(prList))
 
   assert.match(prListText(app), /^not logged in/)
   assert.deepEqual(prNumbers(app), [12, 7])
@@ -5396,7 +5396,7 @@ test('leaving and reopening the PRs page fetches again', async () => {
   assert.equal(app.run('selectedItem'), null)
   assert.equal(app.run('prFilter'), '')
 
-  navigate(app, prsHashOf(sdkMain))
+  navigate(app, prsHashOf(fooMain))
   await settle()
   assert.equal(prsCalls(app).length, 2)
   assert.equal(app.elements.get('pr-filter').value, '')
@@ -5405,7 +5405,7 @@ test('leaving and reopening the PRs page fetches again', async () => {
   const releases = []
   const late = await prsApp(prPageRepos, () => new Promise((resolve) => releases.push(resolve)))
   navigate(late, '#/')
-  navigate(late, prsHashOf(sdkMain))
+  navigate(late, prsHashOf(fooMain))
   releases[1](prsJson([prList[1]])())
   await settle()
   releases[0](prsJson(prList)())
@@ -5451,7 +5451,7 @@ test('slash focuses the PR filter and the filter narrows the rows', async () => 
   }
   const app = await prsApp(prPageRepos, prsJson([...prList, bump]))
   const field = app.elements.get('pr-filter')
-  const hash = prsHashOf(sdkMain)
+  const hash = prsHashOf(fooMain)
 
   assert.ok(press(app, '/'))
   assert.equal(field.focused, true)
@@ -5499,7 +5499,7 @@ test('slash focuses the PR filter and the filter narrows the rows', async () => 
   assert.ok(press(app, 'Enter', {}, field))
   assert.equal(field.focused, false)
   assert.equal(app.run('selectedItem'), 12)
-  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
+  assert.equal(app.context.location.hash, prHash(fooMain, 12))
 })
 
 test('a click on a PR row selects it and opens its PR page', async () => {
@@ -5507,7 +5507,7 @@ test('a click on a PR row selects it and opens its PR page', async () => {
 
   clickPr(app, 7)
   assert.equal(app.run('selectedItem'), 7)
-  assert.equal(app.context.location.hash, prHash(sdkMain, 7))
+  assert.equal(app.context.location.hash, prHash(fooMain, 7))
 
   clickPr(app, null)
   assert.equal(app.run('selectedItem'), 7)
@@ -5520,7 +5520,7 @@ test('a click on a PR row opens its PR page and posts nothing', async () => {
   await settle()
   assert.deepEqual(posts, [])
   assert.equal(app.run('selectedItem'), 12)
-  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
+  assert.equal(app.context.location.hash, prHash(fooMain, 12))
 })
 
 test('a click on a checked-out PR row opens its worktree page', async () => {
@@ -5557,7 +5557,7 @@ const statsCalls = (app) => app.calls.filter((url) => url.startsWith('api/worktr
 const statsJson = (worktrees) => () => response(JSON.stringify({ worktrees }))
 
 // The stats of `pathA` with a commit and of `pathB` without one.
-const sdkStats = [
+const fooStats = [
   { path: pathA, title: 'feat: <b>alpha</b> work', additions: 4, deletions: 1 },
   { path: pathB, title: null, additions: 0, deletions: 0 },
   { path: fixLogin.path, title: 'fix: login', additions: 9, deletions: 9 },
@@ -5566,7 +5566,7 @@ const sdkStats = [
 test('worktrees without a PR show above the PRs with their first commit, branch, line counts and path', async () => {
   const repos = plain(selectRepos)
   repos.repos[0].worktrees.push(fixLogin)
-  const app = await prsApp(repos, prsJson(prList), prsHashOf(sdkMain), undefined, statsJson(sdkStats))
+  const app = await prsApp(repos, prsJson(prList), prsHashOf(fooMain), undefined, statsJson(fooStats))
   const html = app.elements.get('pr-list').innerHTML
 
   assert.deepEqual(wipRows(app).map((row) => [row.path, row.text, row.chips]), [
@@ -5576,7 +5576,7 @@ test('worktrees without a PR show above the PRs with their first commit, branch,
   assert.doesNotMatch(html, /<b>/)
   assert.ok(html.indexOf('row wip') < html.indexOf('row pr'), 'the worktrees come before the PRs')
   assert.deepEqual(prNumbers(app), [12, 7])
-  assert.deepEqual(statsCalls(app), ['api/worktrees/stats?path=%2Fs%2Facme%2Fsdk%2Fmain'])
+  assert.deepEqual(statsCalls(app), ['api/worktrees/stats?path=%2Fs%2Facme%2Ffoo%2Fmain'])
 
   const icons = [...wipRows(app)[0].actions.matchAll(/data-action="([^"]*)" title="([^"]*)" data-path="([^"]*)"/g)]
     .map((match) => `${match[1]}: ${match[2]} ${match[3]}`)
@@ -5605,7 +5605,7 @@ test('worktrees without stats show --- and no line counts, and show above No ope
   assert.match(prListText(app), /No open PRs\.$/)
 
   const failed = await prsApp(selectRepos, prsJson([], 'not logged in'))
-  assert.match(prListText(failed), /^not logged in --- acme\/sdk\/alpha alpha/)
+  assert.match(prListText(failed), /^not logged in --- acme\/foo\/alpha alpha/)
   assert.doesNotMatch(prListText(failed), /No open PRs/)
 })
 
@@ -5621,7 +5621,7 @@ const bellRepos = () => {
 
 test('a worktree row shows its title and line counts, then its path line, then its branch', async () => {
   const stats = statsJson([{ path: bell.path, title: 'Add the bell icon', additions: 3, deletions: 1 }])
-  const app = await prsApp(bellRepos(), prsJson(prList), prsHashOf(sdkMain), undefined, stats)
+  const app = await prsApp(bellRepos(), prsJson(prList), prsHashOf(fooMain), undefined, stats)
 
   assert.deepEqual(wipRows(app).map((row) => row.text), ['Add the bell icon +3 −1 acme/foo/bell bell'])
   assert.match(app.elements.get('pr-list').innerHTML, new RegExp([
@@ -5642,7 +5642,7 @@ test('a worktree row without line counts keeps an empty right cell on its title 
 })
 
 test('the filter matches the title, branch and path of a worktree without a PR', async () => {
-  const app = await prsApp(selectRepos, prsJson(prList), prsHashOf(sdkMain), undefined, statsJson(sdkStats))
+  const app = await prsApp(selectRepos, prsJson(prList), prsHashOf(fooMain), undefined, statsJson(fooStats))
 
   typePrFilter(app, 'alpha work')
   assert.deepEqual(wipRows(app).map((row) => row.path), [pathA])
@@ -5709,12 +5709,12 @@ test('the keys and icons of a worktree without a PR open it', async () => {
     `api/open/intellij?path=${encodeURIComponent(pathB)}`,
     `api/open/zed?path=${encodeURIComponent(pathA)}`,
   ])
-  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.context.location.hash, prsHashOf(fooMain))
 
   assert.ok(press(app, 'c'))
   assert.equal(app.context.location.hash, worktreeHashOf(pathB))
 
-  navigate(app, prsHashOf(sdkMain))
+  navigate(app, prsHashOf(fooMain))
   await settle()
   clickWip(app, pathA)
   assert.equal(app.context.location.hash, worktreeHashOf(pathA))
@@ -5725,7 +5725,7 @@ test('the keys and icons of a worktree without a PR open it', async () => {
 test('u refetches the line counts of a worktree without a PR', async () => {
   let title = 'first'
   const stats = () => statsJson([{ path: pathA, title, additions: 1, deletions: 0 }])()
-  const app = await prsApp(selectRepos, prsJson(prList), prsHashOf(sdkMain), undefined, stats)
+  const app = await prsApp(selectRepos, prsJson(prList), prsHashOf(fooMain), undefined, stats)
 
   press(app, 'ArrowDown')
   title = 'second'
@@ -5769,12 +5769,12 @@ test('back keys on the PRs page go to the home page', async () => {
   assert.match(shortcutsText(app), /PRs page l Esc ⌘\[ Go back ↑ ↓ Move the selection/)
 })
 
-const encodedFixLogin = '%2Fs%2Facme%2Fsdk%2Ffix-login'
+const encodedFixLogin = '%2Fs%2Facme%2Ffoo%2Ffix-login'
 
-// Returns the checkout URL of PR `number` of `sdkMain`.
-const checkoutUrl = (number) => `api/prs/checkout?path=%2Fs%2Facme%2Fsdk%2Fmain&number=${number}`
+// Returns the checkout URL of PR `number` of `fooMain`.
+const checkoutUrl = (number) => `api/prs/checkout?path=%2Fs%2Facme%2Ffoo%2Fmain&number=${number}`
 
-// Returns a dashboard on the PRs page of `sdkMain` after one poll, with fake terminal classes, the POST URLs, and the hash at each `api/repos` fetch.
+// Returns a dashboard on the PRs page of `fooMain` after one poll, with fake terminal classes, the POST URLs, and the hash at each `api/repos` fetch.
 // It answers `api/repos` with `repos`, `api/sessions` with `sessions`, `POST api/prs/open` with `openReply()`,
 // and each checkout and PR view with the reply a test passes to the next of `checkouts` and `views`.
 async function checkoutApp(repos = plain(prPageRepos), openReply = () => response('', true, { status: 204 }), sessions = []) {
@@ -5801,7 +5801,7 @@ async function checkoutApp(repos = plain(prPageRepos), openReply = () => respons
     },
   })
   const stubs = terminalStubs(app)
-  app.context.location.hash = prsHashOf(sdkMain)
+  app.context.location.hash = prsHashOf(fooMain)
   await app.run('poll()')
   await settle()
   return { app, posts, checkouts, views, repos, reposHashes, ...stubs }
@@ -5842,7 +5842,7 @@ test('Enter on a new PR opens its PR page and posts nothing', async () => {
 
   assert.ok(press(app, 'Enter'))
   await settle()
-  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
+  assert.equal(app.context.location.hash, prHash(fooMain, 12))
   assert.equal(app.run('selectedItem'), 12)
   assert.deepEqual(posts, [])
 })
@@ -5850,7 +5850,7 @@ test('Enter on a new PR opens its PR page and posts nothing', async () => {
 test('c on a new PR checks it out, reloads the repos, then goes to the worktree page', async () => {
   const stubs = await checkoutApp()
   const { app, posts, reposHashes } = stubs
-  const hash = prsHashOf(sdkMain)
+  const hash = prsHashOf(fooMain)
   press(app, 'ArrowDown')
 
   assert.ok(press(app, 'c'))
@@ -5866,7 +5866,7 @@ test('c on a new PR checks it out, reloads the repos, then goes to the worktree 
   assert.equal(app.context.location.hash, worktreeHashOf(fixLogin.path))
   assert.equal(app.run('prBusy.size'), 0)
   assert.deepEqual(prClasses(app), ['row pr selected', 'row pr'])
-  assert.match(prRows(app)[0].text, /−3 acme\/sdk\/fix-login main ← alice\/fix-login/)
+  assert.match(prRows(app)[0].text, /−3 acme\/foo\/fix-login main ← alice\/fix-login/)
 })
 
 test('a second key during a checkout sends nothing', async () => {
@@ -5901,7 +5901,7 @@ test('r opens a claude tab on the worktree page', async () => {
   clickTab(app, 'add')
   assert.deepEqual(tabNames(app), ['claude', 'shell 1*'])
 
-  navigate(app, prsHashOf(sdkMain))
+  navigate(app, prsHashOf(fooMain))
   await settle()
   press(app, 'ArrowDown')
   assert.ok(press(app, 'r'))
@@ -5922,7 +5922,7 @@ test('e and i check out, then open the editor and stay on the PRs page', async (
     assert.ok(press(app, key), `${key} is taken`)
     await finishCheckout(stubs)
     assert.deepEqual(posts, [checkoutUrl(12), open])
-    assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+    assert.equal(app.context.location.hash, prsHashOf(fooMain))
     assert.equal(sockets.length, 0)
 
     assert.ok(press(app, key))
@@ -5950,7 +5950,7 @@ test('c and e on a PR that an agent worktree holds tell its path and open nothin
 
     assert.ok(press(app, key), `${key} is taken`)
     await finishCheckout(stubs, agentWorktree)
-    assert.equal(app.context.location.hash, prsHashOf(sdkMain), key)
+    assert.equal(app.context.location.hash, prsHashOf(fooMain), key)
     assert.deepEqual(app.context.messages, [agentMessage], key)
     assert.deepEqual(posts, [checkoutUrl(12)], key)
     assert.equal(sockets.length, 0, key)
@@ -5964,9 +5964,9 @@ test('o posts to the PR open route', async () => {
 
   assert.ok(press(app, 'o'))
   await settle()
-  assert.deepEqual(posts, ['api/prs/open?path=%2Fs%2Facme%2Fsdk%2Fmain&number=12'])
+  assert.deepEqual(posts, ['api/prs/open?path=%2Fs%2Facme%2Ffoo%2Fmain&number=12'])
   assert.equal(checkouts.length, 0)
-  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.context.location.hash, prsHashOf(fooMain))
   assert.notEqual(app.elements.get('modal').open, true)
 
   const failing = await checkoutApp(plain(prPageRepos), () => response('not logged in\n', false))
@@ -5993,9 +5993,9 @@ test('the row icons run the same actions', async () => {
   assert.deepEqual(posts, [
     `api/open/zed?path=${encodedFixLogin}`,
     `api/open/intellij?path=${encodedFixLogin}`,
-    'api/prs/open?path=%2Fs%2Facme%2Fsdk%2Fmain&number=12',
+    'api/prs/open?path=%2Fs%2Facme%2Ffoo%2Fmain&number=12',
   ])
-  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.context.location.hash, prsHashOf(fooMain))
 
   const docs = { path: '/s/acme/foo/docs', branch: 'docs', head: null }
   clickPrIcon(app, 7, 'zed')
@@ -6005,7 +6005,7 @@ test('the row icons run the same actions', async () => {
 
   await finishCheckout(stubs, docs)
   assert.deepEqual(posts.slice(4), [`api/open/zed?path=${encodeURIComponent(docs.path)}`])
-  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.context.location.hash, prsHashOf(fooMain))
 })
 
 test('Cmd+click on a checked-out PR opens its worktree page in a new app window', async () => {
@@ -6018,7 +6018,7 @@ test('Cmd+click on a checked-out PR opens its worktree page in a new app window'
   await settle()
   assert.deepEqual(opened, [worktreeHashOf(fixLogin.path)])
   assert.deepEqual(posts, [])
-  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.context.location.hash, prsHashOf(fooMain))
   assert.equal(app.run('selectedItem'), 12)
 })
 
@@ -6028,9 +6028,9 @@ test('Cmd+click on a new PR opens its PR page in a new app window', async () => 
 
   clickPr(app, 12, { metaKey: true })
   await settle()
-  assert.deepEqual(opened, [prHash(sdkMain, 12)])
+  assert.deepEqual(opened, [prHash(fooMain, 12)])
   assert.deepEqual(posts, [])
-  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.context.location.hash, prsHashOf(fooMain))
   assert.equal(app.run('selectedItem'), 12)
 })
 
@@ -6041,12 +6041,12 @@ test('Cmd+click on a PR in a browser only selects it', async () => {
   await settle()
   assert.deepEqual(posts, [])
   assert.equal(app.run('selectedItem'), 12)
-  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.context.location.hash, prsHashOf(fooMain))
 })
 
 test('a failed checkout tells the error and clears the busy state', async () => {
   const { app, posts, checkouts, reposHashes } = await checkoutApp()
-  const hash = prsHashOf(sdkMain)
+  const hash = prsHashOf(fooMain)
   const modal = app.elements.get('modal')
   press(app, 'ArrowDown')
 
@@ -6078,7 +6078,7 @@ test('leaving the PRs page during a checkout stays where the user went', async (
     assert.ok(press(app, key), `${key} is taken`)
     navigate(app, '#/')
     await finishCheckout(stubs)
-    assert.deepEqual(reposHashes, [prsHashOf(sdkMain), '#/'])
+    assert.deepEqual(reposHashes, [prsHashOf(fooMain), '#/'])
     assert.equal(app.context.location.hash, '#/')
     assert.equal(sockets.length, 0)
   }
@@ -6094,8 +6094,8 @@ test('leaving the PRs page during a checkout stays where the user went', async (
   assert.equal(app.context.location.hash, '#/')
 })
 
-// Returns the view URL of PR `number` of `sdkMain`.
-const viewUrl = (number) => `api/prs/view?path=%2Fs%2Facme%2Fsdk%2Fmain&number=${number}`
+// Returns the view URL of PR `number` of `fooMain`.
+const viewUrl = (number) => `api/prs/view?path=%2Fs%2Facme%2Ffoo%2Fmain&number=${number}`
 
 // Returns the `api/prs/view` URLs the dashboard fetched.
 const viewCalls = (app) => app.calls.filter((url) => url.startsWith('api/prs/view?'))
@@ -6170,7 +6170,7 @@ test('back from a page entered from a PRs page restores its selection and filter
     navigate(app, worktreeHashOf(fixLogin.path))
 
     assert.ok(press(app, key, modifiers), `${key} is taken`)
-    assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+    assert.equal(app.context.location.hash, prsHashOf(fooMain))
     app.window.dispatch('hashchange')
     await settle()
     assert.equal(app.elements.get('pr-filter').value, 'fix')
@@ -6275,7 +6275,7 @@ test('r opens a review tab from the GitHub item and from a session item', async 
 test('r does nothing without an open PR', async () => {
   const pending = () => new Promise(() => {})
 
-  for (const [path, prsReply] of [[pathA, undefined], [sdkMain, undefined], [fixLogin.path, pending]]) {
+  for (const [path, prsReply] of [[pathA, undefined], [fooMain, undefined], [fixLogin.path, pending]]) {
     const { app, sockets } = await reviewApp(path, [], prsReply)
 
     assert.equal(press(app, 'r'), false, path)
@@ -6376,7 +6376,7 @@ test('the worktree card has no Review button without an open PR', async () => {
     assert.doesNotMatch(card, /data-action="review"/, path)
   }
 
-  const main = await reviewApp(sdkMain)
+  const main = await reviewApp(fooMain)
   assert.doesNotMatch(main.app.elements.get('page').innerHTML, /data-action="review"/)
 })
 
@@ -6398,7 +6398,7 @@ test('the worktree card offers Refresh branch after Review with an open PR', asy
     assert.doesNotMatch(worktreeCard(other.app), /data-action="refresh-branch"/, path)
   }
 
-  const main = await reviewApp(sdkMain)
+  const main = await reviewApp(fooMain)
   assert.doesNotMatch(main.app.elements.get('page').innerHTML, /data-action="refresh-branch"/)
 })
 
@@ -6440,7 +6440,7 @@ test('u refreshes the branch from the worktree page, the GitHub item and a sessi
 test('u does nothing without an open PR', async () => {
   const pending = () => new Promise(() => {})
 
-  for (const [path, prsReply] of [[pathA, undefined], [sdkMain, undefined], [fixLogin.path, pending]]) {
+  for (const [path, prsReply] of [[pathA, undefined], [fooMain, undefined], [fixLogin.path, pending]]) {
     const { app, posts } = await reviewApp(path, [], prsReply)
 
     assert.equal(press(app, 'u'), false, path)
@@ -6528,10 +6528,10 @@ test('a failed post shows the error', async () => {
 })
 
 // The notification of new commits on PR 12 in `fixLogin`.
-const fixLoginNotification = { repo: sdkMain, number: 12, worktree: fixLogin.path, head: 'bbb' }
+const fixLoginNotification = { repo: fooMain, number: 12, worktree: fixLogin.path, head: 'bbb' }
 
 // The submitted review of PR 12 in `fixLogin`, as reported even after its session is archived.
-const fixLoginReview = { repo: sdkMain, number: 12, worktree: fixLogin.path }
+const fixLoginReview = { repo: fooMain, number: 12, worktree: fixLogin.path }
 
 // The URL of the dismiss of the notification of `fixLogin`.
 const dismissUrl = `api/notifications/dismiss?path=${encodedFixLogin}&number=12`
@@ -6611,7 +6611,7 @@ test('submitted reviews show green on the card and PR row without a live session
   assert.deepEqual(posts, [])
   assert.equal(app.run('state.sessions.length'), 0)
 
-  navigate(app, prsHashOf(sdkMain))
+  navigate(app, prsHashOf(fooMain))
   await settle()
   const row = (number) => app.run(`prRowHtml(reposState.repos[0], prsState.prs.find((pr) => pr.number === ${number}), false)`)
   assert.match(row(12), greenChip)
@@ -6637,7 +6637,7 @@ test('a live review and GitHub reviewers do not imply a submitted review', async
   const { app } = await reviewApp(fixLogin.path, [{ ...sessionAt('s1', fixLogin.path), flow: 'review', stage: 'done' }])
   assert.doesNotMatch(worktreeCard(app), /pr-chip reviewed/)
 
-  navigate(app, prsHashOf(sdkMain))
+  navigate(app, prsHashOf(fooMain))
   await settle()
   assert.doesNotMatch(app.elements.get('pr-list').innerHTML, /pr-chip reviewed/)
 })
@@ -6655,7 +6655,7 @@ test('new activity takes precedence over a submitted review on both pages', asyn
   assert.match(worktreeCard(app), orangeChip)
   assert.doesNotMatch(worktreeCard(app), greenChip)
 
-  navigate(app, prsHashOf(sdkMain))
+  navigate(app, prsHashOf(fooMain))
   await settle()
   assert.match(app.elements.get('pr-list').innerHTML, orangeChip)
   assert.doesNotMatch(app.elements.get('pr-list').innerHTML, greenChip)
@@ -6668,7 +6668,7 @@ test('new activity on a reviewed PR turns its chip orange with a bell', async ()
   const notifications = [fixLoginNotification]
   const { app, posts } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, notifications, [fixLoginReview])
   const shownRow = async () => {
-    navigate(app, prsHashOf(sdkMain))
+    navigate(app, prsHashOf(fooMain))
     await settle()
     return prRowOf(app, 12)
   }
@@ -6694,7 +6694,7 @@ test('new activity on a reviewed PR turns its chip orange with a bell', async ()
 
 test('a notification without a submitted review shows a bell mark on the PR row', async () => {
   const { app } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [fixLoginNotification], [])
-  navigate(app, prsHashOf(sdkMain))
+  navigate(app, prsHashOf(fooMain))
   await settle()
 
   assert.match(prRowOf(app, 12), bellMark)
@@ -6767,7 +6767,7 @@ test('a failed dismiss tells why', async () => {
 
 test('the PR row shows the bell', async () => {
   const { app } = await reviewApp(fixLogin.path, [], undefined, undefined, undefined, [fixLoginNotification], [fixLoginReview])
-  navigate(app, prsHashOf(sdkMain))
+  navigate(app, prsHashOf(fooMain))
   await settle()
   const row = (number) => app.run(`prRowHtml(reposState.repos[0], prsState.prs.find((pr) => pr.number === ${number}), false)`)
 
@@ -6777,11 +6777,11 @@ test('the PR row shows the bell', async () => {
 })
 
 test('the repo tile counts the notifying PRs', async () => {
-  const notification = (number, worktree) => ({ repo: sdkMain, number, worktree, head: 'bbb' })
+  const notification = (number, worktree) => ({ repo: fooMain, number, worktree, head: 'bbb' })
   const tiles = async (notifications) => repoTiles((await tilesApp({ notifications, reviewed: [fixLoginReview] })).app)
 
   const [one, other] = await tiles([notification(12, pathA)])
-  assert.match(one.html, /<div class="title">acme-javasdk<span class="pr-mark notify" title="New commits or comments on 1 PR you review"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 7a4 4 0 0 1 8 0[^"]*"\/><path d="M6\.5 14\.25a1\.5 1\.5 0 0 0 3 0"\/><\/svg><\/span><\/div>/)
+  assert.match(one.html, /<div class="title">acme-javafoo<span class="pr-mark notify" title="New commits or comments on 1 PR you review"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 7a4 4 0 0 1 8 0[^"]*"\/><path d="M6\.5 14\.25a1\.5 1\.5 0 0 0 3 0"\/><\/svg><\/span><\/div>/)
   assert.doesNotMatch(one.html, /notify-dot/)
   assert.doesNotMatch(other.html, /pr-mark notify/)
 
@@ -6882,7 +6882,7 @@ test('the shortcuts list x', () => {
 
 // Returns a dashboard on `hash` with the URL query `search` after one poll, with fake terminal classes, the POST URLs, the `[command, args]` of each invoke, and the answers of the pending checkouts and PR views.
 // It answers `api/repos` with `repos`, `api/prs/cached` with 404, `api/prs?path=…` with `prsReply()`, and, in the app when `tauri` is set, each invoke as `tauri(command)` does.
-async function prPageApp(repos = plain(prPageRepos), hash = prHash(sdkMain, 12), tauri = undefined, prsReply = prsJson(prList), search = '') {
+async function prPageApp(repos = plain(prPageRepos), hash = prHash(fooMain, 12), tauri = undefined, prsReply = prsJson(prList), search = '') {
   const posts = []
   const invoked = []
   const checkouts = []
@@ -6929,10 +6929,10 @@ function clickPrPageCard(app, action) {
   app.elements.get('pr-page-card').dispatch('click', { target })
 }
 
-// Returns the `github_view_show` call of PR `number` of `sdkMain` at `zoom` over the page of a dashboard of the default size.
+// Returns the `github_view_show` call of PR `number` of `fooMain` at `zoom` over the page of a dashboard of the default size.
 const prShow = (number, zoom = 1) => [
   'github_view_show',
-  { view: 'worktree', path: `pr:${sdkMain}#${number}`, url: prList.find((pr) => pr.number === number).url, x: 0, y: 0, width: 1200, height: 800, viewportHeight: 800, zoom },
+  { view: 'worktree', path: `pr:${fooMain}#${number}`, url: prList.find((pr) => pr.number === number).url, x: 0, y: 0, width: 1200, height: 800, viewportHeight: 800, zoom },
 ]
 
 test('parseRoute reads a PR page route', () => {
@@ -6955,8 +6955,8 @@ test('a PR page shows the PR card and only the GitHub item', async () => {
   assert.match(app.elements.get('pr-page-card').innerHTML, /^\s*<div class="row pr">\s*<div class="body">/)
   assert.deepEqual(prPageActions(app), ['checkout', 'github', 'refresh'])
 
-  assert.deepEqual(barLinks(app, 'pr-page-bar'), [{ href: prHash(sdkMain, 12), text: 'GitHub' }])
-  assert.deepEqual(currentBarLinks(app, 'pr-page-bar'), [prHash(sdkMain, 12)])
+  assert.deepEqual(barLinks(app, 'pr-page-bar'), [{ href: prHash(fooMain, 12), text: 'GitHub' }])
+  assert.deepEqual(currentBarLinks(app, 'pr-page-bar'), [prHash(fooMain, 12)])
   assert.doesNotMatch(app.elements.get('pr-page-bar').innerHTML, /Terminal/)
   assert.deepEqual(posts, [])
 })
@@ -6971,7 +6971,7 @@ test('a PR page in the app shows the PR in the GitHub view', async () => {
 test('a PR page after another PR page shows its own PR in the GitHub view', async () => {
   const { app, invoked } = await prPageApp(undefined, undefined, async () => {})
 
-  navigate(app, prHash(sdkMain, 7))
+  navigate(app, prHash(fooMain, 7))
   await settle()
   assert.equal(prPageCardText(app), `${prTexts[1]} to review draft`)
   assert.deepEqual(invoked, [prShow(12), prShow(7)])
@@ -6994,8 +6994,8 @@ test('a failed show of the PR view shows the error until the page is left', asyn
   await settle()
   assert.equal(invoked.length, 2)
 
-  navigate(app, prsHashOf(sdkMain))
-  navigate(app, prHash(sdkMain, 12))
+  navigate(app, prsHashOf(fooMain))
+  navigate(app, prHash(fooMain, 12))
   await settle()
   assert.equal(app.elements.get('github-view').innerHTML, '')
   assert.deepEqual(invoked, [prShow(12), ['github_view_hide', { view: 'worktree' }], prShow(12)])
@@ -7028,7 +7028,7 @@ test('the zoom keys step the board font on a PR page in a browser', async () => 
 test('a PR page whose PR is not open says so', async () => {
   let land
   const pending = () => new Promise((resolve) => (land = resolve))
-  const { app, invoked } = await prPageApp(undefined, prHash(sdkMain, 99), async () => {}, pending)
+  const { app, invoked } = await prPageApp(undefined, prHash(fooMain, 99), async () => {}, pending)
 
   assert.equal(prPageCardText(app), 'loading…')
 
@@ -7069,12 +7069,12 @@ test('a PR page in a browser whose PR gains a worktree shows its Terminal item',
 
 test('o on a PR page posts to the PR open route', async () => {
   const { app, posts } = await prPageApp()
-  const open = 'api/prs/open?path=%2Fs%2Facme%2Fsdk%2Fmain&number=12'
+  const open = 'api/prs/open?path=%2Fs%2Facme%2Ffoo%2Fmain&number=12'
 
   assert.ok(press(app, 'o'))
   await settle()
   assert.deepEqual(posts, [open])
-  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
+  assert.equal(app.context.location.hash, prHash(fooMain, 12))
 
   clickPrPageCard(app, 'github')
   await settle()
@@ -7112,7 +7112,7 @@ async function openFilteredPrPage(app) {
   assert.ok(press(app, 'Enter'))
   app.window.dispatch('hashchange')
   await settle()
-  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
+  assert.equal(app.context.location.hash, prHash(fooMain, 12))
   assert.equal(app.run('prFilter'), '')
 }
 
@@ -7122,7 +7122,7 @@ test('l, Escape and Cmd+[ on a PR page return to the PRs page with its selection
     await openFilteredPrPage(app)
 
     assert.ok(press(app, key, modifiers), `${key} is taken`)
-    assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+    assert.equal(app.context.location.hash, prsHashOf(fooMain))
     assert.equal(app.run('selectedItem'), 12)
 
     app.window.dispatch('hashchange')
@@ -7191,7 +7191,7 @@ test('the check-out button on a PR page that an agent worktree holds tells its p
 
   clickPrPageCard(app, 'checkout')
   await finishCheckout(stubs, agentWorktree)
-  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
+  assert.equal(app.context.location.hash, prHash(fooMain, 12))
   assert.deepEqual(app.context.messages, [agentMessage])
   assert.deepEqual(posts, [checkoutUrl(12)])
   assert.equal(sockets.length, 0)
@@ -7232,7 +7232,7 @@ test('a failed PR page check out keeps the page and tells the error', async () =
   assert.ok(press(app, 'c'))
   checkouts.shift()(response(body, false, { status: 409 }))
   await settle()
-  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
+  assert.equal(app.context.location.hash, prHash(fooMain, 12))
   assert.equal(app.elements.get('modal').open, true)
   assert.equal(app.elements.get('modal-text').textContent, `Could not check out PR #12: ${body}`)
   assert.equal(app.run('prBusy.size'), 0)
@@ -7241,7 +7241,7 @@ test('a failed PR page check out keeps the page and tells the error', async () =
   closeModal(app, '')
   await settle()
   assert.equal(app.run('prPageCheckouts.size'), 0)
-  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
+  assert.equal(app.context.location.hash, prHash(fooMain, 12))
   assert.equal(sockets.length, 0)
 })
 
@@ -7250,15 +7250,15 @@ test('leaving the PR page during its check out opens no tab', async () => {
   const { app, sockets } = stubs
 
   assert.ok(press(app, 'c'))
-  navigate(app, prsHashOf(sdkMain))
+  navigate(app, prsHashOf(fooMain))
   await finishCheckout(stubs)
   assert.equal(sockets.length, 0)
-  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.context.location.hash, prsHashOf(fooMain))
   assert.equal(app.run('prPageCheckouts.size'), 0)
 })
 
 test('c on a PR page whose PR is not open does nothing', async () => {
-  const { app, posts } = await prPageApp(undefined, prHash(sdkMain, 99))
+  const { app, posts } = await prPageApp(undefined, prHash(fooMain, 99))
 
   assert.equal(press(app, 'c'), false)
   await settle()
@@ -7266,7 +7266,7 @@ test('c on a PR page whose PR is not open does nothing', async () => {
 })
 
 test('a standalone PR window keeps the new worktree in scope after check out', async () => {
-  const root = prHash(sdkMain, 12)
+  const root = prHash(fooMain, 12)
   const stubs = await prPageApp(undefined, root, undefined, undefined, '?standalone')
   const { app } = stubs
 
@@ -7301,7 +7301,7 @@ test('a back key on a worktree page entered from a PR page returns to the PRs pa
   assertShellTab(stubs)
 
   assert.ok(press(app, 'l'))
-  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.context.location.hash, prsHashOf(fooMain))
   assert.equal(app.run('selectedItem'), 12)
 
   app.window.dispatch('hashchange')
@@ -7384,7 +7384,7 @@ test('the footer stays empty when the version call fails or holds no version', a
 const cardActions = (app) => [...app.elements.get('worktree-card').innerHTML.matchAll(/data-action="([^"]*)"/g)].map((match) => match[1])
 
 test('Cmd+0 in a standalone app window opens the main board without navigating away', async () => {
-  for (const hash of [worktreeHashOf(worktreePath), '#/o/r/main/s1', prsHashOf(sdkMain)]) {
+  for (const hash of [worktreeHashOf(worktreePath), '#/o/r/main/s1', prsHashOf(fooMain)]) {
     const commands = []
     const app = dashboard({
       search: '?standalone',
@@ -7571,9 +7571,9 @@ test("a session root allows its worktree page and that worktree's sessions", asy
 
 test("a PRs root allows its repo's worktrees and their sessions", async () => {
   const repos = plain(selectRepos)
-  const app = await standaloneApp(prsHashOf(sdkMain), [sessionAt('sa', pathA), sessionAt('sc', pathC)], repos)
+  const app = await standaloneApp(prsHashOf(fooMain), [sessionAt('sa', pathA), sessionAt('sc', pathC)], repos)
 
-  for (const hash of [prsHashOf(sdkMain), worktreeHashOf(pathA), worktreeHashOf(pathB), '#/o/r/main/sa']) {
+  for (const hash of [prsHashOf(fooMain), worktreeHashOf(pathA), worktreeHashOf(pathB), '#/o/r/main/sa']) {
     assert.equal(scoped(app, hash), true, hash)
   }
   for (const hash of ['#/', prsHashOf(orMain), worktreeHashOf(pathC), '#/o/r/main/sc', worktreeHashOf(fixLogin.path)]) {
@@ -7602,7 +7602,7 @@ test('an out-of-scope hash change restores the shown page', async () => {
 })
 
 test('a back key on the root page does nothing', async () => {
-  for (const [root, repos] of [[worktreeHashOf(worktreePath), worktreeRepos], ['#/o/r/main/s1', worktreeRepos], [prsHashOf(sdkMain), selectRepos]]) {
+  for (const [root, repos] of [[worktreeHashOf(worktreePath), worktreeRepos], ['#/o/r/main/s1', worktreeRepos], [prsHashOf(fooMain), selectRepos]]) {
     for (const [key, modifiers] of [['l'], ['Escape'], ['[', { metaKey: true }]]) {
       const app = await standaloneApp(root, [worktreeSession], repos)
 
@@ -7624,32 +7624,32 @@ test('a back key off the root goes back within scope', async () => {
   assert.ok(press(sessionRoot, 'Escape'))
   assert.equal(sessionRoot.context.location.hash, '#/o/r/main/s1')
 
-  const prsRoot = await standaloneApp(prsHashOf(sdkMain), [], selectRepos)
+  const prsRoot = await standaloneApp(prsHashOf(fooMain), [], selectRepos)
   navigate(prsRoot, worktreeHashOf(pathA))
   assert.ok(press(prsRoot, 'Escape'))
-  assert.equal(prsRoot.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(prsRoot.context.location.hash, prsHashOf(fooMain))
 })
 
 test('a standalone PRs window may open a PR page of its checkout', async () => {
-  const app = await standaloneApp(prsHashOf(sdkMain), [], prPageRepos, prsJson(prList))
+  const app = await standaloneApp(prsHashOf(fooMain), [], prPageRepos, prsJson(prList))
   press(app, 'ArrowDown')
 
   assert.ok(press(app, 'Enter'))
   app.window.dispatch('hashchange')
   await settle()
-  assert.equal(app.context.location.hash, prHash(sdkMain, 12))
-  assert.equal(app.run('shownHash'), prHash(sdkMain, 12))
+  assert.equal(app.context.location.hash, prHash(fooMain, 12))
+  assert.equal(app.run('shownHash'), prHash(fooMain, 12))
   assert.equal(scoped(app, prHash(orMain, 12)), false)
 
   assert.ok(press(app, 'Escape'))
-  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.context.location.hash, prsHashOf(fooMain))
 })
 
 test('a standalone PR window keeps other pages out of scope', async () => {
-  const root = prHash(sdkMain, 12)
+  const root = prHash(fooMain, 12)
   const app = await standaloneApp(root, [], prPageRepos, prsJson(prList))
 
-  for (const hash of [prsHashOf(sdkMain), prHash(sdkMain, 7), '#/']) {
+  for (const hash of [prsHashOf(fooMain), prHash(fooMain, 7), '#/']) {
     navigate(app, hash)
     assert.equal(app.context.location.hash, root, hash)
     assert.equal(app.run('shownHash'), root, hash)
@@ -7703,17 +7703,17 @@ test('a standalone session window names its org, repo and branch', async () => {
 })
 
 test('a standalone PRs window names its repo', async () => {
-  const { titles } = await titledApp(prsHashOf(sdkMain), [], selectRepos)
+  const { titles } = await titledApp(prsHashOf(fooMain), [], selectRepos)
 
-  assert.deepEqual(titles, ['Jam · sdk PRs'])
+  assert.deepEqual(titles, ['Jam · foo PRs'])
 })
 
 test('a standalone PR window names its repo and PR', async () => {
-  const unloaded = standaloneDashboard(prHash(sdkMain, 12), [], prPageRepos, prsJson(prList))
+  const unloaded = standaloneDashboard(prHash(fooMain, 12), [], prPageRepos, prsJson(prList))
   assert.equal(unloaded.run('standaloneTitle()'), null)
 
-  const { titles } = await titledApp(prHash(sdkMain, 12), [], prPageRepos, prsJson(prList))
-  assert.deepEqual(titles, ['Jam · sdk #12 Fix login'])
+  const { titles } = await titledApp(prHash(fooMain, 12), [], prPageRepos, prsJson(prList))
+  assert.deepEqual(titles, ['Jam · foo #12 Fix login'])
 })
 
 test('the title is set once per change', async () => {
@@ -7999,8 +7999,8 @@ test('archiving a session in the main window shows its worktree page', async () 
 
 const newWorktree = { path: '/s/acme/foo/fix-it', branch: 'octonato/fix-it', head: null }
 
-// Returns the `api/worktrees` URL of `name` for `sdkMain`.
-const newWorktreeUrl = (name) => `api/worktrees?path=%2Fs%2Facme%2Fsdk%2Fmain&name=${encodeURIComponent(name)}`
+// Returns the `api/worktrees` URL of `name` for `fooMain`.
+const newWorktreeUrl = (name) => `api/worktrees?path=%2Fs%2Facme%2Ffoo%2Fmain&name=${encodeURIComponent(name)}`
 
 // Returns a dashboard on `hash` after one poll, with the POST URLs and the pending `api/worktrees` replies.
 async function newWorktreeApp(hash) {
@@ -8043,7 +8043,7 @@ async function finishCreate({ creates, repos }) {
 }
 
 test('b on the PRs page asks for a name, creates the worktree and opens its page', async () => {
-  const stubs = await newWorktreeApp(prsHashOf(sdkMain))
+  const stubs = await newWorktreeApp(prsHashOf(fooMain))
   const { app, posts } = stubs
 
   assert.ok(press(app, 'b'))
@@ -8055,7 +8055,7 @@ test('b on the PRs page asks for a name, creates the worktree and opens its page
   enterName(app, ' fix it ')
   await settle()
   assert.deepEqual(posts, [newWorktreeUrl('fix it')])
-  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.context.location.hash, prsHashOf(fooMain))
 
   await finishCreate(stubs)
   assert.equal(app.context.location.hash, worktreeHashOf(newWorktree.path))
@@ -8064,7 +8064,7 @@ test('b on the PRs page asks for a name, creates the worktree and opens its page
 
 test('b and the card button on the PRs page create a worktree', async () => {
   for (const act of [(app) => press(app, 'b'), (app) => clickCardButton(app, 'new-worktree')]) {
-    const stubs = await newWorktreeApp(prsHashOf(sdkMain))
+    const stubs = await newWorktreeApp(prsHashOf(fooMain))
     const { app, posts } = stubs
 
     act(app)
@@ -8086,26 +8086,26 @@ function clickCardButton(app, action) {
 }
 
 test('the PRs page card holds the create worktree button', async () => {
-  const { app } = await newWorktreeApp(prsHashOf(sdkMain))
+  const { app } = await newWorktreeApp(prsHashOf(fooMain))
 
   assert.match(app.elements.get('pr-card').innerHTML, /data-action="new-worktree" title="Create a worktree \(b\)"/)
 })
 
 test('a cancelled or blank name creates nothing', async () => {
   for (const close of [(app) => closeModal(app, 'cancel'), (app) => closeModal(app, ''), (app) => enterName(app, '   ')]) {
-    const { app, posts } = await newWorktreeApp(prsHashOf(sdkMain))
+    const { app, posts } = await newWorktreeApp(prsHashOf(fooMain))
 
     assert.ok(press(app, 'b'))
     close(app)
     await settle()
     assert.deepEqual(posts, [])
     assert.equal(app.run('creatingWorktree'), false)
-    assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+    assert.equal(app.context.location.hash, prsHashOf(fooMain))
   }
 })
 
 test('a failed creation tells the error and stays on the page', async () => {
-  const { app, creates } = await newWorktreeApp(prsHashOf(sdkMain))
+  const { app, creates } = await newWorktreeApp(prsHashOf(fooMain))
 
   press(app, 'b')
   enterName(app, 'taken')
@@ -8116,12 +8116,12 @@ test('a failed creation tells the error and stays on the page', async () => {
   assert.equal(app.elements.get('modal').open, true)
   assert.equal(app.elements.get('modal-input').hidden, true)
   assert.equal(app.elements.get('modal-text').textContent, 'Could not create the worktree taken: Branch octonato/taken already exists')
-  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.context.location.hash, prsHashOf(fooMain))
   assert.equal(app.run('creatingWorktree'), false)
 })
 
 test('leaving the page during a creation stays where the user went', async () => {
-  const stubs = await newWorktreeApp(prsHashOf(sdkMain))
+  const stubs = await newWorktreeApp(prsHashOf(fooMain))
   const { app } = stubs
 
   press(app, 'b')
@@ -8411,7 +8411,7 @@ test('each shortcut opens the pop-up on its tab', async () => {
 test('jumpRows lists each main checkout, then its worktrees', async () => {
   const app = await reposApp(jumpRepos)
   assert.deepEqual(plain(app.run('jumpRows()')), [
-    { path: sdkMain, kind: 'branch', label: 'acme/foo/main', branch: 'main', hash: prsHashOf(sdkMain), terminals: false, state: null },
+    { path: fooMain, kind: 'branch', label: 'acme/foo/main', branch: 'main', hash: prsHashOf(fooMain), terminals: false, state: null },
     { path: pathA, kind: 'worktree', label: 'acme/foo/alpha', branch: 'alpha', hash: worktreeHashOf(pathA), terminals: false, state: null },
     { path: pathB, kind: 'worktree', label: 'acme/foo/beta', branch: 'beta', hash: worktreeHashOf(pathB), terminals: false, state: null },
     { path: orMain, kind: 'branch', label: 'o/r/main', branch: 'main', hash: prsHashOf(orMain), terminals: false, state: null },
@@ -8454,7 +8454,7 @@ test('typing in the pop-up filters its rows and selects the first one', async ()
   assert.equal(app.run('jump.selected'), pathA)
   assert.equal(jumpText(app), 'acme/foo/alpha acme/foo/beta')
 
-  typeJump(app, 'sdk  ETA')
+  typeJump(app, 'foo  ETA')
   assert.deepEqual(jumpPaths(app), [pathB])
   assert.equal(app.run('jump.selected'), pathB)
 
@@ -8488,7 +8488,7 @@ test('Enter opens the PRs page of a branch and the worktree page of a worktree',
 
   press(app, 'b', shift)
   assert.ok(press(app, 'Enter'))
-  assert.equal(app.context.location.hash, prsHashOf(sdkMain))
+  assert.equal(app.context.location.hash, prsHashOf(fooMain))
   assert.equal(app.run('jump'), null)
   assert.equal(jumpDialog(app).open, false)
 
@@ -8510,7 +8510,7 @@ test('the shortcut of the active tab closes the pop-up; another shortcut switche
 
   assert.ok(press(app, 'b', shift))
   assert.equal(app.run('jump.tab'), 'branches')
-  assert.equal(app.run('jump.selected'), sdkMain)
+  assert.equal(app.run('jump.selected'), fooMain)
 
   assert.ok(press(app, 'b', shift))
   assert.equal(app.run('jump'), null)
@@ -8911,7 +8911,7 @@ test('Enter in a standalone window opens the row in its own window and keeps the
   assert.ok(press(app, 'Enter'))
   await settle()
 
-  assert.deepEqual(opened, [prsHashOf(sdkMain)])
+  assert.deepEqual(opened, [prsHashOf(fooMain)])
   assert.equal(app.context.location.hash, root)
   assert.equal(app.run('jump'), null)
   assert.equal(jumpDialog(app).open, false)
@@ -9343,27 +9343,27 @@ test('the shortcuts dialog has no Repos, Sessions or Terminals section', () => {
   assert.deepEqual(plain(app.run('SHORTCUTS.filter((section) => ["Repos", "Sessions", "Terminals"].includes(section.title))')), [])
 })
 
-const runtimeMain = '/s/acme/runtime/main'
-const runtimeFeature = '/s/acme/runtime/feature'
+const barMain = '/s/acme/bar/main'
+const barFeature = '/s/acme/bar/feature'
 
-// The repos of the GitHub pop-up: `acme/runtime` on GitHub as `lightbend/acme-bar` with the worktree `runtimeFeature`, `o/r` under its local name, and a checkout with an error.
+// The repos of the GitHub pop-up: `acme/bar` on GitHub as `acme/acme-bar` with the worktree `barFeature`, `o/r` under its local name, and a checkout with an error.
 const popupRepos = {
   error: null,
   repos: [
-    { org: 'acme', repo: 'bar', path: runtimeMain, branch: 'main', github: 'lightbend/acme-bar', error: null, worktrees: [{ path: runtimeFeature, branch: 'feature', head: null }] },
+    { org: 'acme', repo: 'bar', path: barMain, branch: 'main', github: 'acme/acme-bar', error: null, worktrees: [{ path: barFeature, branch: 'feature', head: null }] },
     { org: 'o', repo: 'r', path: orMain, branch: 'main', github: 'o/r', error: null, worktrees: [] },
     { org: 'x', repo: 'broken', path: '/s/x/broken', branch: null, github: 'other/repo', error: 'not a git checkout', worktrees: [] },
   ],
 }
 
-const runtimePr = 'https://github.com/lightbend/acme-bar/pull/12'
-const runtimeIssue = 'https://github.com/lightbend/acme-bar/issues/45'
-const runtimeRepoUrl = 'https://github.com/lightbend/acme-bar'
+const barPr = 'https://github.com/acme/acme-bar/pull/12'
+const barIssue = 'https://github.com/acme/acme-bar/issues/45'
+const barRepoUrl = 'https://github.com/acme/acme-bar'
 
-// The `github_view_show` call of the GitHub item of `runtimeFeature` in the dashboards of `githubPopupApp`.
-const runtimeShow = ['github_view_show', { view: 'worktree', path: runtimeFeature, url: runtimeRepoUrl, ...githubBounds, viewportHeight: githubBounds.y + githubBounds.height, zoom: 1 }]
+// The `github_view_show` call of the GitHub item of `barFeature` in the dashboards of `githubPopupApp`.
+const barShow = ['github_view_show', { view: 'worktree', path: barFeature, url: barRepoUrl, ...githubBounds, viewportHeight: githubBounds.y + githubBounds.height, zoom: 1 }]
 
-const runtimeHide = ['github_view_hide', { view: 'worktree' }]
+const barHide = ['github_view_hide', { view: 'worktree' }]
 
 const githubPopupDialog = (app) => app.elements.get('github-popup')
 const githubPopupText = (app) => textOf(app.elements.get('github-popup-list').innerHTML)
@@ -9376,8 +9376,8 @@ function typeGithub(app, text) {
 }
 
 // Returns a dashboard in the app on `hash` after one poll of `popupRepos`, the `[command, args]` of each invoke, and the URL of each post.
-// It answers `api/github` with `runtimeRepoUrl`, and `reply(url)` answers each other fetch but `api/repos` and `api/sessions`.
-async function githubPopupApp(reply = () => response('', false, { status: 404 }), hash = githubHashOf(runtimeFeature)) {
+// It answers `api/github` with `barRepoUrl`, and `reply(url)` answers each other fetch but `api/repos` and `api/sessions`.
+async function githubPopupApp(reply = () => response('', false, { status: 404 }), hash = githubHashOf(barFeature)) {
   const invoked = []
   const posts = []
   const invoke = async (command, args) => {
@@ -9392,7 +9392,7 @@ async function githubPopupApp(reply = () => response('', false, { status: 404 })
       if (options.method === 'POST') posts.push(url)
       if (url === 'api/repos') return response(JSON.stringify(popupRepos))
       if (url === 'api/sessions') return sessionsReply([])
-      if (url.startsWith('api/github?')) return githubReply(runtimeRepoUrl)
+      if (url.startsWith('api/github?')) return githubReply(barRepoUrl)
       return reply(url)
     },
   })
@@ -9406,19 +9406,19 @@ test('github page actions parse PR and issue URLs', async () => {
   const app = await reposApp(popupRepos)
   const action = (url) => plain(app.run(`githubPageAction(${JSON.stringify(url)})`))
 
-  assert.deepEqual(action('https://github.com/lightbend/acme-bar/pull/12/files'), { kind: 'pr', number: 12, path: runtimeMain })
-  assert.deepEqual(action('https://github.com/Lightbend/acme-bar/issues/45#issuecomment-1'), { kind: 'issue', number: 45, path: runtimeMain })
-  assert.deepEqual(action('https://github.com/lightbend/acme-bar/pull/7?w=1'), { kind: 'pr', number: 7, path: runtimeMain })
+  assert.deepEqual(action('https://github.com/acme/acme-bar/pull/12/files'), { kind: 'pr', number: 12, path: barMain })
+  assert.deepEqual(action('https://github.com/Acme/acme-bar/issues/45#issuecomment-1'), { kind: 'issue', number: 45, path: barMain })
+  assert.deepEqual(action('https://github.com/acme/acme-bar/pull/7?w=1'), { kind: 'pr', number: 7, path: barMain })
 
   // `other/repo` names only the checkout with an error.
   const none = [
     'https://github.com/other/repo/pull/1',
-    'https://github.com/lightbend/acme-bar',
-    'https://github.com/lightbend/acme-bar/pulls',
-    'https://github.com/lightbend/acme-bar/pull/12x',
+    'https://github.com/acme/acme-bar',
+    'https://github.com/acme/acme-bar/pulls',
+    'https://github.com/acme/acme-bar/pull/12x',
     'https://github.com/pulls',
-    'https://gist.github.com/lightbend/acme-bar/pull/1',
-    'http://github.com/lightbend/acme-bar/pull/1',
+    'https://gist.github.com/acme/acme-bar/pull/1',
+    'http://github.com/acme/acme-bar/pull/1',
     null,
   ]
   for (const url of none) assert.equal(action(url), null, url)
@@ -9428,13 +9428,13 @@ test('github rows list the action then the repos', async () => {
   const app = await reposApp(popupRepos)
   const rows = (url) => plain(app.run(`githubRows(${JSON.stringify(url)})`))
 
-  assert.deepEqual(rows(runtimePr), [
-    { id: 'action', kind: 'action', label: 'Check out PR #12', detail: '', path: runtimeMain, github: 'lightbend/acme-bar' },
-    { id: runtimeMain, kind: 'repo', label: 'acme/runtime', detail: 'lightbend/acme-bar', path: runtimeMain, github: 'lightbend/acme-bar' },
+  assert.deepEqual(rows(barPr), [
+    { id: 'action', kind: 'action', label: 'Check out PR #12', detail: '', path: barMain, github: 'acme/acme-bar' },
+    { id: barMain, kind: 'repo', label: 'acme/bar', detail: 'acme/acme-bar', path: barMain, github: 'acme/acme-bar' },
     { id: orMain, kind: 'repo', label: 'o/r', detail: '', path: orMain, github: 'o/r' },
   ])
-  assert.deepEqual(rows(runtimeIssue).map((row) => row.label), ['Start work on issue #45', 'acme/runtime', 'o/r'])
-  assert.deepEqual(rows(null).map((row) => row.label), ['acme/runtime', 'o/r'])
+  assert.deepEqual(rows(barIssue).map((row) => row.label), ['Start work on issue #45', 'acme/bar', 'o/r'])
+  assert.deepEqual(rows(null).map((row) => row.label), ['acme/bar', 'o/r'])
 })
 
 test('the github popup filters on local and github names', async () => {
@@ -9443,11 +9443,11 @@ test('the github popup filters on local and github names', async () => {
   menu(app, 'go-github')
   assert.equal(githubPopupDialog(app).open, true)
   assert.equal(app.elements.get('github-popup-input').focused, true)
-  assert.equal(githubPopupText(app), 'acme/runtime lightbend/acme-bar o/r')
+  assert.equal(githubPopupText(app), 'acme/bar acme/acme-bar o/r')
 
-  for (const filter of ['acme-run', 'acme/run', 'lightbend runtime']) {
+  for (const filter of ['acme-ba', 'acme/ba', 'acme bar']) {
     typeGithub(app, filter)
-    assert.equal(githubPopupText(app), 'acme/runtime lightbend/acme-bar', filter)
+    assert.equal(githubPopupText(app), 'acme/bar acme/acme-bar', filter)
   }
 
   typeGithub(app, 'nothing')
@@ -9456,11 +9456,11 @@ test('the github popup filters on local and github names', async () => {
   assert.equal(githubPopupDialog(app).open, true)
 
   press(app, 'Escape')
-  app.run(`openGithubPopup(${JSON.stringify(runtimePr)})`)
+  app.run(`openGithubPopup(${JSON.stringify(barPr)})`)
   typeGithub(app, 'check')
   assert.equal(githubPopupText(app), 'Check out PR #12')
-  typeGithub(app, 'acme/runtime')
-  assert.equal(githubPopupText(app), 'Check out PR #12 acme/runtime lightbend/acme-bar')
+  typeGithub(app, 'acme/bar')
+  assert.equal(githubPopupText(app), 'Check out PR #12 acme/bar acme/acme-bar')
 })
 
 test('the github popup opens only over a github view and above no other pop-up', async () => {
@@ -9469,7 +9469,7 @@ test('the github popup opens only over a github view and above no other pop-up',
   menu(app, 'go-github')
   assert.equal(githubPopupDialog(app).open, true)
   await settle()
-  assert.deepEqual(invoked.at(-1), runtimeHide)
+  assert.deepEqual(invoked.at(-1), barHide)
   menu(app, 'go-branches')
   assert.equal(app.run('jump'), null)
 
@@ -9477,7 +9477,7 @@ test('the github popup opens only over a github view and above no other pop-up',
   assert.equal(githubPopupDialog(app).open, false)
   assert.equal(app.run('githubPopup'), null)
   await settle()
-  assert.deepEqual(invoked.at(-1), runtimeShow)
+  assert.deepEqual(invoked.at(-1), barShow)
 
   menu(app, 'go-github')
   assert.ok(press(app, 'g', shift), 'Shift+Cmd+G still closes the pop-up')
@@ -9515,13 +9515,13 @@ test('enter on a repo row navigates the github view', async () => {
   const { app, invoked } = await githubPopupApp()
 
   menu(app, 'go-github')
-  typeGithub(app, 'acme/run')
+  typeGithub(app, 'acme/ba')
   assert.ok(press(app, 'Enter'))
   await settle()
 
   assert.equal(githubPopupDialog(app).open, false)
   assert.equal(app.run('githubPopup'), null)
-  assert.deepEqual(invoked.slice(-2), [runtimeShow, ['github_view_navigate', { view: 'worktree', url: runtimeRepoUrl }]])
+  assert.deepEqual(invoked.slice(-2), [barShow, ['github_view_navigate', { view: 'worktree', url: barRepoUrl }]])
 
   menu(app, 'go-github')
   assert.ok(press(app, 'ArrowDown'))
@@ -9538,20 +9538,20 @@ test('enter on a repo row navigates the github view', async () => {
 })
 
 test('start work on an issue suggests the slug and opens the worktree', async () => {
-  const folder = '/s/acme/runtime/add_x_45'
+  const folder = '/s/acme/bar/add_x_45'
   const reply = (url) => {
-    if (url.startsWith('api/issues/view?')) return response(JSON.stringify({ number: 45, title: 'Add X', url: runtimeIssue, slug: 'add_x_45' }))
+    if (url.startsWith('api/issues/view?')) return response(JSON.stringify({ number: 45, title: 'Add X', url: barIssue, slug: 'add_x_45' }))
     if (url.startsWith('api/worktrees?')) return response(JSON.stringify({ path: folder }))
     return response('', false, { status: 404 })
   }
   const { app, invoked, posts } = await githubPopupApp(reply)
 
-  app.run(`openGithubPopup(${JSON.stringify(`${runtimeIssue}#issuecomment-1`)})`)
-  assert.equal(githubPopupText(app), 'Start work on issue #45 acme/runtime lightbend/acme-bar o/r')
+  app.run(`openGithubPopup(${JSON.stringify(`${barIssue}#issuecomment-1`)})`)
+  assert.equal(githubPopupText(app), 'Start work on issue #45 acme/bar acme/acme-bar o/r')
   assert.ok(press(app, 'Enter'))
   await settle()
 
-  assert.ok(app.calls.includes('api/issues/view?path=%2Fs%2Facme%2Fruntime%2Fmain&number=45'))
+  assert.ok(app.calls.includes('api/issues/view?path=%2Fs%2Facme%2Fbar%2Fmain&number=45'))
   assert.equal(app.elements.get('modal').open, true)
   assert.equal(app.elements.get('modal-text').textContent, 'Name of the worktree for issue #45')
   assert.equal(app.elements.get('modal-input').value, 'add_x_45')
@@ -9563,14 +9563,14 @@ test('start work on an issue suggests the slug and opens the worktree', async ()
   closeModal(app, 'ok')
   await settle()
 
-  assert.deepEqual(posts, ['api/worktrees?path=%2Fs%2Facme%2Fruntime%2Fmain&name=add_x_45&issue=45'])
+  assert.deepEqual(posts, ['api/worktrees?path=%2Fs%2Facme%2Fbar%2Fmain&name=add_x_45&issue=45'])
   assert.equal(app.calls.filter((url) => url === 'api/repos').length, loads + 1)
   assert.deepEqual(invoked.at(-1), ['open_window', { hash: worktreeHashOf(folder) }])
   assert.equal(app.run('creatingWorktree'), false)
 })
 
 test('a cancelled or failed issue start creates no worktree window', async () => {
-  let view = response(JSON.stringify({ number: 45, title: 'Add X', url: runtimeIssue, slug: 'add_x_45' }))
+  let view = response(JSON.stringify({ number: 45, title: 'Add X', url: barIssue, slug: 'add_x_45' }))
   const reply = (url) => {
     if (url.startsWith('api/issues/view?')) return view
     if (url.startsWith('api/worktrees?')) return response('add_x_45 already exists', false, { status: 409 })
@@ -9579,7 +9579,7 @@ test('a cancelled or failed issue start creates no worktree window', async () =>
   const { app, invoked, posts } = await githubPopupApp(reply)
   const opened = () => invoked.filter(([command]) => command === 'open_window')
 
-  app.run(`openGithubPopup(${JSON.stringify(runtimeIssue)})`)
+  app.run(`openGithubPopup(${JSON.stringify(barIssue)})`)
   press(app, 'Enter')
   await settle()
   closeModal(app, 'cancel')
@@ -9587,7 +9587,7 @@ test('a cancelled or failed issue start creates no worktree window', async () =>
   assert.deepEqual(posts, [])
   assert.equal(app.run('creatingWorktree'), false)
 
-  app.run(`openGithubPopup(${JSON.stringify(runtimeIssue)})`)
+  app.run(`openGithubPopup(${JSON.stringify(barIssue)})`)
   press(app, 'Enter')
   await settle()
   closeModal(app, 'ok')
@@ -9597,7 +9597,7 @@ test('a cancelled or failed issue start creates no worktree window', async () =>
   closeModal(app, 'ok')
 
   view = response('gh: issue not found', false)
-  app.run(`openGithubPopup(${JSON.stringify(runtimeIssue)})`)
+  app.run(`openGithubPopup(${JSON.stringify(barIssue)})`)
   press(app, 'Enter')
   await settle()
   assert.equal(app.elements.get('modal-text').textContent, 'Could not read issue #45: gh: issue not found')
@@ -9607,15 +9607,15 @@ test('a cancelled or failed issue start creates no worktree window', async () =>
 })
 
 test('check out a PR opens its window', async () => {
-  const folder = '/s/acme/runtime/pr-12'
+  const folder = '/s/acme/bar/pr-12'
   const reply = (url) => (url.startsWith('api/prs/checkout?') ? response(JSON.stringify({ path: folder })) : response('', false, { status: 404 }))
   const { app, invoked, posts } = await githubPopupApp(reply)
 
-  app.run(`openGithubPopup(${JSON.stringify(`${runtimePr}/files`)})`)
+  app.run(`openGithubPopup(${JSON.stringify(`${barPr}/files`)})`)
   assert.ok(press(app, 'Enter'))
   await settle()
 
-  assert.deepEqual(posts, ['api/prs/checkout?path=%2Fs%2Facme%2Fruntime%2Fmain&number=12'])
+  assert.deepEqual(posts, ['api/prs/checkout?path=%2Fs%2Facme%2Fbar%2Fmain&number=12'])
   assert.deepEqual(invoked.at(-1), ['open_window', { hash: worktreeHashOf(folder) }])
 })
 
@@ -9626,7 +9626,7 @@ test('menu shortcuts open the jump pop-up and the github pop-up', async () => {
   assert.equal(jumpDialog(app).open, true)
   assert.equal(app.run('jump.tab'), 'branches')
   assert.equal(app.elements.get('jump-input').focused, true)
-  assert.equal(jumpText(app), 'acme/runtime/main o/r/main')
+  assert.equal(jumpText(app), 'acme/bar/main o/r/main')
 
   menu(app, 'go-branches')
   assert.equal(app.run('jump'), null)
@@ -9635,15 +9635,15 @@ test('menu shortcuts open the jump pop-up and the github pop-up', async () => {
   menu(app, 'go-terminals')
   menu(app, 'go-worktrees')
   assert.equal(app.run('jump.tab'), 'worktrees')
-  menu(app, 'go-github', runtimePr)
+  menu(app, 'go-github', barPr)
   assert.equal(app.run('githubPopup'), null)
   assert.equal(jumpDialog(app).open, true)
   press(app, 'Escape')
 
-  menu(app, 'go-github', `${runtimePr}/files`)
+  menu(app, 'go-github', `${barPr}/files`)
   assert.equal(githubPopupDialog(app).open, true)
   assert.equal(app.elements.get('github-popup-input').focused, true)
-  assert.equal(githubPopupText(app), 'Check out PR #12 acme/runtime lightbend/acme-bar o/r')
+  assert.equal(githubPopupText(app), 'Check out PR #12 acme/bar acme/acme-bar o/r')
 
   menu(app, 'go-branches')
   assert.equal(app.run('jump'), null)
@@ -9659,7 +9659,7 @@ test('menu shortcuts respect open overlays', async () => {
 
   // Runs the pop-up items of the Go menu and checks that neither pop-up opened under `overlay`.
   const opensNothing = (overlay) => {
-    for (const id of ['go-branches', 'go-github']) menu(app, id, runtimePr)
+    for (const id of ['go-branches', 'go-github']) menu(app, id, barPr)
     assert.equal(app.run('jump'), null, overlay)
     assert.equal(app.run('githubPopup'), null, overlay)
     assert.notEqual(jumpDialog(app).open, true, overlay)
@@ -9683,9 +9683,9 @@ test('menu shortcuts respect open overlays', async () => {
   closeModal(app, 'ok')
   menu(app, 'go-branches')
 
-  menu(app, 'go-github', runtimePr)
+  menu(app, 'go-github', barPr)
   app.run('tell("Done.")')
-  menu(app, 'go-github', runtimePr)
+  menu(app, 'go-github', barPr)
   assert.equal(githubPopupDialog(app).open, true)
 })
 
@@ -9720,19 +9720,19 @@ test('menu shortcuts answer whether the page acted', async () => {
   const { app: home } = await githubPopupApp(undefined, '#/')
   assert.equal(menu(home, 'go-next-bar'), false)
   assert.equal(menu(home, 'go-previous-bar'), false)
-  assert.equal(menu(home, 'go-github', runtimePr), false)
+  assert.equal(menu(home, 'go-github', barPr), false)
 
   const { app } = await githubPopupApp()
   assert.equal(menu(app, 'go-unknown'), false)
 
   assert.equal(menu(app, 'go-branches'), true)
-  assert.equal(menu(app, 'go-github', runtimePr), false)
+  assert.equal(menu(app, 'go-github', barPr), false)
   assert.equal(menu(app, 'go-branches'), true)
   assert.equal(jumpDialog(app).open, false)
 
-  assert.equal(menu(app, 'go-github', runtimePr), true)
+  assert.equal(menu(app, 'go-github', barPr), true)
   assert.equal(menu(app, 'go-branches'), false)
-  assert.equal(menu(app, 'go-github', runtimePr), true)
+  assert.equal(menu(app, 'go-github', barPr), true)
   assert.equal(githubPopupDialog(app).open, false)
 
   app.run('tell("Done.")')

@@ -5,7 +5,7 @@
 there is something going badly in the factory
 I started a review session (/jam:review) on a PR branch and it created a vibe session using 'verify' stage
 I'm getting this error on the UI
-acme/runtime/wip-kv-internal-rows-patriknw/session-20261204-0953-472144bad: unknown stage "verify"
+acme/bar/wip-kv-internal-rows-patriknw/session-20261204-0953-472144bad: unknown stage "verify"
 
 we recently did some changes to be able to run /jam:feedback  on a checkout without a sessoin and we also did some changes in /jam:review 
 

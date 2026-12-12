@@ -230,10 +230,10 @@ Extend `reviewApp` with an optional `postReply` (default 204) so tests can answe
 ```js
 test('the worktree card offers Refresh branch after Review with an open PR')
 // card HTML matches /data-action="review"[^]*data-action="refresh-branch" title="Refresh the branch to the PR head \(u\)"/
-// pathA, a pending PR list and sdkMain have no data-action="refresh-branch"
+// pathA, a pending PR list and fooMain have no data-action="refresh-branch"
 
 test('the Refresh branch button posts the refresh')
-// clickCard(app, 'refresh-branch') → posts == ['api/worktrees/refresh?path=%2Fs%2Facme%2Fsdk%2Ffix-login&number=12']
+// clickCard(app, 'refresh-branch') → posts == ['api/worktrees/refresh?path=%2Fs%2Facme%2Ffoo%2Ffix-login&number=12']
 
 test('u refreshes the branch from the worktree page and a session item')
 // press 'u' on the worktree page → one post as above; hash unchanged

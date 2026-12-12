@@ -102,7 +102,7 @@ Create it once with `start_session`, as **Start a session** says. After that, ch
 {
   "id": "session-20261015-1402-3f00486",
   "category": "session",
-  "repo": "sdk",
+  "repo": "foo",
   "worktree": "/Users/renato/Sources/acme/foo/feature-1",
   "branch": "feature-1",
   "base": "main",
@@ -175,7 +175,7 @@ Task IDs never change. New tasks get the next free number.
 
 A vibe session holds one task, `T1`, with the source `request`. Its text points to `request.md`. A vibe session started from the branch, as **Start from the branch** in `vibe.md` says, holds no task until triage adds one.
 
-`{path}` is the git repository's path relative to the worktree, and `.` for the worktree itself. For example: `commit: .@a1b2c3d, sdk@9f8e7d6`.
+`{path}` is the git repository's path relative to the worktree, and `.` for the worktree itself. For example: `commit: .@a1b2c3d, foo@9f8e7d6`.
 
 ## decisions.md
 

@@ -34,7 +34,7 @@ None.
 - **Sibling code:** `opensOnGithub` (`dashboard.html:2551`) checks `hasGithubItem` before it redirects. The new redirect does not.
 - **Common trigger:** in a browser, open the PR page, press `c`, then press the browser's Back button.
 - **Evidence:**
-  - Probe G: hash `#/github/%2Fs%2Facme%2Fsdk%2Ffix-login`, current bar items `[]`, bar `[▣ Terminal]`.
+  - Probe G: hash `#/github/%2Fs%2Facme%2Ffoo%2Ffix-login`, current bar items `[]`, bar `[▣ Terminal]`.
   - Probe A (a PR that gains a worktree while the browser shows its PR page): same result, and the `github-view` placeholder is `""`.
   - The existing test `app/core/dashboard/dashboard.test.cjs:5597` runs in browser mode and asserts this blank page.
 - **Fix:** redirect to `hasGithubItem(holder) ? githubHash(holder) : worktreeHash(holder)`, and add an in-app variant of that test.
