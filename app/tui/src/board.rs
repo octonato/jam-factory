@@ -39,8 +39,8 @@ pub struct Row {
     pub marked: bool,
     /// Whether a Rex session exists for the row.
     pub rex: bool,
-    /// The agent state of the row's Rex session, or `None` without an agent record.
-    pub agent: Option<AgentState>,
+    /// The states of the Claude sessions in the worktree, ordered by start time.
+    pub agents: Vec<AgentState>,
 }
 
 /// The PR status of a row.
@@ -187,7 +187,7 @@ impl Board {
 }
 
 /// Builds the board from the linked worktrees of `repos`, their PRs in `prs`, their `stats` keyed by worktree path,
-/// the `github` data keyed by main checkout path, the `marks`, the Rex session labels in `rex` and the `agents` states keyed by label.
+/// the `github` data keyed by main checkout path, the `marks`, the Rex session labels in `rex` and the `agents` states keyed by worktree path.
 #[allow(clippy::too_many_arguments)]
 pub fn build(
     repos: &[Repo],
@@ -196,7 +196,7 @@ pub fn build(
     github: &HashMap<String, RepoGithub>,
     marks: &Marks,
     rex: &HashSet<String>,
-    agents: &HashMap<String, AgentState>,
+    agents: &HashMap<String, Vec<AgentState>>,
     user: &str,
 ) -> Board {
     let mut board = Board::default();
@@ -270,14 +270,14 @@ fn repo_row(
     }
 }
 
-/// The unmarked row for `worktree` in `repo`, with the first PR in `open` on the worktree's branch, the worktree's entry of `stats`, whether `rex` holds the row's label, and the label's entry of `agents`.
+/// The unmarked row for `worktree` in `repo`, with the first PR in `open` on the worktree's branch, the worktree's entry of `stats`, whether `rex` holds the row's label, and the worktree's entry of `agents`.
 fn row(
     repo: &Repo,
     worktree: &Worktree,
     open: &[Pr],
     stats: &HashMap<String, WorktreeStats>,
     rex: &HashSet<String>,
-    agents: &HashMap<String, AgentState>,
+    agents: &HashMap<String, Vec<AgentState>>,
     user: &str,
 ) -> Row {
     let pr = worktree
@@ -309,7 +309,7 @@ fn row(
         stats: stats.get(&worktree.path).cloned(),
         marked: false,
         rex: rex.contains(&label),
-        agent: agents.get(&label).copied(),
+        agents: agents.get(&worktree.path).cloned().unwrap_or_default(),
     }
 }
 
@@ -408,7 +408,7 @@ mod tests {
         }
     }
 
-    /// The unmarked row of `worktree` of `o/r` on `branch`, with `pr`, no stats, no Rex session and no agent state.
+    /// The unmarked row of `worktree` of `o/r` on `branch`, with `pr`, no stats, no Rex session and no agent states.
     fn row(worktree: &str, branch: &str, pr: Option<Pr>) -> Row {
         let author = pr
             .as_ref()
@@ -426,7 +426,7 @@ mod tests {
             stats: None,
             marked: false,
             rex: false,
-            agent: None,
+            agents: Vec::new(),
         }
     }
 
@@ -883,7 +883,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_carry_the_agent_state_of_their_rex_session() {
+    fn rows_carry_the_agent_states_of_their_worktree() {
         let repos = [repo(
             "o",
             "r",
@@ -891,9 +891,12 @@ mod tests {
         )];
         let prs = prs(vec![(main("o", "r"), vec![pr(1, "alice", "alice/f")])]);
         let agents = HashMap::from([
-            ("me@o/r/a".to_string(), AgentState::Done),
-            ("alice@o/r/f".to_string(), AgentState::Blocked),
-            ("me@o/r/f".to_string(), AgentState::Error),
+            (
+                "/w/a".to_string(),
+                vec![AgentState::Done, AgentState::Working],
+            ),
+            ("/w/f".to_string(), vec![AgentState::Blocked]),
+            ("/w/x".to_string(), vec![AgentState::Idle]),
         ]);
 
         let board = build(
@@ -907,18 +910,18 @@ mod tests {
             USER,
         );
 
-        let states: Vec<(&str, Option<AgentState>)> = board
+        let states: Vec<(&str, &[AgentState])> = board
             .worktrees
             .iter()
-            .map(|row| (row.worktree.as_str(), row.agent))
+            .map(|row| (row.worktree.as_str(), row.agents.as_slice()))
             .collect();
 
         assert_eq!(
             states,
             vec![
-                ("/w/a", Some(AgentState::Done)),
-                ("/w/f", Some(AgentState::Blocked)),
-                ("/w/b", None),
+                ("/w/a", &[AgentState::Done, AgentState::Working][..]),
+                ("/w/f", &[AgentState::Blocked][..]),
+                ("/w/b", &[][..]),
             ]
         );
     }

@@ -12,274 +12,201 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Reads the states of the Claude and Codex agents in the Rex sessions, with the local `rex` CLI.
+//! Reads the states of the Claude sessions from the agent state files of the worktrees.
 
 use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
 
 use serde::Deserialize;
-use serde_json::Value;
 
-use crate::rex::NO_AUTOSTART;
-use crate::runner::Runner;
+/// The folder of the agent state files, relative to a worktree.
+const FOLDER: &str = ".jam-factory/agents";
 
-/// The Lua script that lists the program status records of every labelled Rex session.
-const SCRIPT: &str = include_str!("agents.lua");
-
-/// The name prefixes of the agent programs.
-const AGENTS: [&str; 2] = ["claude", "codex"];
-
-/// The state of an agent, from the least to the most urgent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// The state of a Claude session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentState {
     Idle,
     Working,
     Done,
     Blocked,
-    Error,
 }
 
-/// A program status record of a Rex session.
+/// The content of an agent state file.
 #[derive(Deserialize)]
-struct Record {
-    label: String,
+struct StateFile {
     state: String,
-    app: Option<String>,
-    owner: Option<String>,
+    started: String,
 }
 
-impl Record {
-    /// Whether the app or the owner of the record is an agent program.
-    fn is_agent(&self) -> bool {
-        [&self.app, &self.owner]
-            .into_iter()
-            .flatten()
-            .any(|name| AGENTS.iter().any(|agent| name.starts_with(agent)))
+/// The session states of each of `worktrees`, keyed by its path. A worktree without sessions is absent.
+pub fn agent_states(worktrees: &[String]) -> HashMap<String, Vec<AgentState>> {
+    worktrees
+        .iter()
+        .filter_map(|worktree| {
+            let states = sessions(Path::new(worktree));
+
+            (!states.is_empty()).then(|| (worktree.clone(), states))
+        })
+        .collect()
+}
+
+/// The session states of `worktree`, ordered by start time, then by file name.
+fn sessions(worktree: &Path) -> Vec<AgentState> {
+    let Ok(entries) = fs::read_dir(worktree.join(FOLDER)) else {
+        return Vec::new();
+    };
+
+    let mut sessions: Vec<(String, String, AgentState)> = entries
+        .flatten()
+        .filter_map(|entry| session(&entry.path()))
+        .collect();
+
+    sessions.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+
+    sessions.into_iter().map(|(_, _, state)| state).collect()
+}
+
+/// The start time, file name and state of the agent state file at `path`, or `None` for a bad file.
+fn session(path: &Path) -> Option<(String, String, AgentState)> {
+    if path.extension()? != "json" {
+        return None;
     }
+
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let text = fs::read_to_string(path).ok()?;
+    let file: StateFile = serde_json::from_str(&text).ok()?;
+
+    Some((file.started, name, state(&file.state)?))
 }
 
-/// The most urgent agent state per Rex session label. Labels without an agent record are absent. A missing Rex server is not started.
-pub fn agent_states(runner: &dyn Runner) -> Result<HashMap<String, AgentState>, String> {
-    let args = ["do", NO_AUTOSTART, "-e", SCRIPT, "--json"].map(String::from);
-
-    let reply = runner
-        .run("rex", &args)
-        .map_err(|error| format!("rex do failed: {error}"))?;
-
-    let records = records(&reply).map_err(|error| format!("Bad reply to rex do: {error}"))?;
-
-    let mut states: HashMap<String, AgentState> = HashMap::new();
-
-    for record in records.into_iter().filter(Record::is_agent) {
-        let state = state(&record.state);
-        let most_urgent = states.entry(record.label).or_insert(state);
-        *most_urgent = (*most_urgent).max(state);
-    }
-
-    Ok(states)
-}
-
-/// The records of the script reply `text`. An empty object is no records.
-fn records(text: &str) -> Result<Vec<Record>, String> {
-    let reply: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
-
-    match reply.get("records") {
-        Some(Value::Object(map)) if map.is_empty() => Ok(Vec::new()),
-        Some(records @ Value::Array(_)) => {
-            Vec::<Record>::deserialize(records).map_err(|error| error.to_string())
-        }
-        _ => Err("records is not a list".to_string()),
-    }
-}
-
-/// The agent state of the Rex program state `text`. An unknown state is idle.
-fn state(text: &str) -> AgentState {
+/// The agent state of the state text `text`, or `None` for an unknown state.
+fn state(text: &str) -> Option<AgentState> {
     match text {
-        "working" => AgentState::Working,
-        "done" => AgentState::Done,
-        "blocked" => AgentState::Blocked,
-        "error" => AgentState::Error,
-        _ => AgentState::Idle,
+        "idle" => Some(AgentState::Idle),
+        "working" => Some(AgentState::Working),
+        "done" => Some(AgentState::Done),
+        "blocked" => Some(AgentState::Blocked),
+        _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use serde_json::json;
+    use tempfile::TempDir;
 
     use super::*;
 
-    /// A runner that records its calls and gives the same reply to each.
-    struct StubRunner {
-        reply: Result<String, String>,
-        calls: Mutex<Vec<Vec<String>>>,
+    /// An empty worktree folder with a space in its path.
+    fn worktree() -> TempDir {
+        tempfile::Builder::new()
+            .prefix("my worktree")
+            .tempdir()
+            .unwrap()
     }
 
-    impl StubRunner {
-        fn new(reply: Result<&str, &str>) -> StubRunner {
-            StubRunner {
-                reply: reply.map(str::to_string).map_err(str::to_string),
-                calls: Mutex::new(Vec::new()),
-            }
-        }
-
-        /// Each call so far, as the program followed by its args.
-        fn calls(&self) -> Vec<Vec<String>> {
-            self.calls.lock().unwrap().clone()
-        }
+    /// The path of `worktree`.
+    fn path(worktree: &TempDir) -> String {
+        worktree.path().to_string_lossy().into_owned()
     }
 
-    impl Runner for StubRunner {
-        fn run(&self, program: &str, args: &[String]) -> Result<String, String> {
-            let mut call = vec![program.to_string()];
-            call.extend_from_slice(args);
-            self.calls.lock().unwrap().push(call);
+    /// Writes `content` to the file `name` in the agent state folder of `worktree`.
+    fn write(worktree: &TempDir, name: &str, content: &str) {
+        let folder = worktree.path().join(FOLDER);
 
-            self.reply.clone()
-        }
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(name), content).unwrap();
     }
 
-    /// A record of the script reply, without the fields that are `None`.
-    fn record(label: &str, state: &str, app: Option<&str>, owner: Option<&str>) -> Value {
-        let mut record = json!({ "label": label, "state": state });
+    /// Writes the agent state file `name` of `worktree` with `state`, started at `started`.
+    fn write_state(worktree: &TempDir, name: &str, state: &str, started: &str) {
+        let content = json!({ "state": state, "started": started, "updated": started });
 
-        if let Some(app) = app {
-            record["app"] = json!(app);
-        }
-        if let Some(owner) = owner {
-            record["owner"] = json!(owner);
-        }
-
-        record
-    }
-
-    /// The agent states of a script reply with `records`.
-    fn states(records: Vec<Value>) -> Result<HashMap<String, AgentState>, String> {
-        let reply = json!({ "records": records }).to_string();
-
-        agent_states(&StubRunner::new(Ok(&reply)))
-    }
-
-    /// A map of `entries`.
-    fn map(entries: &[(&str, AgentState)]) -> HashMap<String, AgentState> {
-        entries
-            .iter()
-            .map(|(label, state)| (label.to_string(), *state))
-            .collect()
+        write(worktree, name, &content.to_string());
     }
 
     #[test]
-    fn the_script_runs_through_rex_do_without_autostart() {
-        let runner = StubRunner::new(Ok(r#"{"records":[]}"#));
+    fn a_missing_folder_has_no_sessions() {
+        let worktree = worktree();
 
-        assert_eq!(agent_states(&runner), Ok(HashMap::new()));
-
-        let call = ["rex", "do", "--autostart=false", "-e", SCRIPT, "--json"].map(String::from);
-
-        assert_eq!(runner.calls(), vec![call.to_vec()]);
+        assert_eq!(agent_states(&[path(&worktree)]), HashMap::new());
     }
 
     #[test]
-    fn the_most_urgent_agent_state_wins_per_label() {
-        let records = vec![
-            record("a@o/r/x", "idle", Some("claude-code"), None),
-            record("a@o/r/x", "blocked", None, Some("codex")),
-            record("a@o/r/x", "done", Some("claude"), None),
-            record("a@o/r/y", "working", Some("claude-code"), None),
-        ];
+    fn sessions_are_ordered_by_started_then_by_name() {
+        let worktree = worktree();
+
+        write_state(&worktree, "b.json", "working", "2026-12-12T10:00:00Z");
+        write_state(&worktree, "a.json", "done", "2026-12-12T10:00:00Z");
+        write_state(&worktree, "c.json", "blocked", "2026-12-12T09:00:00Z");
 
         assert_eq!(
-            states(records),
-            Ok(map(&[
-                ("a@o/r/x", AgentState::Blocked),
-                ("a@o/r/y", AgentState::Working)
-            ]))
+            agent_states(&[path(&worktree)]),
+            HashMap::from([(
+                path(&worktree),
+                vec![AgentState::Blocked, AgentState::Done, AgentState::Working]
+            )])
         );
     }
 
     #[test]
-    fn error_outranks_blocked() {
-        let error = record("a@o/r/x", "error", Some("claude-code"), None);
-        let blocked = record("a@o/r/x", "blocked", Some("claude-code"), None);
+    fn bad_files_are_skipped() {
+        let worktree = worktree();
 
-        let expected = Ok(map(&[("a@o/r/x", AgentState::Error)]));
+        write(&worktree, "bad.json", "not json");
+        write_state(&worktree, "odd.json", "paused", "2026-12-12T09:00:00Z");
+        write_state(&worktree, "ok.json", "idle", "2026-12-12T10:00:00Z");
+        write_state(&worktree, "notes.txt", "idle", "2026-12-12T08:00:00Z");
 
-        assert_eq!(states(vec![error.clone(), blocked.clone()]), expected);
-        assert_eq!(states(vec![blocked, error]), expected);
+        assert_eq!(
+            agent_states(&[path(&worktree)]),
+            HashMap::from([(path(&worktree), vec![AgentState::Idle])])
+        );
     }
 
     #[test]
-    fn done_outranks_working() {
-        let done = record("a@o/r/x", "done", Some("claude-code"), None);
-        let working = record("a@o/r/x", "working", Some("claude-code"), None);
+    fn seven_sessions_are_all_returned() {
+        let worktree = worktree();
 
-        let expected = Ok(map(&[("a@o/r/x", AgentState::Done)]));
-
-        assert_eq!(states(vec![done.clone(), working.clone()]), expected);
-        assert_eq!(states(vec![working, done]), expected);
-    }
-
-    #[test]
-    fn working_outranks_idle() {
-        let working = record("a@o/r/x", "working", Some("claude-code"), None);
-        let idle = record("a@o/r/x", "idle", Some("claude-code"), None);
-
-        let expected = Ok(map(&[("a@o/r/x", AgentState::Working)]));
-
-        assert_eq!(states(vec![working.clone(), idle.clone()]), expected);
-        assert_eq!(states(vec![idle, working]), expected);
-    }
-
-    #[test]
-    fn only_claude_and_codex_records_count() {
-        let others = vec![
-            record("a@o/r/x", "working", Some("cargo"), None),
-            record("a@o/r/x", "blocked", None, Some("make")),
-            record("a@o/r/x", "done", None, None),
+        let states = [
+            ("done", AgentState::Done),
+            ("blocked", AgentState::Blocked),
+            ("idle", AgentState::Idle),
+            ("working", AgentState::Working),
+            ("idle", AgentState::Idle),
+            ("blocked", AgentState::Blocked),
+            ("done", AgentState::Done),
         ];
 
-        assert_eq!(states(others), Ok(HashMap::new()));
+        for (index, (state, _)) in states.iter().enumerate() {
+            let started = format!("2026-12-12T10:00:0{index}Z");
 
-        let owned = vec![record("a@o/r/x", "idle", None, Some("claude"))];
-
-        assert_eq!(states(owned), Ok(map(&[("a@o/r/x", AgentState::Idle)])));
-    }
-
-    #[test]
-    fn an_unknown_state_is_idle() {
-        let records = vec![record("a@o/r/x", "paused", Some("claude-code"), None)];
-
-        assert_eq!(states(records), Ok(map(&[("a@o/r/x", AgentState::Idle)])));
-    }
-
-    #[test]
-    fn an_empty_lua_table_is_no_records() {
-        let runner = StubRunner::new(Ok(r#"{"records":{}}"#));
-
-        assert_eq!(agent_states(&runner), Ok(HashMap::new()));
-    }
-
-    #[test]
-    fn a_failed_or_malformed_reply_is_an_error() {
-        let failed = agent_states(&StubRunner::new(Err("rex not found")));
-
-        assert_eq!(failed, Err("rex do failed: rex not found".to_string()));
-
-        for reply in [
-            "not json",
-            r#"{"records":3}"#,
-            r#"{"records":{"a":1}}"#,
-            r#"{"other":[]}"#,
-        ] {
-            let result = agent_states(&StubRunner::new(Ok(reply)));
-
-            assert!(
-                result
-                    .as_ref()
-                    .is_err_and(|error| error.starts_with("Bad reply to rex do: ")),
-                "{reply}: {result:?}"
-            );
+            write_state(&worktree, &format!("s{index}.json"), state, &started);
         }
+
+        let expected: Vec<AgentState> = states.iter().map(|(_, state)| *state).collect();
+
+        assert_eq!(
+            agent_states(&[path(&worktree)]),
+            HashMap::from([(path(&worktree), expected)])
+        );
+    }
+
+    #[test]
+    fn each_worktree_gets_its_own_sessions() {
+        let first = worktree();
+        let second = worktree();
+
+        write_state(&first, "a.json", "working", "2026-12-12T10:00:00Z");
+        write_state(&second, "b.json", "done", "2026-12-12T10:00:00Z");
+
+        assert_eq!(
+            agent_states(&[path(&first), path(&second)]),
+            HashMap::from([
+                (path(&first), vec![AgentState::Working]),
+                (path(&second), vec![AgentState::Done]),
+            ])
+        );
     }
 }

@@ -73,11 +73,11 @@ fn cache_cycle(
             .map(Repo::without_temp_worktrees)
             .collect::<Vec<_>>()),
     });
-    let repos = match repos {
+    let (repos, worktrees) = match repos {
         Ok(repos) => {
             updates.send(Update::Repos(repos.clone())).map_err(|_| ())?;
 
-            let worktrees = repos
+            let worktrees: Vec<String> = repos
                 .iter()
                 .filter(|repo| repo.error.is_none())
                 .flat_map(|repo| {
@@ -88,14 +88,14 @@ fn cache_cycle(
                 .map(|worktree| worktree.path.clone())
                 .collect();
             stats
-                .send(StatsRequest::Worktrees(worktrees))
+                .send(StatsRequest::Worktrees(worktrees.clone()))
                 .map_err(|_| ())?;
 
-            repos
+            (repos, worktrees)
         }
         Err(error) => {
             errors.push(error);
-            Vec::new()
+            (Vec::new(), Vec::new())
         }
     };
 
@@ -150,9 +150,7 @@ fn cache_cycle(
         .send(Update::Rex(rex::session_labels(runner).unwrap_or_default()))
         .map_err(|_| ())?;
     updates
-        .send(Update::Agents(
-            agents::agent_states(runner).unwrap_or_default(),
-        ))
+        .send(Update::Agents(agents::agent_states(&worktrees)))
         .map_err(|_| ())?;
     updates
         .send(Update::Error(errors.into_iter().next()))
@@ -166,12 +164,14 @@ fn named(repo: &Repo, error: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::collections::{HashMap, HashSet};
+    use std::fs;
     use std::sync::mpsc::{self, Receiver};
     use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Duration;
 
     use serde_json::json;
+    use tempfile::TempDir;
 
     use super::*;
     use crate::agents::AgentState;
@@ -293,16 +293,13 @@ mod tests {
     #[derive(Default)]
     struct StubRunner {
         labels: Vec<&'static str>,
-        /// The labels of the working Claude records in the `rex do` reply.
-        agents: Vec<&'static str>,
         failing: bool,
-        agents_failing: bool,
-        calls: Mutex<Vec<&'static str>>,
+        calls: Mutex<Vec<String>>,
     }
 
     impl StubRunner {
-        /// Takes the `session.list` and `do` calls so far, in order.
-        fn calls(&self) -> Vec<&'static str> {
+        /// Takes the Rex API methods called so far, in order.
+        fn calls(&self) -> Vec<String> {
             std::mem::take(&mut self.calls.lock().unwrap())
         }
     }
@@ -310,31 +307,16 @@ mod tests {
     impl Runner for StubRunner {
         fn run(&self, program: &str, args: &[String]) -> Result<String, String> {
             assert_eq!(program, "rex");
+            assert_eq!(args[..2], ["api", "call"]);
 
-            if args[0] == "do" {
-                self.calls.lock().unwrap().push("do");
-
-                if self.failing || self.agents_failing {
-                    return Err("rex do failed".to_string());
-                }
-
-                let records: Vec<_> = self
-                    .agents
-                    .iter()
-                    .map(
-                        |label| json!({ "label": label, "state": "working", "app": "claude-code" }),
-                    )
-                    .collect();
-
-                return Ok(json!({ "records": records }).to_string());
-            }
-
-            self.calls.lock().unwrap().push("session.list");
-            assert_eq!(args[..3], ["api", "call", "session.list"]);
+            let method = args[2].as_str();
+            self.calls.lock().unwrap().push(method.to_string());
 
             if self.failing {
                 return Err("rex not found".to_string());
             }
+
+            assert_eq!(method, "session.list");
 
             let sessions: Vec<_> = self
                 .labels
@@ -424,7 +406,7 @@ mod tests {
                 api.calls(),
                 ["repos", "cached-prs /m", "cached-github /m", "marks"]
             );
-            assert_eq!(runner.calls(), ["session.list", "do"]);
+            assert_eq!(runner.calls(), ["session.list"]);
         }
     }
 
@@ -652,7 +634,7 @@ mod tests {
                     .all(|row| row.rex)
             );
         }
-        assert_eq!(runner.calls(), ["session.list", "do"].repeat(2));
+        assert_eq!(runner.calls(), ["session.list"].repeat(2));
         let failed = StubRunner {
             failing: true,
             ..StubRunner::default()
@@ -667,29 +649,40 @@ mod tests {
         );
     }
 
+    /// A worktree folder outside the temp folders, holding one `working` agent state file.
+    fn working_worktree() -> TempDir {
+        let worktree = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let folder = worktree.path().join(".jam-factory/agents");
+
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("s.json"),
+            r#"{"state":"working","started":"2026-12-12T10:00:00Z","updated":"2026-12-12T10:00:00Z"}"#,
+        )
+        .unwrap();
+
+        worktree
+    }
+
     #[test]
     fn a_poll_sends_the_agent_states() {
+        let worktree = working_worktree();
+        let path = worktree.path().to_string_lossy().into_owned();
+
         let api = populated();
-        let runner = StubRunner {
-            agents: vec!["me@o/r/a"],
-            ..StubRunner::default()
-        };
+        api.set(|s| {
+            s.repos[0].worktrees.push(Worktree {
+                path: path.clone(),
+                branch: Some("t".to_string()),
+                head: None,
+            });
+        });
 
-        let (updates, _) = read_cycle(&api, &runner);
+        let (updates, _) = read_cycle(&api, &StubRunner::default());
 
-        let working = HashMap::from([("me@o/r/a".to_string(), AgentState::Working)]);
+        let working = HashMap::from([(path, vec![AgentState::Working])]);
 
         assert!(updates.contains(&Update::Agents(working)));
-
-        let failed = StubRunner {
-            agents: vec!["me@o/r/a"],
-            agents_failing: true,
-            ..StubRunner::default()
-        };
-
-        let (updates, _) = read_cycle(&api, &failed);
-
-        assert!(updates.contains(&Update::Agents(HashMap::new())));
         assert_eq!(updates.last(), Some(&Update::Error(None)));
     }
 

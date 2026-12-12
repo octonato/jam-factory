@@ -92,19 +92,30 @@ const SELECTED: Color = Color::Indexed(236);
 /// The length of one blink of a working agent mark: shown for its first half, blank for its second.
 pub const BLINK_CYCLE: Duration = Duration::from_secs(3);
 
-/// The header texts of the table columns of the Worktrees pane.
-const HEADER: [&str; 10] = [
-    "", "", "Worktree", "PR", "Title", "CI", "Author", "Status", "+", "−",
+/// The most dots an agent mark shows.
+const MAX_DOTS: usize = 4;
+
+/// The agent states the legend of the Worktrees pane lists, with their labels.
+const LEGEND: [(AgentState, &str); 4] = [
+    (AgentState::Idle, "idle"),
+    (AgentState::Working, "working (blinks)"),
+    (AgentState::Done, "done"),
+    (AgentState::Blocked, "blocked"),
+];
+
+/// The header texts of the table columns of the Worktrees pane. The blank session header keeps the session column `MAX_DOTS` cells wide.
+const HEADER: [&str; 9] = [
+    "Worktree", "    ", "PR", "Title", "CI", "Author", "Status", "+", "−",
 ];
 
 /// The index of the worktree column in the rows of the Worktrees pane.
-const WORKTREE_COLUMN: usize = 2;
+const WORKTREE_COLUMN: usize = 0;
 
 /// The index of the title column in the rows of the Worktrees pane.
-const TITLE_COLUMN: usize = 4;
+const TITLE_COLUMN: usize = 3;
 
 /// The index of the added lines column in the rows of the Worktrees pane. The deleted lines column follows it.
-const ADDED_COLUMN: usize = 8;
+const ADDED_COLUMN: usize = 7;
 
 /// The header texts of the table columns of the Repos pane.
 const REPO_HEADER: [&str; 5] = ["Name", "PRs", "Worktrees", "Terminals", "Version"];
@@ -177,6 +188,11 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect, blink: bool) 
             title_style(focused),
         ))
         .padding(Padding::horizontal(1));
+
+    let block = match pane {
+        Pane::Worktrees => block.title_bottom(legend()),
+        Pane::Repos => block,
+    };
 
     if app.board().is_none() {
         draw_text(frame, block, "Loading…", area);
@@ -368,9 +384,8 @@ fn row_cells(row: &Row, blink: bool) -> Vec<Line<'static>> {
     let (added, deleted) = diff(row.lines());
 
     [
-        rex_mark(row).into(),
-        agent_mark(row.agent, blink).into(),
-        branch(row).into(),
+        branch(row),
+        agent_dots(&row.agents, blink),
         pr_cell(row),
         row_title(row).into(),
         ci(row.pr.as_ref().map(|pr| &pr.ci)).into(),
@@ -462,16 +477,38 @@ fn rex_mark(row: &Row) -> Span<'static> {
     }
 }
 
-/// The agent mark of `agent`: a circle in the color of its state, or a blank. A working mark is blank unless `blink`.
-fn agent_mark(agent: Option<AgentState>, blink: bool) -> Span<'static> {
+/// The agent mark of `agents`: the dots of the first `MAX_DOTS` states. A working dot is blank unless `blink`.
+fn agent_dots(agents: &[AgentState], blink: bool) -> Line<'static> {
+    agents
+        .iter()
+        .take(MAX_DOTS)
+        .map(|&agent| agent_dot(agent, blink))
+        .collect()
+}
+
+/// The dot of `agent`: a circle in the color of its state. A working dot is blank unless `blink`.
+fn agent_dot(agent: AgentState, blink: bool) -> Span<'static> {
     match agent {
-        Some(AgentState::Error) => Span::styled("●", Style::new().fg(Color::Red)),
-        Some(AgentState::Blocked) => Span::styled("●", Style::new().fg(ORANGE)),
-        Some(AgentState::Done) => Span::styled("●", Style::new().fg(Color::Green)),
-        Some(AgentState::Working) if blink => Span::styled("○", Style::new().fg(Color::Green)),
-        Some(AgentState::Idle) => Span::styled("○", Style::new().fg(Color::Green)),
-        Some(AgentState::Working) | None => Span::raw(" "),
+        AgentState::Blocked => Span::styled("●", Style::new().fg(ORANGE)),
+        AgentState::Done => Span::styled("●", Style::new().fg(Color::Green)),
+        AgentState::Working if !blink => Span::raw(" "),
+        AgentState::Working | AgentState::Idle => Span::styled("○", Style::new().fg(Color::Green)),
     }
+}
+
+/// The legend of the Worktrees pane: each agent dot and the action mark, with its label.
+fn legend() -> Line<'static> {
+    let mut spans = vec![Span::raw(" ")];
+
+    for (agent, label) in LEGEND {
+        spans.push(agent_dot(agent, true));
+        spans.push(Span::raw(format!(" {label}  ")));
+    }
+
+    spans.push(action_mark());
+    spans.push(Span::raw(" PR activity "));
+
+    Line::from(spans).style(Style::new().fg(Color::Reset))
 }
 
 /// The checkout mark of a PR: a green dot when `checked_out`, or a blank.
@@ -483,12 +520,13 @@ fn checkout_mark(checked_out: bool) -> Span<'static> {
     }
 }
 
-/// The indented branch of `row`, or its short sha when HEAD is detached.
-fn branch(row: &Row) -> Span<'static> {
-    Span::styled(
-        format!("  {}", row.branch),
-        Style::new().fg(Color::LightBlue),
-    )
+/// The branch of `row`, or its short sha when HEAD is detached, after the Rex mark in a three-cell indent.
+fn branch(row: &Row) -> Line<'static> {
+    Line::from(vec![
+        rex_mark(row),
+        Span::raw("  "),
+        Span::styled(row.branch.clone(), Style::new().fg(Color::LightBlue)),
+    ])
 }
 
 /// The number of `pr`, or a blank.
@@ -499,16 +537,21 @@ fn number(pr: Option<&Pr>) -> Span<'static> {
     }
 }
 
-/// The PR number of `row`, followed by one space and the action mark, an orange dot, when `row.marked`.
+/// The PR number of `row`, followed by one space and the action mark when `row.marked`.
 fn pr_cell(row: &Row) -> Line<'static> {
     let mut line = Line::from(number(row.pr.as_ref()));
 
     if row.marked {
         line.push_span(Span::raw(" "));
-        line.push_span(Span::styled("●", Style::new().fg(ORANGE)));
+        line.push_span(action_mark());
     }
 
     line
+}
+
+/// The action mark: an orange triangle.
+fn action_mark() -> Span<'static> {
+    Span::styled("▲", Style::new().fg(ORANGE))
 }
 
 /// The title of `row`, or a blank.
@@ -818,6 +861,8 @@ mod tests {
 
     const QUIT_TEXT: &str = " Quit jam-board?  Confirm (q), Cancel (n/Esc) ";
 
+    const LEGEND_TEXT: &str = "○ idle  ○ working (blinks)  ● done  ● blocked  ▲ PR activity";
+
     const HEADERS: [&str; 8] = [
         "Worktree", "PR", "Title", "CI", "Author", "Status", "+", "−",
     ];
@@ -942,7 +987,7 @@ mod tests {
             stats: None,
             marked: false,
             rex: false,
-            agent: None,
+            agents: Vec::new(),
         }
     }
 
@@ -1062,13 +1107,11 @@ mod tests {
         }
     }
 
-    /// The board of `board()`, with the agent state `agent` on the row of `branch`.
-    fn board_with_agent(branch: &str, agent: AgentState) -> Board {
-        let mut board = board();
-
+    /// `board`, with the agent states `agents` on the row of `branch`.
+    fn with_agents(mut board: Board, branch: &str, agents: &[AgentState]) -> Board {
         for row in &mut board.worktrees {
             if row.branch == branch {
-                row.agent = Some(agent);
+                row.agents = agents.to_vec();
             }
         }
 
@@ -1230,7 +1273,7 @@ mod tests {
                 vec![(rate_limit, "alice/rate-limit")],
             ),
         ] {
-            let indent = column(&screen[section], name).map(|start| start + 2);
+            let indent = column(&screen[section], name).map(|start| start + 3);
 
             for (row, branch) in rows {
                 assert_eq!(column(&screen[row], branch), indent, "{branch}");
@@ -1329,33 +1372,93 @@ mod tests {
     }
 
     #[test]
-    fn each_agent_state_has_its_mark() {
+    fn each_agent_state_has_its_dot() {
         for (agent, blink, symbol, color) in [
-            (Some(AgentState::Error), true, "●", Some(Color::Red)),
-            (Some(AgentState::Blocked), true, "●", Some(ORANGE)),
-            (Some(AgentState::Done), true, "●", Some(Color::Green)),
-            (Some(AgentState::Working), true, "○", Some(Color::Green)),
-            (Some(AgentState::Working), false, " ", None),
-            (Some(AgentState::Idle), false, "○", Some(Color::Green)),
-            (None, true, " ", None),
+            (AgentState::Blocked, true, "●", Some(ORANGE)),
+            (AgentState::Blocked, false, "●", Some(ORANGE)),
+            (AgentState::Done, true, "●", Some(Color::Green)),
+            (AgentState::Done, false, "●", Some(Color::Green)),
+            (AgentState::Working, true, "○", Some(Color::Green)),
+            (AgentState::Working, false, " ", None),
+            (AgentState::Idle, true, "○", Some(Color::Green)),
+            (AgentState::Idle, false, "○", Some(Color::Green)),
         ] {
-            let mark = agent_mark(agent, blink);
+            let dots = agent_dots(&[agent], blink);
 
-            assert_eq!(mark.content, symbol, "{agent:?} {blink}");
-            assert_eq!(mark.style.fg, color, "{agent:?} {blink}");
+            assert_eq!(dots.spans.len(), 1, "{agent:?} {blink}");
+            assert_eq!(dots.spans[0].content, symbol, "{agent:?} {blink}");
+            assert_eq!(dots.spans[0].style.fg, color, "{agent:?} {blink}");
         }
     }
 
     #[test]
-    fn the_agent_mark_sits_between_the_rex_mark_and_the_branch() {
-        let screen = render(&app(Some(board_with_agent("jb-tui", AgentState::Done))));
+    fn dots_keep_their_order_and_stop_at_four() {
+        use AgentState::{Blocked, Done, Idle, Working};
 
+        let dots = agent_dots(&[Done, Blocked, Idle, Working, Idle, Blocked, Done], true);
+        let colors: Vec<Option<Color>> = dots.spans.iter().map(|span| span.style.fg).collect();
+
+        assert_eq!(dots.to_string(), "●●○○");
+        assert_eq!(
+            colors,
+            [
+                Some(Color::Green),
+                Some(ORANGE),
+                Some(Color::Green),
+                Some(Color::Green),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_blank_working_dot_keeps_its_place() {
+        let dots = agent_dots(&[AgentState::Working, AgentState::Blocked], false);
+
+        assert_eq!(dots.to_string(), " ●");
+    }
+
+    #[test]
+    fn the_session_column_keeps_its_width() {
+        use AgentState::{Blocked, Done, Idle};
+
+        let pr = |board: Board| {
+            let screen = render(&app(Some(board)));
+
+            column(line_with(&screen, "retry-budget"), "#87").unwrap()
+        };
+
+        let none = pr(board());
+        let one = pr(with_agents(board(), "jb-tui", &[Done]));
+        let five = pr(with_agents(
+            board(),
+            "fix-footer",
+            &[Done, Blocked, Idle, Done, Idle],
+        ));
+
+        assert_eq!(none, one);
+        assert_eq!(none, five);
+    }
+
+    #[test]
+    fn the_rex_mark_sits_in_the_indent_and_the_agent_mark_follows_the_branch() {
+        let screen = render(&app(Some(with_agents(
+            board(),
+            "jb-tui",
+            &[AgentState::Done],
+        ))));
+
+        let section = column(
+            line_with(&screen, "octonato/jam-factory"),
+            "octonato/jam-factory",
+        );
         let line = line_with(&screen, "jb-tui");
-        let rex = column(line, "▶").unwrap();
-        let agent = column(line, "●").unwrap();
+        let rex = column(line, "▶");
         let branch = column(line, "jb-tui").unwrap();
+        let agent = column(line, "●").unwrap();
+        let pr = column(line, "#212").unwrap();
 
-        assert!(rex < agent && agent < branch, "{line}");
+        assert_eq!(rex, section, "{line}");
+        assert!(branch < agent && agent < pr, "{line}");
         assert!(!line_with(&screen, "fix-footer").contains('▶'));
     }
 
@@ -1366,15 +1469,40 @@ mod tests {
 
         let index = index_of(&screen, "jb-tui");
         let marked = &screen[index];
-        assert!(marked.contains("#212 ●"), "{marked}");
+        assert!(marked.contains("#212 ▲"), "{marked}");
 
-        let mark = column(marked, "●").unwrap();
+        let mark = column(marked, "▲").unwrap();
         let cells = cell_lines(&buffer).nth(index).unwrap();
         assert_eq!(cells[mark].fg, ORANGE);
 
         let unmarked = line_with(&screen, "retry-budget");
         assert!(unmarked.contains("#87"), "{unmarked}");
-        assert!(!unmarked.contains('●'), "{unmarked}");
+        assert!(!unmarked.contains('▲'), "{unmarked}");
+    }
+
+    #[test]
+    fn the_worktrees_pane_shows_the_legend() {
+        let buffer = buffer(&app(Some(board())));
+        let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
+
+        let index = index_of(&screen, LEGEND_TEXT);
+        let legend = &screen[index];
+        assert_eq!(index + 1, index_of(&screen, "[2]-Repos"));
+        assert!(legend.starts_with('╰'), "{legend}");
+
+        let cells = cell_lines(&buffer).nth(index).unwrap();
+
+        for (text, color) in [
+            ("○ idle", Color::Green),
+            ("○ working", Color::Green),
+            ("● done", Color::Green),
+            ("● blocked", ORANGE),
+            ("▲ PR activity", ORANGE),
+        ] {
+            let glyph = column(legend, text).unwrap();
+
+            assert_eq!(cells[glyph].fg, color, "{text}");
+        }
     }
 
     #[test]
@@ -1383,17 +1511,23 @@ mod tests {
             USER.to_string(),
             Hidden::new(["/w/retry-budget".to_string()]),
         );
-        app.set_board(board_with_agent("retry-budget", AgentState::Error));
+        app.set_board(with_agents(
+            board(),
+            "retry-budget",
+            &[AgentState::Blocked, AgentState::Done],
+        ));
         app.key(press(KeyCode::Char('H')));
 
         let buffer = buffer(&app);
         let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
 
         let index = index_of(&screen, "retry-budget");
-        let mark = column(&screen[index], "●").unwrap();
+        let mark = column(&screen[index], "●●").unwrap();
         let cells = cell_lines(&buffer).nth(index).unwrap();
 
-        assert_eq!(cells[mark].fg, Color::DarkGray);
+        for dot in [mark, mark + 1] {
+            assert_eq!(cells[dot].fg, Color::DarkGray);
+        }
     }
 
     #[test]

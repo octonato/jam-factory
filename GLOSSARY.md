@@ -112,11 +112,13 @@ The terms of Jam Board, Jam Board Desktop and the workflow around them. An alias
 
 **Filter**: The query typed after `/` in the Worktrees pane or the PRs modal of Jam Board. It keeps only the lines that match it.
 
-**Action mark**: The orange dot right of the PR number on a row of Jam Board that needs action. On my PR, someone else reviewed or commented. On a PR I review, the author pushed commits or someone commented.
+**Action mark**: The orange `▲` right of the PR number on a row of Jam Board that needs action. On my PR, someone else reviewed or commented. On a PR I review, the author pushed commits or someone commented.
 
 **Rex mark**: The green `▶` on a row of Jam Board whose worktree has a Rex session.
 
-**Agent mark**: The circle on a row of Jam Board that shows the state of the Claude and Codex agents in its worktree's Rex session. An open green circle means idle, and a blinking one means working. A filled circle is green when done, orange when an agent waits for you and red on an error.
+**Agent mark**: The dots on a row of Jam Board, one per Claude session in its worktree up to four, read from the agent state files. Blocked is a filled orange circle, done a filled green circle, working a blinking open green circle and idle an open green circle.
+
+**Agent state file**: The file a Claude hook writes per Claude session in `{worktree}/.jam-factory/agents/`.
 
 **PR status**: The `Status` column of a row of Jam Board: `draft`, `approved`, `review requested`, `to review` or `merged`.
 **Rex template**: A shared JSON file that defines a new Rex session's terminal layout, commands and initial focus. Several main checkouts can reference the same file, and every terminal starts in the selected worktree.

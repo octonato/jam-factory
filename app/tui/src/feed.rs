@@ -34,8 +34,8 @@ pub enum Update {
     },
     Marks(Marks),
     Rex(HashSet<String>),
-    /// The most urgent agent state per Rex session label.
-    Agents(HashMap<String, AgentState>),
+    /// The agent states of each worktree, keyed by its path.
+    Agents(HashMap<String, Vec<AgentState>>),
     Stats(WorktreeStats),
     /// The first error of a cache cycle, or `None` after a cycle without one.
     Error(Option<String>),
@@ -49,7 +49,7 @@ pub struct Feed {
     github: HashMap<String, RepoGithub>,
     marks: Marks,
     rex: HashSet<String>,
-    agents: HashMap<String, AgentState>,
+    agents: HashMap<String, Vec<AgentState>>,
     stats: HashMap<String, WorktreeStats>,
     deleted: HashSet<String>,
 }
@@ -270,18 +270,18 @@ mod tests {
         let mut feed = Feed::default();
         feed.apply(Update::Repos(vec![repo(&["/w/a"])]));
         feed.apply(Update::Agents(HashMap::from([(
-            "me@o/r/a".to_string(),
-            AgentState::Working,
+            "/w/a".to_string(),
+            vec![AgentState::Working, AgentState::Done],
         )])));
 
         assert_eq!(
-            feed.board(USER).unwrap().worktrees[0].agent,
-            Some(AgentState::Working)
+            feed.board(USER).unwrap().worktrees[0].agents,
+            vec![AgentState::Working, AgentState::Done]
         );
 
         feed.apply(Update::Agents(HashMap::new()));
 
-        assert_eq!(feed.board(USER).unwrap().worktrees[0].agent, None);
+        assert!(feed.board(USER).unwrap().worktrees[0].agents.is_empty());
     }
 
     #[test]
