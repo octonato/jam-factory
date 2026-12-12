@@ -1,5 +1,6 @@
 ---
 name: learn
+disable-model-invocation: true
 description: Generate a whole track of HTML lessons on a topic and save it as a factory lesson session. Jam Board shows each lesson as soon as it is written. Add -a/--autonomously to skip the questions and the outline approval.
 argument-hint: <topic> [-a|--autonomously]
 allowed-tools: Bash(git rev-parse *), Bash(git branch --show-current), Bash(date *), mcp__plugin_jam_jam-factory

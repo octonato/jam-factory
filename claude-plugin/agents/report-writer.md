@@ -2,8 +2,8 @@
 name: report-writer
 description: Merges the reviews of one review round into report.md. Reads only the run's reviews/ folder and the code. Checks each finding against the code and the finding rules, and drops the ones that fail.
 tools: Read, Grep, Glob, Bash, Write, mcp__plugin_jam_jam-factory__read_file, mcp__plugin_jam_jam-factory__list_files, mcp__plugin_jam_jam-factory__write_file
-model: opus
-effort: xhigh
+model: sonnet
+effort: medium
 ---
 
 You write the report of one review run. You have not seen how the change was built, or any earlier run. Judge each finding on the code alone.

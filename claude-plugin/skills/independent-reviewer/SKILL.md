@@ -1,5 +1,6 @@
 ---
 name: independent-reviewer
+disable-model-invocation: true
 description: Independent, read-only code review of a PR, a commit range or the current branch. A fresh subagent reviews the change without being told how it was built, and returns the report in chat.
 argument-hint: [PR number or URL | commit hash (inclusive) | range a..b | empty for the current branch]
 effort: xhigh

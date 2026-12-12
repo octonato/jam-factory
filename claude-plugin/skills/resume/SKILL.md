@@ -4,7 +4,7 @@ disable-model-invocation: true
 description: Resume the branch's Jam Factory session at the stage it reached: a build session, a vibe session, or a review session interrupted while fixing. It finishes an interrupted feedback import first. Add -a/--autonomously to never ask, or -i/--interactive to approve every step. Never merges or pushes.
 argument-hint: "[-a|--autonomously | -i|--interactive]"
 allowed-tools: Bash(echo *), Bash(git rev-parse *), Bash(git branch --show-current), Bash(date *), mcp__plugin_jam_jam-factory
-effort: xhigh
+effort: medium
 ---
 
 Resume my current session.
