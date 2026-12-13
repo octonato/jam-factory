@@ -113,4 +113,6 @@ On resume, reconcile this round's existing `triage.md`, tasks, decisions and def
 - Only entries with no recorded decision go through the remaining triage steps. Keep already-recorded filter results and decisions. Read mode again before asking; changing to `-i` does not re-ask decisions already recorded.
 - If an outcome is already written, reuse it. Otherwise choose and record the outcome using existing triage. Count this round's already-created fix tasks when choosing the outcome after a resume.
 
+After the outcome, step 6 of `triage.md` calls `journal_agent`. Make that call once, also when you reuse an outcome already written.
+
 Return the fresh `started` timestamp and the triage outcome to the **Triage** section of the plugin root's `skills/take/SKILL.md`. Do not append a triage run here. In the `update_session` call that applies the outcome, set `feedbackImport` to null. Keep the capture and report. Fix tasks use the existing implementer and commit loop, with their feedback source references. A later verify round uses the normal verify procedure.

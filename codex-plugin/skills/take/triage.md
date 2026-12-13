@@ -76,3 +76,7 @@ In `default` and `autonomous` mode, pick `Last round` when this round added fix 
 In `interactive` mode, ask me with **request_user_input**. Recommend `Finalize` when no fix task came out of this round. Otherwise recommend `Next round`. If I pick `Finalize` and this round added fix tasks, warn me that they will stay open. Offer `Last round` instead. Ask again.
 
 Write the outcome as the last line of `round-N/triage.md` with `append_file`.
+
+## 6. Write the journal
+
+Call `journal_agent` with `deferred: true`, as **Journal** in the plugin root's `skills/take/SKILL.md` says. In `interactive` mode, also pass `discussion`, with one bullet per finding I decided in step 3: its title, my decision and the reason.

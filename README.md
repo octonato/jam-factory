@@ -457,6 +457,7 @@ The MCP reads and writes only these places:
 | The session's own folder in the factory | yes | yes |
 | The session's worktree | yes | no |
 | Other sessions in the factory | yes | no |
+| The journal of the session's org, `{root}/{org}/_journal/` | yes | yes |
 | Anything else | no | no |
 
 The MCP follows symlinks before it checks a path. It refuses any other access with the error `forbidden`.
@@ -653,6 +654,9 @@ Adapted from the `teach` skill of https://github.com/mattpocock/skills (MIT). Se
 ~/.jam-factory/
   config.json                    optional: { "root": "<root>", "port": <port>, "mcpPort": <port>, "allowedHosts": ["<host>", ...], "repos": { "<org/repo>": { "location": "<path>", "github": "<owner/name>", "specDir": "<folder>", "prEnabled": false, "name": "<title>", "rexTemplate": "<path>" }, ... }, "githubUser": "<login>", "githubSignInHosts": ["<host>", ...], "terminalWrapper": ["<command>", "<argument>", ...] }
 <root>/                          ~/.jam-factory/factory by default
+  <org>/_journal/<YYYY-MM>/      the org's journals, see Dev journal
+    <YYYY-MM-DD>-<org>-agent.md  the agent journal of the day
+    <YYYY-MM-DD>-<org>-dev.md    the dev journal of the day
   <org>/<repo>/sessions/<branch>/<session id>/
     session.json                 the session's mode, stage, round and counts
     request.md                   the description, issue or PR the session started from
@@ -660,6 +664,7 @@ Adapted from the `teach` skill of https://github.com/mattpocock/skills (MIT). Se
     decisions.md                 dismissed findings, never shown again
     deferred.md                  deferred findings, with their issue URLs
     runs.jsonl                   one line per agent run and per stage
+    journal.json                 the state of the session's journal block
     feedback-pending.md          staging checkpoint during a feedback import
     round-<N>/
       reviews/                   one file per reviewer; github-feedback.md for imported feedback
@@ -736,6 +741,43 @@ Jam Board Desktop refuses when the session's worktree is missing or has another 
 `jam-factory-server` runs git with your git config. When your commits are signed and signing needs a prompt, the server cannot show it, so the commit fails.
 
 `/jam:finalize-session` runs the same commit through the `commit_session` tool.
+
+### Dev journal
+
+The factory keeps two Markdown journals per org and per day, in the factory root:
+
+- The **agent journal** holds one journal block per build, vibe or review session. A journal block holds the session's request, a summary of your discussions, its deferred findings and its GitHub issue and PR links.
+- The **dev journal** holds short lines that link to the sessions' journal blocks. A review round gets its own line. Every other session gets one line per day.
+
+Walk-through and lesson sessions write no journal.
+
+```
+<root>/<org>/_journal/<YYYY-MM>/
+  <YYYY-MM-DD>-<org>-agent.md
+  <YYYY-MM-DD>-<org>-dev.md
+```
+
+The MCP writes both files through its `journal_agent` and `journal_dev` tools. It creates both files of a day the first time it writes either one. Dates and times use the local time zone of the machine that runs the MCP. Several sessions of one org can write to the same day at once.
+
+Each file starts with a title and a nav line. The nav line links to the other journal of the same day, and to the previous and next days when they exist. A journal block links to the session's spec or request and to the report of each round. A deferred finding shows a **Create issue** link. It opens the new-issue form of the repo's `github`, with the title and the body filled in. Once the finding has an issue, the block links to that issue instead.
+
+A journal block stays in the agent journal of the day its session started. When the session writes on a later day, that day's agent journal gets a continuation stub: one line that links back to the journal block. A dev line goes to the dev journal of the day it is written.
+
+The skills write to the journals at these points:
+
+| When | Skill | Call |
+|---|---|---|
+| A build, vibe or review session starts | `/jam:take`, `/jam:just-vibe`, `/jam:review`, `/jam:review --fix`, `/jam:feedback` | `journal_agent` with `title`, `request` and the known issue and PR links. |
+| The spec is approved after a brainstorm | `/jam:take`, `/jam:resume` | `journal_agent` with `discussion`: the decisions and their reasons. |
+| Triage ends | `/jam:take`, `/jam:resume`, `/jam:review --fix`, `/jam:feedback` | `journal_agent` with `deferred: true`. Adds `discussion` bullets for the findings you decided in interactive triage. |
+| A review round ends | `/jam:review` | `journal_agent` with a `discussion` bullet: the round and its finding count. Then `journal_dev` with the `round`, such as "Reviewed acme/bar#17, 3 findings" or "Reviewed acme/bar#17, no findings". |
+| The session finishes | `/jam:finalize-session` | `journal_agent` with `deferred: true` after the deferred walk, and `discussion` bullets for what you discussed in the walk. Then `journal_dev` with a one-sentence summary and the PR or issue links. |
+
+A skill that discusses something with you outside these points may add `discussion` bullets at the next write point.
+
+A failed journal write never stops a session. The skill tells you the error in one line and goes on. A broken marker, such as a start marker with no end marker, fails the write with `bad_journal` when it sits in a file the write changes. These files are the agent journal of the session's start day and today's agent and dev journals. The write then changes no file. A broken marker or a missing nav line in the previous day's journal does not fail the write. The MCP writes the new day and leaves the previous day's file unchanged, with no link to the new day.
+
+To read the journals, open the factory root as an Obsidian vault. In Obsidian, pick **Open folder as vault** and choose `<root>`, `~/.jam-factory/factory` by default. From a day's journal, follow the links to the other days, to the other journal and to the session files. The links are standard Markdown links with paths relative to the file. They open their files in every viewer, such as GitHub and the VS Code preview. A link to a journal block, such as the `agent log` link of a dev line, also jumps to the block in Obsidian. The markers are HTML comments, which these viewers hide. The MCP changes only the nav line and the text between its markers, so your own notes between the blocks stay.
 
 ## Commands
 

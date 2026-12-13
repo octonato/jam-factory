@@ -20,6 +20,8 @@ Each tool names the session with `org`, `repo`, `branch` and `session`. `branch`
 | `move_file` | Renames the file `from` to `to`. Fails when `to` exists. |
 | `delete_file` | Deletes the file when its version is `expected_version`. |
 | `update_session` | Merges `fields` into `session.json` and sets `updated`. |
+| `journal_agent` | Opens the session's journal block in the agent journal under `{root}/{org}/_journal/`, or updates the block it opened before. The block stays in the agent journal of the day the session started. A write on a later day also adds a stub to that day's agent journal, once per day. All fields are optional. `title` and `request` apply only when the block opens. `links` adds GitHub issue or PR URLs, each once. `discussion` appends bullets. `deferred: true` rebuilds the block's Deferred from `deferred.md`. Returns `agent`, the path of the block's agent journal, relative to the root. Fails with `bad_journal` when a journal file has a broken marker. |
+| `journal_dev` | Writes the session's line in today's dev journal from `summary`, one sentence, and the optional `links` and `round`. With `round`, each review round gets its own line. Without it, the session gets one line per day. A second write on the same day replaces the line of the same round, or the line without a round. Opens the journal block first when it is missing. Returns `agent` and `dev`, the paths of both journal files. Fails like `journal_agent`. |
 
 - A file exists when `list_files` lists it. `read_file` of a missing file or session fails with `not_found`.
 - The version is the SHA-256 of the file. Every write returns the new `version`.
@@ -69,6 +71,7 @@ A file of a session is written `factory:{org}/{repo}/{branch}/{session}/{path}`.
   decisions.md
   deferred.md
   runs.jsonl
+  journal.json                 # the session's journal block state; only the journal tools write it
   feedback-pending.md          # only while staging a feedback import
   round-<N>/
     reviews/
@@ -94,7 +97,7 @@ A lesson session holds the files the Claude Code plugin's `skills/learn/state.md
 
 ## session.json
 
-Only the factory skill writes it, with two exceptions. The dashboard's Archive button sets `archived` and `updated`. I may edit `mode` by hand.
+Only the factory skill writes it, with three exceptions. The dashboard's Archive button sets `archived` and `updated`. The journal tools set `journalDay`. I may edit `mode` by hand.
 
 Create it once with `start_session`, as **Start a session** says. After that, change it only with `update_session`. Pass only the fields that change. `update_session` replaces each field whole, merges `counts` per key and sets `updated`. To change `blocked` or `feedbackImport`, pass the whole object.
 
@@ -142,6 +145,7 @@ Create it once with `start_session`, as **Start a session** says. After that, ch
 - `issued`: the count of entries in `deferred.md` with an issue URL. Recount it on every write. I set an entry's `issue` by hand.
 - `blocked`: `null`, or `{ "stage": "<stage>", "reason": "<text>" }`.
 - `archived`: `true` when the session is archived. The dashboard hides archived sessions. A missing field means `false`.
+- `journalDay`: the day of the session's agent journal block, `YYYY-MM-DD`. Only the journal tools set it.
 
 ## request.md
 

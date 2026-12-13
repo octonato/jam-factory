@@ -58,7 +58,7 @@ Reject these before changing any file or mode.
 Take these steps in order:
 
 1. If the current branch is empty, HEAD is detached. Tell me to switch to the session's branch and stop.
-2. Call `list_sessions` with `org`, `repo`, `branch` and `category: session`. If it lists none, read the plugin root's `skills/take/feedback.md` and follow **New import without a session**. Pass it the mode flag I passed, if any, as the requested mode flag, and my instructions, if any. It starts a vibe session after the fetch, then continues through **Capture and attach**, **Normalize** and **Triage imported feedback**. Otherwise use its `session` value as the session id.
+2. Call `list_sessions` with `org`, `repo`, `branch` and `category: session`. If it lists none, read the plugin root's `skills/take/feedback.md` and follow **New import without a session**. Pass it the mode flag I passed, if any, as the requested mode flag, and my instructions, if any. It starts a vibe session after the fetch and opens the session's journal block. Then it continues through **Capture and attach**, **Normalize** and **Triage imported feedback**. Otherwise use its `session` value as the session id.
 3. Read `session.json` with `read_file`, and list the session's files with `list_files`. If `archived` is `true`, tell me the session is archived and stop.
 4. If the session holds a pending feedback checkpoint, tell me to run `$jam:resume` and stop. A pending checkpoint is a `feedbackImport` that is not null, or `list_files` listing `feedback-pending.md` or `round-{round + 1}/reviews/github-feedback.md`.
 5. Otherwise read the plugin root's `skills/take/feedback.md` and follow **New import**. It continues through **Capture and attach**, **Normalize** and **Triage imported feedback**. Do not change mode or any session file before its preflight and fetch succeed. Pass it the mode flag I passed, if any, as the requested mode flag, and my instructions, if any. Only **Capture and attach** sets `mode` from it.
@@ -86,6 +86,7 @@ Show this list when a step says to show the usage:
 - You never merge, push, open a PR or post a comment on the PR.
 - Read and write the session's files only with the `jam-factory` tools, as `state.md` says.
 - Update `session.json` with `update_session` on every stage change.
+- Make every journal call as **Journal** in the plugin root's `skills/take/SKILL.md` says.
 - Append a line to `runs.jsonl` with `append_file`, as `state.md` defines it: one per agent run, and one per main-conversation stage. For an agent run, record the `tokens`, `toolUses` and `durationMs` the **collaboration** tools report when the agent finishes, and `null` for each one they do not report.
 - Ask me only where the session's mode allows it. A blocked session is the one exception.
 - Keep me posted with one short line per stage change. For example: `feature-1: round 3 feedback imported, 2 must-fix, 1 should-fix → triage`.

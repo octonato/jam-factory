@@ -47,15 +47,15 @@ Stop with a message on the first check that fails.
 
 Then follow the case that fits:
 
-- **No live session**: tell me in one line that the branch has no live session, and that you skip the deferred walk and the archive. Call `repo_config` as step 2 of **Archive** says. Go to **PR description** when `prEnabled` is `true` or absent, or to **Squash merge** when it is `false`.
+- **No live session**: tell me in one line that the branch has no live session, and that you skip the deferred walk, the journal and the archive. Call `repo_config` as step 2 of **Archive** says. Go to **PR description** when `prEnabled` is `true` or absent, or to **Squash merge** when it is `false`.
 - **A live session**: read `tasks.md` with `read_file`. A `not_found` error means it holds no task. List the session's files with `list_files`. The session must hold `stage: done` and a null `feedbackImport`, `tasks.md` must hold no `open` or `failed` task, and the file list must hold neither `feedback-pending.md` nor `round-{session.round + 1}/reviews/github-feedback.md`. Captures in completed rounds do not block finalization. If any check fails, tell me what is not ready, tell me to run `/jam:resume`, and stop before **Deferred walk** or **Archive**. When all checks pass, tell me the session id in one line and go to **Deferred walk**.
 
 ## Deferred walk
 
 Read `deferred.md` with `read_file`. A `not_found` error means it holds no entry. The walk covers each entry without the line `- reviewed: yes`, in file order. An open question that triage deferred is such an entry.
 
-- **No entry to cover**: ask me nothing. Go to **Archive**.
-- **N entries to cover**: ask me with **AskUserQuestion** whether to walk through the N entries. Offer `Walk` and `Skip`. Ask in every mode. Only my answer skips the walk. On `Skip`, go to **Archive**.
+- **No entry to cover**: ask me nothing. Go to **Write the journal**.
+- **N entries to cover**: ask me with **AskUserQuestion** whether to walk through the N entries. Offer `Walk` and `Skip`. Ask in every mode. Only my answer skips the walk. On `Skip`, go to **Write the journal**.
 
 For each entry, in order:
 
@@ -67,7 +67,7 @@ For each entry, in order:
 After the last entry:
 
 - If any entry became a `Fix` task, tell me to run `/jam:resume` to implement the tasks, then `/jam:finalize-session` again. Stop. `/jam:resume` implements and commits the tasks, then sets `stage: done` without a new verify round.
-- Otherwise go to **Archive**.
+- Otherwise go to **Write the journal**.
 
 ### Record a decision
 
@@ -81,6 +81,15 @@ Add each task or entry at the end of its file with `append_file`. When the file 
 Change `deferred.md` with `edit_file`. Include the entry's `### E{k}` heading in `old_str`. To remove an entry, pass the whole entry, from its heading to the line before the next heading, as `old_str`, and an empty `new_str`.
 
 Then recount `tasksOpen` from `tasks.md`, `dismissed` from `decisions.md`, and `deferred` and `issued` from `deferred.md`. Update them with one `update_session` call. After a `Fix`, set `lastRound: true` and `stage: implement` in the same call.
+
+## Write the journal
+
+This section runs only with a live session. Make each journal call as **Journal** in `${CLAUDE_PLUGIN_ROOT}/skills/take/SKILL.md` says.
+
+1. Call `journal_agent` with `deferred: true`. Pass one `discussion` bullet per entry we discussed in the walk: its title, my decision and the reason.
+2. Call `journal_dev` with a one-sentence `summary` of what the session did, from `spec.md`, or from `request.md` when the session holds no `spec.md`. Pass the URLs of the session's issue and of the branch's PR in `links`, when you know them. Pass no `round`.
+
+Go to **Archive**.
 
 ## Archive
 

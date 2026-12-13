@@ -30,9 +30,10 @@ Re-read `session.json` before each stage and before each step that may ask me so
    - **Anything else**: the request is the argument, verbatim.
 6. Call `start_session` with `category: session` and HEAD as `head`, as `state.md` says. Pass `fields` with this worktree, the repo, the current branch and the base. Set `mode` from the flag, or `default` without one. Set `flow: vibe`, `stage: implement`, `round: 0`, `lastRound: false`, `clarified: false`, `tasksOpen: 1`, every other count `0` and `blocked: null`. If the call fails with `exists`, tell me its message and stop. Use the returned `session` as the session id.
 7. Create `request.md` with `write_file`, holding the request, as `state.md` shows.
-8. Create `tasks.md` with `write_file`, as `state.md` shows, with one task `T1`. Its title names the request in a few words. Set `source: request`, `status: open` and `commit: none`. Its text points to `request.md`.
-9. Append a `request` line to `runs.jsonl` with `append_file` and `agent: "main"`. Set its `started` and `ended` to the current time. Set `durationMs: null`.
-10. Go to **Implement**.
+8. Call `journal_agent` with `title`, `request` and `links`, as **Journal** in the plugin root's `skills/take/SKILL.md` says.
+9. Create `tasks.md` with `write_file`, as `state.md` shows, with one task `T1`. Its title names the request in a few words. Set `source: request`, `status: open` and `commit: none`. Its text points to `request.md`.
+10. Append a `request` line to `runs.jsonl` with `append_file` and `agent: "main"`. Set its `started` and `ended` to the current time. Set `durationMs: null`.
+11. Go to **Implement**.
 
 ## Start from the branch
 
@@ -46,21 +47,24 @@ Re-read `session.json` before each stage and before each step that may ask me so
    - **Without a PR**: the request is the subject and body of each commit in `{merge base}..HEAD`, oldest first, from `git log --reverse --format='%s%n%n%b'`. The `source` is `branch`.
 5. Call `start_session` with `category: session` and HEAD as `head`, as `state.md` says. Pass `fields` with this worktree, the repo, the current branch and the base. Set `mode` from the flag, or `default` without one. Set `flow: vibe`, `origin: branch`, `stage: done`, `round: 0`, `lastRound: false`, every count `0` and `blocked: null`. If the call fails with `exists`, tell me its message and stop. Use the returned `session` as the session id.
 6. Create `request.md` with `write_file`, holding the request, as `state.md` shows.
-7. Create `tasks.md` with `write_file`, holding only its heading. Triage adds the fix tasks.
-8. Append a `request` line to `runs.jsonl` with `append_file` and `agent: "main"`. Set its `started` and `ended` to the current time. Set `durationMs: null`.
-9. Tell me the session id and the mode in one line. Return the session id to the caller.
+7. Call `journal_agent` with `title`, `request` and `links`, as **Journal** in the plugin root's `skills/take/SKILL.md` says.
+8. Create `tasks.md` with `write_file`, holding only its heading. Triage adds the fix tasks.
+9. Append a `request` line to `runs.jsonl` with `append_file` and `agent: "main"`. Set its `started` and `ended` to the current time. Set `durationMs: null`.
+10. Tell me the session id and the mode in one line. Return the session id to the caller.
 
 ## Implement
 
 1. Read `tasks.md` with `read_file`. If `T1` is `done`, set `stage: done` with `update_session` and go to **Done**. If it is `failed`, set it back to `open` with `edit_file`.
-2. Run `git status --porcelain` in each git repository. If it prints anything, set `stage: blocked` and `blocked: { "stage": "implement", "reason": "dirty worktree" }`. List the files and stop.
+2. Run `git status --porcelain` in each git repository. If it prints anything:
+   - **`$jam:resume` sent you here**: the changes are the interrupted work of `T1`. Tell me so in one line, and go on.
+   - **Anything else**: set `stage: blocked` and `blocked: { "stage": "implement", "reason": "dirty worktree" }`. List the files and stop.
 3. **Clarify.** Follow the mode:
    - **`default`**: skip this step when `session.json` holds `clarified: true`. Otherwise judge whether the request is clear. A request is clear when it has one reading, a bounded scope and a checkable result. Tell me your judgement in one line. If it is unclear, ask me until it is clear.
    - **`autonomous`**: ask me nothing.
    - **`interactive`**: restate the request and your approach in a few lines, with the `## Clarifications` and `## Assumptions` that `request.md` holds. Ask me to confirm or correct them, until I confirm.
 
    In `default` and `interactive` mode, add any answers I gave under `## Clarifications` in `request.md` with `append_file` or `edit_file`, as `state.md` shows. Then set `clarified: true` with `update_session`.
-4. **Do the work** in this conversation, with no agent. Take the `started` time for `runs.jsonl` first. Follow the **Implement**, **Test** and **Never** sections of the plugin root's `agents/implementer.md`. The task is the request in `request.md`, with my answers. When the work hits a choice the request does not settle, follow the mode:
+4. **Do the work** in this conversation, with no agent. Take the `started` time for `runs.jsonl` first. Follow the **Implement**, **Test** and **Never** sections of the plugin root's `agents/implementer.md`. The task is the request in `request.md`, with my answers. When step 2 found interrupted work, start from its uncommitted changes. Check them against the request, finish what is missing and keep what is right. When the work hits a choice the request does not settle, follow the mode:
    - **`default` and `interactive`**: ask me.
    - **`autonomous`**: choose alone.
 5. With `append_file` or `edit_file`, add the answers I gave during the work under `## Clarifications` and the choices you made alone under `## Assumptions` in `request.md`, as `state.md` shows.

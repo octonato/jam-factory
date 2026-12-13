@@ -27,6 +27,16 @@ The terms of Jam Board, Jam Board Desktop and the workflow around them. An alias
 
 **Deferred walk**: The step of `/jam:finalize-session` that goes through the session's deferred findings, one by one. For each one, I decide to fix it, dismiss it, keep it or open an issue for it. A kept finding is marked reviewed, and later walks skip it.
 
+## Journal
+
+**Agent journal**: The daily Markdown file of an org that holds one journal block per build, vibe or review session. It lives at `{root}/{org}/_journal/{YYYY-MM}/{YYYY-MM-DD}-{org}-agent.md`.
+
+**Dev journal**: The daily Markdown file of an org that holds short lines linking to the sessions' journal blocks. A review round gets its own line, and every other session one line per day. It sits next to the agent journal of the same day, as `{YYYY-MM-DD}-{org}-dev.md`.
+
+**Journal block**: The section of the agent journal that records one session: its request, a summary of the discussions, its deferred findings and its GitHub links. It stays in the agent journal of the day the session started.
+
+**Continuation stub**: A one-line block in a later day's agent journal that links back to a session's journal block. The factory adds it, once per day, when the session writes to its journal on a later day.
+
 ## Jam Board Desktop
 
 **Jam Board Desktop** (board GUI, board desktop): The desktop app `Jam Board Desktop.app`, run by the binary `jam-board-desktop`. It shows sessions, worktrees, PRs and GitHub pages. `jam-factory-server` serves its pages.

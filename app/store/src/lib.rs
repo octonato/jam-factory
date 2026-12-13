@@ -18,6 +18,7 @@ pub mod commit;
 pub mod error;
 pub mod files;
 pub mod git;
+pub mod journal;
 pub mod migrate;
 pub mod name;
 pub mod root;

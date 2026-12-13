@@ -87,7 +87,7 @@ The branch holds no live build or vibe session.
 1. If I passed a PR number or URL, or did not pass `--fix`, go to **Checks**. It reviews the PR as a review session.
 2. Call `list_sessions` with `org`, `repo`, `branch` and `category: review`. If it lists a live review, go to **Checks**. It resumes that review.
 3. Find the branch's PR with `gh pr view --json number,title,body,url,baseRefName,state`. The branch has a PR when the command succeeds and `state` is `OPEN`.
-4. Read the plugin root's `skills/take/vibe.md` and follow **Start from the branch**. Pass it the mode flag, the PR and the commit hash, each when it exists.
+4. Read the plugin root's `skills/take/vibe.md` and follow **Start from the branch**. Pass it the mode flag, the PR and the commit hash, each when it exists. It also opens the session's journal block.
 5. Go to **Session round** step 6, with the session it started.
 
 ## Checks
@@ -130,8 +130,9 @@ When you resume or start a new round, tell me the session id, the mode, the stag
 
 1. Call `start_session` with `category: review`, HEAD as `head` and `{pr}` as `pr`, as `state.md` says. Pass `fields` with this worktree, the repo and the full name of the current branch. Set `flow: review`, `pr` to `{pr}` and `base` to the PR's `baseRefName`. Set `mode` from the flag, or `default` without one. Set `stage: verify`, `round: 0`, `lastRound: false`, every count `0` and `blocked: null`. If the call fails with `exists`, tell me its message and stop. Use the returned `session` as the session id.
 2. Create `request.md` with `write_file`, as `state.md` shows. The `source` is the PR's `url`. The body holds the PR's title and body.
-3. Append a `request` line to `runs.jsonl` with `append_file` and `agent: "main"`. Set its `started` and `ended` to the current time. Set `durationMs: null`.
-4. Go to **Verify** step 1.
+3. Call `journal_agent` with the `title` `Review of {owner/name} PR {pr}`, a `request` from the PR's title, and the PR's `url` in `links`, as **Journal** in the plugin root's `skills/take/SKILL.md` says. `{owner/name}` is the PR's repository, from its `url`.
+4. Append a `request` line to `runs.jsonl` with `append_file` and `agent: "main"`. Set its `started` and `ended` to the current time. Set `durationMs: null`.
+5. Go to **Verify** step 1.
 
 ## Verify
 
@@ -161,7 +162,11 @@ Take the `started` time for `runs.jsonl`. The run directory is `factory:{org}/{r
 1. Read the plugin root's `skills/review/submit.md` and follow it. Pass it the run directory, and the `pr` of `session.json` as its `{pr}`. Step 3 of `submit.md` uses that PR number, for a range too.
 2. When `round-{round}/submit.md` holds no question and no finding, or does not exist, the session still goes to `done`. If `submit.md` stops on an error, append a `comment` line to `runs.jsonl` with `append_file`, `agent: "main"` and `outcome: "blocked"`. Set `stage: blocked` and `blocked: { "stage": "submit", "reason": "<the error>" }`. Stop.
 3. Append a `comment` line to `runs.jsonl` with `append_file`, `agent: "main"` and `outcome: "done"` on every successful Submit, including when the round has nothing to post and no `submit.md` was written. The dashboard treats this line as the round's completion signal. It also accepts an existing `submit.md`.
-4. Set `stage: done` and go to **Done**.
+4. Set `stage: done`.
+5. Write the round to the journal, as **Journal** in the plugin root's `skills/take/SKILL.md` says. `{count}` is the number of entries under **Findings** in `round-{round}/report.md`. `{owner/name}` is the PR's repository, from the PR URL in `request.md`.
+   1. Call `journal_agent` with the `discussion` bullet `Round {round}: {count} findings`, or `Round {round}: no findings` when `{count}` is `0`.
+   2. Call `journal_dev` with the summary `Reviewed {owner/name}#{pr}, {count} findings`, or `Reviewed {owner/name}#{pr}, no findings` when `{count}` is `0`. Pass the PR URL in `links` and `{round}` in `round`.
+6. Go to **Done**.
 
 ## Done
 
@@ -177,10 +182,11 @@ Tell me to run `$jam:review` again after the coworker pushes new commits. Do not
 
 This section runs when I passed `--fix`, and on a resume at `triage` or `implement`.
 
-If `stage` is not `triage` or `implement`, set `stage: triage`. Read the plugin root's `skills/take/SKILL.md`. Use its **Where things are** and **Rules** sections. Follow its **Triage**, **Implement** and **Done** sections, with two changes:
+If `stage` is not `triage` or `implement`, set `stage: triage`. Read the plugin root's `skills/take/SKILL.md`. Use its **Where things are** and **Rules** sections. Follow its **Triage**, **Implement** and **Done** sections, with three changes:
 
 - In **Implement**, each commit describes its own fix. The rule about the session's first commit does not apply.
 - When a section sends you to **Verify**, go to this skill's **Verify** step 1.
+- When a section sets `stage: done`, make the journal calls of **Submit** step 5, with `{round}` in `round`, before you go to **Done**.
 
 ## Blocked
 
@@ -191,6 +197,7 @@ Show me the `blocked` reason. Ask me whether I fixed the cause. On yes, set `sta
 - You never check out a branch and never post the comment. You commit only when I pass `--fix`, or on a resume at `triage` or `implement`.
 - Read and write the session's files only with the `jam-factory` tools, as `state.md` says.
 - Update `session.json` with `update_session` on every stage change.
+- Make every journal call as **Journal** in the plugin root's `skills/take/SKILL.md` says.
 - Append a line to `runs.jsonl` with `append_file`, as `state.md` defines it: one per agent run, and one per main-conversation stage. For an agent run, record the `tokens`, `toolUses` and `durationMs` the **collaboration** tools report when the agent finishes, and `null` for each one they do not report.
 - Run every agent in this skill with `effort: "xhigh"`.
 - Ask me only where the session's mode allows it. A blocked session is the one exception.

@@ -12,13 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The MCP tools, each one store call, one config read, one worktree excerpt appended to a session file, or one commit and archive of a session.
+//! The MCP tools, each one store call, one config read, one worktree excerpt appended to a session file, one journal write, or one commit and archive of a session.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use jam_factory_store::commit::{self, SystemGit};
+use jam_factory_store::journal::{AgentUpdate, DevUpdate, JournalWrite};
 use jam_factory_store::sessions::SESSION_FILE;
 use jam_factory_store::{Category, SessionFilter, SessionRef, Store, StoreError, root};
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -238,6 +239,44 @@ pub struct UpdateSessionArgs {
 
     /// The fields to merge into `session.json`.
     fields: Map<String, Value>,
+}
+
+/// The arguments of `journal_agent`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct JournalAgentArgs {
+    #[serde(flatten)]
+    session_args: SessionArgs,
+
+    /// The title of the block. It applies only when the block opens.
+    title: Option<String>,
+
+    /// The request in one or two sentences. It applies only when the block opens.
+    request: Option<String>,
+
+    /// GitHub issue or PR URLs to add to the block's links.
+    links: Option<Vec<String>>,
+
+    /// Bullets to append to the block's Discussion.
+    discussion: Option<Vec<String>>,
+
+    /// Rebuilds the block's Deferred from `deferred.md` when `true`.
+    deferred: Option<bool>,
+}
+
+/// The arguments of `journal_dev`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct JournalDevArgs {
+    #[serde(flatten)]
+    session_args: SessionArgs,
+
+    /// What the session did, in one sentence.
+    summary: String,
+
+    /// GitHub issue or PR URLs to show on the dev line.
+    links: Option<Vec<String>>,
+
+    /// The review round of the line. Each round gets its own line.
+    round: Option<u32>,
 }
 
 impl SessionArgs {
@@ -548,6 +587,55 @@ impl FactoryServer {
         })
         .await
     }
+
+    #[tool(
+        description = "Opens or updates the session's block in the agent journal under `{root}/{org}/_journal/`. The block stays in the agent journal of the day the session started. A write on a later day also adds a stub to that day's agent journal, once per day. `title` and `request` apply when the block opens. `links` adds GitHub issue or PR URLs once. `discussion` appends bullets. `deferred: true` rebuilds Deferred from `deferred.md`. Fails with `not_found` for an unknown session and `bad_journal` when a journal file has a broken marker."
+    )]
+    async fn journal_agent(
+        &self,
+        Parameters(args): Parameters<JournalAgentArgs>,
+    ) -> CallToolResult {
+        let home = self.home.clone();
+
+        self.run(move |store| {
+            let s = args.session_args.session_ref()?;
+            let github = github_name(&home, s.org(), s.repo())?;
+
+            let update = AgentUpdate {
+                title: args.title,
+                request: args.request,
+                links: args.links.unwrap_or_default(),
+                discussion: args.discussion.unwrap_or_default(),
+                deferred: args.deferred.unwrap_or(false),
+            };
+
+            let written = store.journal_agent(&s, &github, &update, local_now())?;
+            Ok(journal_reply(written))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Writes the session's line in today's dev journal and links it to the session's agent block. With `round`, each review round gets its own line. Without it, the session gets one line per day. A second write on the same day replaces the line of the same round, or the line without a round. Opens the block first when it is missing. Fails like `journal_agent`."
+    )]
+    async fn journal_dev(&self, Parameters(args): Parameters<JournalDevArgs>) -> CallToolResult {
+        let home = self.home.clone();
+
+        self.run(move |store| {
+            let s = args.session_args.session_ref()?;
+            let github = github_name(&home, s.org(), s.repo())?;
+
+            let update = DevUpdate {
+                summary: args.summary,
+                links: args.links.unwrap_or_default(),
+                round: args.round,
+            };
+
+            let written = store.journal_dev(&s, &github, &update, local_now())?;
+            Ok(journal_reply(written))
+        })
+        .await
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -585,6 +673,28 @@ fn spec_dirs(home: &Path) -> Result<BTreeMap<String, String>, ExcerptError> {
         .into_iter()
         .filter_map(|entry| Some((entry.key, entry.spec_dir?)))
         .collect())
+}
+
+/// Returns the `github` of the `repos` entry of `org/repo` in the config of `home`, or `org/repo` when it has none.
+fn github_name(home: &Path, org: &str, repo: &str) -> Result<String, ExcerptError> {
+    let key = format!("{org}/{repo}");
+
+    let entries = root::resolve_repo_entries(home)
+        .map_err(|error| ExcerptError::Config(error.to_string()))?;
+
+    let entry = entries.into_iter().find(|entry| entry.key == key);
+
+    Ok(entry.map_or(key, |entry| entry.github))
+}
+
+/// Returns the current local date and time.
+fn local_now() -> chrono::NaiveDateTime {
+    chrono::Local::now().naive_local()
+}
+
+/// The JSON reply of a journal write.
+fn journal_reply(written: JournalWrite) -> Value {
+    json!({ "agent": written.agent, "dev": written.dev })
 }
 
 /// Returns the hunks of `diff` that meet `lines`, or `empty_diff` when none does.
@@ -629,9 +739,27 @@ mod tests {
 
     const SECRET: &str = "top secret\n";
 
+    const DEFERRED_MD: &str = "\
+# Deferred: session-20261213-0931-ce1d6b0
+
+### E1: Rate limit headers are missing on 429 replies
+- round: 1 (F3)
+- location: src/limit.rs:88
+- issue: none
+
+Clients cannot tell when to retry.
+
+**Suggested fix:** Send `Retry-After` on every 429 reply.
+";
+
+    /// Returns the default factory root of `home`.
+    fn factory_root(home: &Path) -> PathBuf {
+        home.join(".jam-factory").join("factory")
+    }
+
     /// Returns a server on the default factory of `home`.
     fn server(home: &Path) -> FactoryServer {
-        let store = Store::new(home.join(".jam-factory").join("factory"));
+        let store = Store::new(factory_root(home));
 
         FactoryServer::new(store, home.to_path_buf())
     }
@@ -767,6 +895,56 @@ mod tests {
         let out = excerpt::git(&main_worktree(dir), args).unwrap();
 
         out.trim_end().to_string()
+    }
+
+    /// Returns a temp home whose config gives `acme/foo` the GitHub name `acme/acme-foo`.
+    fn journal_home() -> tempfile::TempDir {
+        let home = home(&[]);
+        let config = json!({ "repos": { "acme/foo": { "github": "acme/acme-foo" } } });
+        fs::write(
+            home.path().join(".jam-factory/config.json"),
+            config.to_string(),
+        )
+        .unwrap();
+
+        home
+    }
+
+    /// Starts the build session `acme/foo/rate-limit` through the store.
+    fn journal_session(server: &FactoryServer) -> Value {
+        let fields = fields(json!({ "flow": "build" }));
+
+        let started = server
+            .store
+            .start_session(
+                "acme",
+                "foo",
+                "rate-limit",
+                Category::Session,
+                "ce1d6b0",
+                None,
+                &fields,
+            )
+            .unwrap();
+
+        let s = started.session;
+        json!({ "org": "acme", "repo": "foo", "branch": "rate-limit", "session": s.session() })
+    }
+
+    /// Returns the path of today's `kind` journal file of `acme`, relative to the factory root.
+    fn today_journal(kind: &str) -> String {
+        let today = chrono::Local::now();
+
+        format!(
+            "acme/_journal/{}/{}-acme-{kind}.md",
+            today.format("%Y-%m"),
+            today.format("%Y-%m-%d")
+        )
+    }
+
+    /// Returns the text of the journal file at `path`, relative to the factory root of `home`.
+    fn journal_file(home: &Path, path: &Value) -> String {
+        fs::read_to_string(factory_root(home).join(path.as_str().unwrap())).unwrap()
     }
 
     fn start_args(worktree: &Path) -> Value {
@@ -1069,5 +1247,138 @@ mod tests {
         assert_eq!(git_out(other.path(), &["rev-parse", "HEAD"]), before);
         assert!(!other.path().join("specs").exists());
         assert_eq!(session_data(&server, &session)["archived"], false);
+    }
+
+    #[tokio::test]
+    async fn journal_agent_opens_a_block() {
+        let home = journal_home();
+        let server = server(home.path());
+        let session = journal_session(&server);
+
+        let id = session["session"].as_str().unwrap();
+        let s = SessionRef::new("acme", "foo", "rate-limit", id).unwrap();
+        server
+            .store
+            .write_file(&s, "deferred.md", DEFERRED_MD, None)
+            .unwrap();
+
+        let update = json!({
+            "title": "Add per-tenant rate limiting",
+            "request": "Add a per-tenant rate limit to the public API.",
+            "links": ["https://github.com/acme/foo/pull/42"],
+            "deferred": true,
+        });
+        let result = server.journal_agent(params(with(&session, update))).await;
+        let written = reply(result).unwrap();
+
+        assert_eq!(
+            written,
+            json!({ "agent": today_journal("agent"), "dev": null })
+        );
+
+        let text = journal_file(home.path(), &written["agent"]);
+
+        assert!(
+            text.contains("\n## foo · rate-limit · Add per-tenant rate limiting\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n- links: [acme/foo#42](https://github.com/acme/foo/pull/42)\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n[Create issue](https://github.com/acme/acme-foo/issues/new?title="),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn journal_dev_writes_the_dev_line() {
+        let home = journal_home();
+        let server = server(home.path());
+        let session = journal_session(&server);
+
+        let update = json!({
+            "summary": "Added per-tenant rate limiting.",
+            "links": ["https://github.com/acme/foo/pull/42"],
+        });
+        let result = server.journal_dev(params(with(&session, update))).await;
+        let written = reply(result).unwrap();
+
+        assert_eq!(
+            written,
+            json!({ "agent": today_journal("agent"), "dev": today_journal("dev") })
+        );
+
+        let text = journal_file(home.path(), &written["dev"]);
+        let line = " · **foo** `rate-limit` · Added per-tenant rate limiting. [acme/foo#42](https://github.com/acme/foo/pull/42) · [agent log](";
+        let marker = format!(
+            " <!-- jam:dev foo/rate-limit/{} -->\n",
+            session["session"].as_str().unwrap()
+        );
+
+        assert!(text.contains(line), "{text}");
+        assert!(text.ends_with(&marker), "{text}");
+    }
+
+    #[tokio::test]
+    async fn journal_dev_with_a_round_writes_one_line_per_round() {
+        let home = journal_home();
+        let server = server(home.path());
+        let session = journal_session(&server);
+        let id = session["session"].as_str().unwrap();
+
+        let mut written = Value::Null;
+
+        for round in [1, 2] {
+            let update = json!({ "summary": format!("Reviewed round {round}."), "round": round });
+            let result = server.journal_dev(params(with(&session, update))).await;
+            written = reply(result).unwrap();
+        }
+
+        let text = journal_file(home.path(), &written["dev"]);
+
+        for round in [1, 2] {
+            let line = format!(" · **foo** `rate-limit` · Reviewed round {round}. · [agent log](");
+            let marker = format!(" <!-- jam:dev foo/rate-limit/{id} round-{round} -->\n");
+
+            assert!(text.contains(&line), "{text}");
+            assert!(text.contains(&marker), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn journal_agent_of_an_unknown_session_is_not_found() {
+        let home = journal_home();
+        let server = server(home.path());
+        journal_session(&server);
+
+        let missing = json!({
+            "org": "acme",
+            "repo": "foo",
+            "branch": "rate-limit",
+            "session": "session-20261213-0931-0000000",
+        });
+        let result = server.journal_agent(params(missing)).await;
+
+        assert_eq!(reply(result).unwrap_err(), "not_found");
+        assert!(!factory_root(home.path()).join("acme/_journal").exists());
+    }
+
+    #[tokio::test]
+    async fn journal_agent_with_a_bad_config_is_bad_config() {
+        let home = home(&[]);
+        fs::write(
+            home.path().join(".jam-factory/config.json"),
+            json!({ "repos": { "acme/foo": { "prEnabled": 3 } } }).to_string(),
+        )
+        .unwrap();
+        let server = server(home.path());
+        let session = journal_session(&server);
+
+        let result = server.journal_agent(params(session)).await;
+
+        assert_eq!(reply(result).unwrap_err(), "bad_config");
+        assert!(!factory_root(home.path()).join("acme/_journal").exists());
     }
 }

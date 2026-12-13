@@ -28,7 +28,7 @@ use tempfile::TempDir;
 const BINARY: &str = env!("CARGO_BIN_EXE_jam-factory-mcp");
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-const TOOLS: [&str; 15] = [
+const TOOLS: [&str; 17] = [
     "append_code",
     "append_diff",
     "append_file",
@@ -36,6 +36,8 @@ const TOOLS: [&str; 15] = [
     "commit_session",
     "delete_file",
     "edit_file",
+    "journal_agent",
+    "journal_dev",
     "list_files",
     "list_sessions",
     "move_file",

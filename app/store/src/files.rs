@@ -408,7 +408,7 @@ fn text<'a>(path: &str, bytes: &'a [u8]) -> Result<&'a str, StoreError> {
 }
 
 /// Writes `bytes` to a temp file next to `target`, then renames it over `target`.
-fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     let folder = create_parent(target)?;
     let temp = temp_path(folder, target);
 

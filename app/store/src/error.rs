@@ -45,6 +45,10 @@ pub enum StoreError {
     #[error("{0}")]
     BadJson(String),
 
+    /// A journal file holds a broken marker.
+    #[error("{0}")]
+    BadJournal(String),
+
     /// The path leads outside the folder the call may use.
     #[error("{0}")]
     Forbidden(String),
@@ -64,6 +68,7 @@ impl StoreError {
             StoreError::ManyMatches => "many_matches",
             StoreError::BadName(_) => "bad_name",
             StoreError::BadJson(_) => "bad_json",
+            StoreError::BadJournal(_) => "bad_journal",
             StoreError::Forbidden(_) => "forbidden",
             StoreError::Io(_) => "io",
         }
@@ -83,6 +88,7 @@ impl StoreError {
             "many_matches" => StoreError::ManyMatches,
             "bad_name" => StoreError::BadName(message),
             "bad_json" => StoreError::BadJson(message),
+            "bad_journal" => StoreError::BadJournal(message),
             "forbidden" => StoreError::Forbidden(message),
             _ => StoreError::Io(message),
         }
@@ -105,6 +111,7 @@ mod tests {
             StoreError::ManyMatches,
             StoreError::BadName("bad".to_string()),
             StoreError::BadJson("broken".to_string()),
+            StoreError::BadJournal("no end marker".to_string()),
             StoreError::Io("disk".to_string()),
         ];
 

@@ -61,7 +61,7 @@ Find the session: call `list_sessions` with `org`, `repo`, `branch` and `categor
 - **The session holds `session.json` with `archived: true`**: tell me the session is archived and stop.
 - **The session holds `session.json`**: tell me the branch already has the live session `{session id}`. Tell me to run `/jam:resume` to resume it, or to archive it on Jam Board to start a new one. Stop.
 - **The argument is a PR URL**: tell me that `/jam:review` reviews PRs. It takes a PR number or URL, or reviews the current branch's PR when I pass no argument. Stop. A PR URL holds `/pull/`.
-- **Anything else**: read `${CLAUDE_PLUGIN_ROOT}/skills/take/vibe.md` and go to its **New vibe session** section.
+- **Anything else**: read `${CLAUDE_PLUGIN_ROOT}/skills/take/vibe.md` and go to its **New vibe session** section. It also opens the session's journal block.
 
 ## Usage
 
@@ -76,5 +76,6 @@ Show this list when a step says to show the usage:
 - You never merge, push or open a PR.
 - Read and write the session's files only with the `jam-factory` tools, as `state.md` says.
 - Update `session.json` with `update_session` on every stage change.
+- Make every journal call as **Journal** in `${CLAUDE_PLUGIN_ROOT}/skills/take/SKILL.md` says.
 - Ask me only where the session's mode allows it. A blocked session is the one exception.
 - Keep me posted with one short line per stage change. For example: `fix-typo: implement done, 1 commit → done`.

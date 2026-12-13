@@ -402,10 +402,12 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::thread;
 
+    use chrono::NaiveDateTime;
     use serde_json::json;
     use tempfile::TempDir;
 
     use super::*;
+    use crate::journal::{AgentUpdate, JOURNAL_DIR};
 
     fn store() -> (TempDir, Store) {
         let root = tempfile::tempdir().unwrap();
@@ -645,6 +647,38 @@ mod tests {
         let entries = store.list_sessions(&SessionFilter::default()).unwrap();
 
         assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn list_sessions_ignores_the_journal_folder() {
+        let (_root, store) = store();
+        let s = session("o", "r", "session-1");
+        write_session(&store, &s, json!({ "id": "session-1" }));
+
+        let now = NaiveDateTime::parse_from_str("2026-12-13 09:31", "%Y-%m-%d %H:%M").unwrap();
+        store
+            .journal_agent(&s, "o/r", &AgentUpdate::default(), now)
+            .unwrap();
+
+        assert!(store.root().join("o").join(JOURNAL_DIR).is_dir());
+
+        let in_org = SessionFilter {
+            org: Some("o".to_string()),
+            ..SessionFilter::default()
+        };
+        let as_repo = SessionFilter {
+            repo: Some(JOURNAL_DIR.to_string()),
+            ..SessionFilter::default()
+        };
+
+        let all = store.list_sessions(&SessionFilter::default()).unwrap();
+
+        assert_eq!(names(&all), ["o/r/main/session-1"]);
+        assert_eq!(
+            names(&store.list_sessions(&in_org).unwrap()),
+            ["o/r/main/session-1"]
+        );
+        assert!(store.list_sessions(&as_repo).unwrap().is_empty());
     }
 
     fn at(minute: &str) -> DateTime<Utc> {

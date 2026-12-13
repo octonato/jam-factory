@@ -43,6 +43,16 @@ The session's `mode` in `session.json` sets when the factory asks me something:
 
 I may edit `mode` by hand at any time. Re-read `session.json` before each stage and before each step that may ask me something. Follow the mode it holds at that moment.
 
+## Journal
+
+A journal call is a call to `journal_agent` or `journal_dev`, as `state.md` describes them. Each step that makes a journal call names its fields. Every journal call follows these rules:
+
+- A journal call that fails never stops the skill. Tell me the error in one line and go on.
+- `title` is a short title for the session, under 60 characters.
+- `request` is the request in one or two sentences.
+- `links` holds the full GitHub URLs of the issue the session started from and of the branch's PR, when you know them.
+- When we discuss something that no journal call covers, you may add `discussion` bullets for it at the next journal call.
+
 ## Pick the command
 
 If the current branch is empty, HEAD is detached. Tell me to switch to a feature branch and stop.
@@ -83,8 +93,9 @@ Show this list when a step says to show the usage:
    - **Anything else**: the request is the argument, verbatim.
 6. Call `start_session` with `category: session` and HEAD as `head`, as `state.md` says. Pass `fields` with this worktree, the repo, the current branch and the base. Set `mode` from the flag, or `default` without one. Set `flow: build`, `stage: spec`, `round: 0`, `lastRound: false`, every count `0` and `blocked: null`. If the call fails with `exists`, tell me its message and stop. Use the returned `session` as the session id.
 7. Create `request.md` with `write_file`, holding the request, as `state.md` shows.
-8. Append a `request` line to `runs.jsonl` with `append_file` and `agent: "main"`. Set its `started` and `ended` to the current time. Set `durationMs: null`.
-9. Go to **Spec**.
+8. Call `journal_agent` with `title`, `request` and `links`, as **Journal** says.
+9. Append a `request` line to `runs.jsonl` with `append_file` and `agent: "main"`. Set its `started` and `ended` to the current time. Set `durationMs: null`.
+10. Go to **Spec**.
 
 ## Spec
 
@@ -108,6 +119,8 @@ To brainstorm it with me, load `superpowers:brainstorming` with the skill system
 - Show me the spec as `factory:{org}/{repo}/{branch}/{session id}/spec.md` where the skill shows its path.
 - Never commit the spec. Never write under `docs/superpowers/`.
 - When I approve the spec, stop following the skill. Do not invoke `writing-plans` from it.
+
+When I approve a brainstormed spec, call `journal_agent` with `discussion`, as **Journal** says. Pass one bullet per decision we made, with its reason, and at most 8 bullets.
 
 To write it alone, read the request and the code it touches. Ask me nothing. Save `spec.md` with `write_file`, sized to the task. A small, obvious task gets a short spec: the problem, the change and how to check it. List each choice the request left open under **Assumptions**. Never commit the spec.
 
@@ -133,7 +146,10 @@ When I approve the plan or you accept it, create `tasks.md` with `write_file`. A
 
 ## Implement
 
-Run `git status --porcelain`. If it prints anything, set `stage: blocked` and `blocked: { "stage": "implement", "reason": "dirty worktree" }`. List the files and stop.
+Run `git status --porcelain`. If it prints anything:
+
+- **`/jam:resume` sent you here, and `tasks.md` holds a task that is not `done`**: the changes are the interrupted work of the first such task. Tell me so in one line, and go on.
+- **Anything else**: set `stage: blocked` and `blocked: { "stage": "implement", "reason": "dirty worktree" }`. List the files and stop.
 
 Read `tasks.md` with `read_file`. Set every `failed` task back to `open` with `edit_file`. Then take each `open` task in order. For each one:
 
@@ -144,6 +160,7 @@ Take the `started` time for `runs.jsonl`. Run the `implementer` agent with the *
 - the worktree
 - the session's `org`, `repo`, `branch` and `session`
 - the task's ID, title and text
+- for the task with interrupted work, a note that the worktree holds the interrupted run's uncommitted changes. The implementer starts from them, checks them against the task, finishes what is missing and keeps what is right.
 
 Pass nothing else from this conversation. Read the last line of its reply.
 
@@ -225,5 +242,6 @@ If any deferred finding has no issue, tell me that `/jam:gh-issue-create` opens 
 - Read and write the session's files only with the `jam-factory` tools, as `state.md` says.
 - Update `session.json` with `update_session` on every stage change.
 - Append a line to `runs.jsonl` with `append_file`, as `state.md` defines it: one per agent run, and one per main-conversation stage. For an agent run, record the `tokens`, `toolUses` and `durationMs` the **agent** tool reports when the agent finishes, and `null` for each one it does not report.
+- Make every journal call as **Journal** says.
 - Ask me only where the session's mode allows it. A blocked session is the one exception.
 - Keep me posted with one short line per stage change. For example: `feature-1: round 2 verify done, 1 must-fix, 2 should-fix → triage`.
