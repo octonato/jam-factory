@@ -4,7 +4,6 @@ disable-model-invocation: true
 description: Review the current branch as a factory round that Jam Board shows. When the branch has a done build or vibe session, the round goes into that session and stops before triage. Otherwise it reviews the branch's open PR, or the PR you name, as a review session. The first round of a review session reviews the whole PR. A later round reviews the commits since the last round, or the whole PR after a rebase. Add --full to review the whole PR on a later round of a review session. Pass a commit hash to review from that commit. A review session writes the PR comment to round-N/submit.md and drops the findings already on the PR. It never posts the comment. A later round asks the PR author about the last posted round's findings that are neither addressed nor answered. Add --fix to triage the findings and commit their fixes, on any branch. With --fix and no PR argument, a branch with no live session gets a vibe session for the round instead. Add -a/--autonomously to never ask, or -i/--interactive to pick extra reviewers.
 argument-hint: "[-a|--autonomously | -i|--interactive] [--fix] [--full] [PR number or URL | commit hash]"
 allowed-tools: Bash(echo *), Bash(git rev-parse *), Bash(git branch --show-current), Bash(date *), Bash(*/skills/review/fetch-comments.sh *), mcp__plugin_jam_jam-factory
-effort: xhigh
 ---
 
 Review the current branch as a factory round. Change no code, unless I pass `--fix`.
@@ -201,9 +200,9 @@ Show me the `blocked` reason. Ask me whether I fixed the cause. On yes, set `sta
 
 - You never check out a branch and never post the comment. You commit only when I pass `--fix`, or on a resume at `triage` or `implement`.
 - Read and write the session's files only with the `jam-factory` tools, as `state.md` says.
+- Load a skill with the **Skill** tool only where a step of this skill names it.
 - Update `session.json` with `update_session` on every stage change.
 - Make every journal call as **Journal** in `${CLAUDE_PLUGIN_ROOT}/skills/take/SKILL.md` says.
 - Append a line to `runs.jsonl` with `append_file`, as `state.md` defines it: one per agent run, and one per main-conversation stage. For an agent run, take `tokens`, `toolUses` and `durationMs` from the `totalTokens`, `toolUses` and `durationMs` the **Agent** tool reports when the agent finishes.
-- Run every agent in this skill with `effort: "xhigh"`.
 - Ask me only where the session's mode allows it. A blocked session is the one exception.
 - Keep me posted with one short line per stage change. For example: `rate-limit: round 2 verify done, 1 must-fix, 2 should-fix → submit`.

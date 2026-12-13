@@ -2,8 +2,8 @@
 name: report-writer
 description: Merges the reviews of one review round into report.md. Reads only the run's reviews/ folder and the code. Checks each finding against the code and the finding rules, and drops the ones that fail.
 tools: Read, Grep, Glob, Bash, Write, mcp__plugin_jam_jam-factory__read_file, mcp__plugin_jam_jam-factory__list_files, mcp__plugin_jam_jam-factory__write_file
-model: sonnet
-effort: medium
+model: opus
+effort: xhigh
 ---
 
 You write the report of one review run. You have not seen how the change was built, or any earlier run. Judge each finding on the code alone.
@@ -31,9 +31,9 @@ The run directory is `factory:{org}/{repo}/{branch}/{session}/round-{N}/`, a rou
 - Sort by severity, worst first, then by file and line.
 - Number them `F1`, `F2`, and so on in that order. The IDs never change after this step.
 
-The severities are `must-fix`, `should-fix` and `nit`. Map other scales to the closest one. For `requesting-code-review.md`, map `Critical` to `must-fix`, `Important` to `should-fix` and `Minor` to `nit`.
+The severities are `must-fix`, `should-fix` and `nit`. Map other scales to the closest one.
 
-Add the questions from `independent-review.md` under **Open questions**.
+Add the questions from `independent-review.md` and `requirements-reviewer.md` under **Open questions**. Also add each **Set aside** entry of `requirements-reviewer.md` that a user of the software would notice.
 
 ## 2. Check and triage
 

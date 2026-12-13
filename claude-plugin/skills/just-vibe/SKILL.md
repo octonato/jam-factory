@@ -2,9 +2,8 @@
 name: just-vibe
 disable-model-invocation: true
 description: Run a quick task through the Jam Factory as a vibe session — no spec, no plan, no review — tracked in files that the jam-factory MCP server keeps. Run it on a feature branch, in the main checkout or in a worktree. Pass a description or a GitHub issue. Pass nothing to start from the conversation. It asks for clarification only when the request is unclear. Add -a/--autonomously to never ask, or -i/--interactive to confirm the request first. Resume it with /jam:resume. It commits the work and never merges or pushes.
-argument-hint: [-a|--autonomously | -i|--interactive] [description | issue number or URL]
+argument-hint: "[-a|--autonomously | -i|--interactive] [description | issue number or URL]"
 allowed-tools: Bash(echo *), Bash(git rev-parse *), Bash(git branch --show-current), Bash(date *), mcp__plugin_jam_jam-factory
-effort: high
 ---
 
 Run a quick task through the factory, as a vibe session.
@@ -75,6 +74,7 @@ Show this list when a step says to show the usage:
 
 - You never merge, push or open a PR.
 - Read and write the session's files only with the `jam-factory` tools, as `state.md` says.
+- Load a skill with the **Skill** tool only where a step of this skill names it.
 - Update `session.json` with `update_session` on every stage change.
 - Make every journal call as **Journal** in `${CLAUDE_PLUGIN_ROOT}/skills/take/SKILL.md` says.
 - Ask me only where the session's mode allows it. A blocked session is the one exception.

@@ -4,7 +4,6 @@ disable-model-invocation: true
 description: Run one session through the Jam Factory — spec, plan, implement, verify and triage — tracked in files that the jam-factory MCP server keeps. Run it on a feature branch, in the main checkout or in a worktree. Pass a description or a GitHub issue to start the branch's session. Pass nothing to start it from the conversation. Resume an unfinished session with /jam:resume. It runs on its own and asks only when the request is unclear. Add -a/--autonomously to never ask, or -i/--interactive to approve every step. Never merges or pushes.
 argument-hint: "[-a|--autonomously | -i|--interactive] [description | issue number or URL]"
 allowed-tools: Bash(echo *), Bash(git rev-parse *), Bash(git branch --show-current), Bash(date *), mcp__plugin_jam_jam-factory
-effort: xhigh
 ---
 
 Run my current session through the factory.
@@ -32,8 +31,6 @@ Read `${CLAUDE_PLUGIN_ROOT}/skills/take/state.md` before you start. It holds the
 If the `jam-factory` tools are missing, tell me to run `just install` in the `app/` folder of the jam-factory repository. Then stop.
 
 After this skill creates `session.json`, each change to it, such as "set `stage: plan`", is an `update_session` call.
-
-Run every agent in this skill with `effort: "xhigh"`.
 
 ## Modes
 
@@ -116,13 +113,16 @@ Otherwise pick how to write it:
 - **`autonomous`**: write it alone.
 - **`default`**: judge whether the request is clear. A request is clear when it has one reading, a bounded scope and a checkable result. If it is clear, write it alone. Otherwise brainstorm it with me. Tell me your judgement in one line.
 
-To brainstorm it with me, load `superpowers:brainstorming` with the **Skill** tool, and follow it with these overrides:
+To brainstorm it with me:
 
-- Start from the request in `request.md`. Read it with `read_file`.
-- Save the spec as `spec.md` with `write_file`, and change it with `edit_file`. Always write `spec.md`, including when the skill offers a bounded path.
-- Show me the spec as `factory:{org}/{repo}/{branch}/{session id}/spec.md` where the skill shows its path.
-- Never commit the spec. Never write under `docs/superpowers/`.
-- When I approve the spec, stop following the skill. Do not invoke `writing-plans` from it.
+1. Read the request in `request.md` with `read_file`. Read the code it touches until you can explain how it works today and what the change would touch.
+2. Play the request back in your own words, in about 200 words. Add what you found in the code that bears on it, such as a constraint, a conflict or a cheaper path. If you can't tell why I want it, say what you think it is for, in a line that starts with "I think".
+3. Ask me questions, one at a time. Ask only when the answer changes what gets built and neither the request nor the code answers it. Otherwise state your call and your reason, and move on. Never ask what I already decided.
+4. Lay out the approaches in a message of their own: the two or three that fit, what each trades off, and the one you recommend. Ask me to pick one. When only one approach fits, say why the others don't, and go on.
+5. Write `spec.md` with `write_file`. Cover the goal and why I want it, the goals and non-goals, the constraints, the approaches with the one I picked and why, and the decisions we made. List each choice you made alone under **Assumptions**.
+6. Show me the spec as `factory:{org}/{repo}/{branch}/{session id}/spec.md`, and ask me to approve it or ask for changes. Apply the changes with `edit_file` until I approve.
+
+While brainstorming, write no code and commit nothing.
 
 When I approve a brainstormed spec, call `journal_agent` with `discussion`, as **Journal** says. Pass one bullet per decision we made, with its reason, and at most 8 bullets.
 
@@ -139,12 +139,20 @@ If `list_files` lists `plan.md`:
 - **`interactive`**: show me its name, `factory:{org}/{repo}/{branch}/{session id}/plan.md`, and ask me to approve it or ask for changes. Apply the changes with `edit_file` until I approve.
 - **`default` or `autonomous`**: accept it.
 
-Otherwise load `superpowers:writing-plans` with the **Skill** tool, and follow it with these overrides:
+Otherwise read `spec.md` with `read_file`, and judge its size. A spec is small when one implementer can make the whole change and test it in one go.
 
-- The spec is `spec.md`. Read it with `read_file`.
+For a small spec, write `plan.md` alone with `write_file`. It holds one task, `### Task 1: {title}`. The task names the files to change, the change, and the tests that prove it.
+
+For a larger spec, load `superpowers:writing-plans` with the **Skill** tool, and follow it with these overrides:
+
+- The spec is `spec.md`.
 - Save the plan as `plan.md` with `write_file`, and change it with `edit_file`. Never write under `docs/superpowers/`.
+- Leave out the header line that names a sub-skill for agentic workers.
+- Leave out the commit steps. The factory commits each task.
 - Never commit the plan.
-- Skip its execution handoff. In `interactive` mode, ask me to approve the plan instead. In the other modes, ask me nothing and accept the plan.
+- Skip its execution handoff.
+
+In `interactive` mode, show me the plan as `factory:{org}/{repo}/{branch}/{session id}/plan.md`, and ask me to approve it or ask for changes. Apply the changes with `edit_file` until I approve. In the other modes, ask me nothing and accept the plan.
 
 When I approve the plan or you accept it, create `tasks.md` with `write_file`. Add one `open` task per `### Task N` heading in the plan, in order. Give each task the heading's title and the source `plan task N`. Set its text to the task's full text. Append a `plan` line to `runs.jsonl` with `append_file` and `agent: "main"`. Set `tasksOpen`, set `stage: implement`, and go to **Implement**.
 
@@ -165,6 +173,8 @@ Take the `started` time for `runs.jsonl`. Run the `jam:implementer` agent with t
 - the session's `org`, `repo`, `branch` and `session`
 - the task's ID, title and text
 - for the task with interrupted work, a note that the worktree holds the interrupted run's uncommitted changes. The implementer starts from them, checks them against the task, finishes what is missing and keeps what is right.
+
+When the task's source starts with `round` or `deferred`, set `effort: "high"`. Otherwise set no effort.
 
 Pass nothing else from this conversation. Read the last line of its reply.
 
@@ -230,6 +240,7 @@ If any deferred finding has no issue, tell me that `/jam:gh-issue-create` opens 
 
 - You never merge, push or open a PR.
 - Read and write the session's files only with the `jam-factory` tools, as `state.md` says.
+- Load a skill with the **Skill** tool only where a step of this skill names it.
 - Update `session.json` with `update_session` on every stage change.
 - Append a line to `runs.jsonl` with `append_file`, as `state.md` defines it: one per agent run, and one per main-conversation stage. For an agent run, take `tokens`, `toolUses` and `durationMs` from the `totalTokens`, `toolUses` and `durationMs` the **Agent** tool reports when the agent finishes.
 - Make every journal call as **Journal** says.

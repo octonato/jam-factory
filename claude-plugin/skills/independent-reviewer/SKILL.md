@@ -43,7 +43,7 @@ Do not show me this statement before the review. Do not add your own opinion of 
 
 ## Step 3: Dispatch the reviewer
 
-Launch the `jam:independent-reviewer` agent with `effort: "xhigh"`. Pass it only these things:
+Launch the `jam:independent-reviewer` agent. Pass it only these things:
 
 - **The target**: "PR #<n> (<headRefName> into <baseRefName>)", "commits <a>..<b>", or "branch <name> against <remote>/<base>".
 - **The commands** to read it: the `git log` and `git diff` (or `gh pr diff`) commands for this target. For a PR not checked out locally, say that it must read files with `git show FETCH_HEAD:<path>`.

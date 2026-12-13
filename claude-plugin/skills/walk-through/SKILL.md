@@ -2,7 +2,7 @@
 name: walk-through
 disable-model-invocation: true
 description: Walk-through of a code path or a set of changes, broken into logical steps. By default it saves the walk as a factory session, and Jam Board shows each step as soon as it is written; add -i/--interactive to walk through it one step at a time in the terminal instead.
-argument-hint: [a code path/behavior, OR a commit hash, OR a PR number] [-i|--interactive]
+argument-hint: "[a code path/behavior, OR a commit hash, OR a PR number] [-i|--interactive]"
 allowed-tools: Bash(git rev-parse *), Bash(git branch --show-current), Bash(date *), mcp__plugin_jam_jam-factory
 ---
 

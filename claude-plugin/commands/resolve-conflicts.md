@@ -1,6 +1,6 @@
 ---
 description: Resolve git merge conflicts — apply the clear ones with a brief rationale, ask about the ambiguous ones. Add -i/--interactive to get a report on why the conflicts exist and approve each chunk before it is applied.
-argument-hint: [optional guidance, e.g. which side to prefer or a file to limit the scope] [-i|--interactive]
+argument-hint: "[optional guidance, e.g. which side to prefer or a file to limit the scope] [-i|--interactive]"
 ---
 
 Resolve git merge conflicts in the current repository.

@@ -1,6 +1,7 @@
 ---
 description: Run the session checks — comment-reviewer (comment rules) and proof-reader (plain-English rules) in parallel over the changed code — and report located findings. Changes nothing; /jam:checks-fix applies them.
 argument-hint: [optional commit hash to widen the scope from that commit (inclusive) to HEAD, on top of the uncommitted changes]
+model: sonnet
 ---
 
 Check what changed in this session against my writing rules. This is the **check** half, like `scalafmtCheck`: report, don't edit. `/jam:checks-fix` is the other half.

@@ -1,9 +1,9 @@
 ---
 name: finalize-session
 disable-model-invocation: true
-description: Finish the branch: walk through the session's deferred entries, archive the session with its spec files, then write the PR description or squash-merge into the base, as the repo's prEnabled says. Never pushes.
+description: "Finish the branch: walk through the session's deferred entries, archive the session with its spec files, then write the PR description or squash-merge into the base, as the repo's prEnabled says. Never pushes."
 allowed-tools: Bash(git rev-parse *), Bash(git branch --show-current), Bash(git status *), Bash(git log *), Bash(date *), mcp__plugin_jam_jam-factory
-model:sonnet
+model: sonnet
 effort: medium
 ---
 

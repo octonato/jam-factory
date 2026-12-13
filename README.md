@@ -817,11 +817,12 @@ The examples below use Claude Code and Antigravity syntax: `/jam:take`, `/jam:re
 | `independent-reviewer` | Independent, read-only code review of a change. Gets the target, the commands to read it and the original problem. It never learns how the change was built. Writes the report to its factory run directory, or returns it in chat. |
 | `fixer` | Applies a list of located findings from comment-reviewer and proof-reader — edits comments and prose only, with the smallest change that satisfies the rule. Never touches code, never commits. |
 | `report-writer` | Merges the reviews of one review round into report.md. Reads only the run's reviews/ folder and the code. Checks each finding against the code and the finding rules. Drops the ones that fail. |
+| `requirements-reviewer` | Read-only code review of a change against its requirements, plus a check of its code quality. Returns the review in chat. |
 | `proof-reader` | Checks the English in prose added or edited in a diff — comments, doc comments, Markdown and other documentation — against the plain-English rules in CLAUDE.md. Reports located findings; never edits. |
 
 ## Review workflow
 
-`/jam:review` runs its base reviewers at xhigh effort. Under 300 changed lines, it runs one, picked at random: `jam:independent-reviewer` or `superpowers:requesting-code-review`. From 300 lines, it runs both. The report lists each reviewer and why it ran, so you can compare the two over time.
+`/jam:review` has two base reviewers. Under 300 changed lines, it runs one, picked at random: `jam:independent-reviewer` or `jam:requirements-reviewer`. From 300 lines, it runs both. The report lists each reviewer and why it ran, so you can compare the two over time.
 
 Extra reviewers are optional. Claude Code uses the `pr-review-toolkit` plugin. Codex, Gemini and Antigravity can use general-purpose agents with the same review focus. Review lists the ones the diff calls for in `extras.md`. For example, a diff that changes tests lists `pr-test-analyzer`. After the report, it asks which extras to run, records your choice in `extras.md`, and rebuilds the report with their reviews.
 

@@ -1,6 +1,7 @@
 ---
 description: Run the session checks — comment-reviewer and proof-reader in parallel — then apply every finding through the fixer agent. Add -i/--interactive to pick which findings to apply.
-argument-hint: [optional commit hash to widen the scope from that commit (inclusive) to HEAD, on top of the uncommitted changes] [-i|--interactive]
+argument-hint: "[optional commit hash to widen the scope from that commit (inclusive) to HEAD, on top of the uncommitted changes] [-i|--interactive]"
+model: sonnet
 ---
 
 Check what changed in this session against my writing rules and **fix it**. This is the **fix** half, like `scalafmt`: by default it applies every finding. `/jam:checks` is the report-only half.

@@ -1,6 +1,7 @@
 ---
 description: Create a GitHub issue from a natural language description. Opens in browser for review before submission.
 argument-hint: <description of the issue>
+model: sonnet
 ---
 
 ## User Input

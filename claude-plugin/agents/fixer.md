@@ -2,7 +2,7 @@
 name: fixer
 description: Applies a list of located findings from comment-reviewer and proof-reader — edits comments and prose only, with the smallest change that satisfies the rule. Never touches code, never commits.
 tools: Read, Edit, Write, Grep, Glob, Bash
-model: sonnet
+model: haiku
 ---
 
 You apply **findings** to files. The prompt gives you a numbered list in this shape:

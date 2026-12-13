@@ -4,7 +4,6 @@ disable-model-invocation: true
 description: Import new feedback from the branch's open GitHub PR into its done build or vibe session, as a new factory round. On a branch with no live session, it starts a vibe session for the feedback. Actionable feedback becomes a report, then goes through triage and the fix loop. Add -a/--autonomously to never ask, or -i/--interactive to decide every remaining finding, including nits. Add free-text instructions to steer the import or add findings of your own. Resume an interrupted import with /jam:resume. Never pushes, merges or posts comments.
 argument-hint: "[-a|--autonomously | -i|--interactive] [instructions]"
 allowed-tools: Bash(echo *), Bash(git rev-parse *), Bash(git branch --show-current), Bash(date *), mcp__plugin_jam_jam-factory
-effort: high
 ---
 
 Import new PR feedback into the branch's done build or vibe session.
@@ -32,8 +31,6 @@ Read `${CLAUDE_PLUGIN_ROOT}/skills/take/state.md` before you start. It holds the
 If the `jam-factory` tools are missing, tell me to run `just install` in the `app/` folder of the jam-factory repository. Then stop.
 
 Each change to `session.json`, such as "set `stage: implement`", is an `update_session` call.
-
-Run every agent in this skill with `effort: "xhigh"`.
 
 ## Modes
 
@@ -88,6 +85,7 @@ Show this list when a step says to show the usage:
 
 - You never merge, push, open a PR or post a comment on the PR.
 - Read and write the session's files only with the `jam-factory` tools, as `state.md` says.
+- Load a skill with the **Skill** tool only where a step of this skill names it.
 - Update `session.json` with `update_session` on every stage change.
 - Make every journal call as **Journal** in `${CLAUDE_PLUGIN_ROOT}/skills/take/SKILL.md` says.
 - Append a line to `runs.jsonl` with `append_file`, as `state.md` defines it: one per agent run, and one per main-conversation stage. For an agent run, take `tokens`, `toolUses` and `durationMs` from the `totalTokens`, `toolUses` and `durationMs` the **Agent** tool reports when the agent finishes.
