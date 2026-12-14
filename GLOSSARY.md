@@ -39,7 +39,7 @@ The terms of Jam Board, Jam Board Desktop and the workflow around them. An alias
 
 ## Jam Board Desktop
 
-**Jam Board Desktop** (board GUI, board desktop): The desktop app `Jam Board Desktop.app`, run by the binary `jam-board-desktop`. It shows sessions, worktrees, PRs and GitHub pages. `jam-factory-server` serves its pages.
+**Jam Board Desktop** (board GUI, board desktop): The desktop app `Jam Board Desktop.app`, run by the binary `jam-board-desktop`. It shows sessions, worktrees, PRs and GitHub pages. `jam-factory-server` serves its pages. A `jam-board://` link that starts it opens only the linked worktree's window. A click on its Dock icon opens the main window when no window shows.
 
 **Home page** (main page): The page at the root of Jam Board Desktop. It shows one repo tile per main checkout, grouped by org under a title. Orgs come in alphabetical order, tiles in config order.
 
@@ -53,15 +53,15 @@ The terms of Jam Board, Jam Board Desktop and the workflow around them. An alias
 
 **PR page**: The page of one open PR that no worktree holds. It shows the PR's card and its GitHub item, and checks the PR out.
 
-**Worktree page**: The page of one worktree. It shows the worktree card, the bar and the selected bar item.
+**Worktree page**: The page of one worktree. It shows the worktree card, the bar and the selected bar item. It opens on its first session item, or on an empty page when the bar has no item.
 
 **Worktree card**: The top of the worktree page. It shows the worktree, or its PR as the PRs page shows it, and the worktree's actions.
 
-**Bar**: The row under the worktree card. It holds one item per live session, the GitHub item and the Terminal item.
+**Bar**: The row under the worktree card. It holds one item per live session, and the GitHub item and the Terminal item when they show.
 
-**GitHub item**: The bar item that shows the worktree's PR, its issue or its repo page in a GitHub view.
+**GitHub item**: The bar item that shows the worktree's PR, its issue or its repo page in a GitHub view. It shows once ⌘G or ⌘-click on the worktree card's GitHub icon opens it, until the window closes.
 
-**Terminal item**: The bar item that shows the worktree's terminal tabs.
+**Terminal item**: The bar item that shows the worktree's terminal tabs. It shows while the worktree has a terminal tab.
 
 **Terminal wrapper**: The command, set by `terminalWrapper` in `~/.jam-factory/config.json`, that runs every Jam Board Desktop terminal. An example is a script that runs the terminal in a VM.
 
@@ -95,7 +95,7 @@ The terms of Jam Board, Jam Board Desktop and the workflow around them. An alias
 - **GitHub** (⇧⌘G) opens the GitHub pop-up.
 - **Previous Bar Item** (⌥⌘[) and **Next Bar Item** (⌥⌘]) select the bar item left or right of the current one, and wrap around at the ends.
 - **Terminal Item** (⌘T) selects the Terminal item. On the Terminal item, or when it has no tab, it opens a shell in a new tab.
-- **GitHub Item** (⌘G) selects the GitHub item.
+- **GitHub Item** (⌘G) opens and selects the GitHub item.
 - **First Session Item** (⌘S) selects the first session item. It does nothing when the bar has no session item.
 - **Open in New Window** (⌘N) opens the shown bar item of a worktree page in its own window.
 - **Jam Board Window** (⌘0) opens the main Jam Board Desktop window from a worktree's own window.

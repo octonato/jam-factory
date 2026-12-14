@@ -2935,6 +2935,11 @@ function navigate(app, hash) {
   app.window.dispatch('hashchange')
 }
 
+// Goes to the Terminal item of `path` from the shown item of its worktree page.
+function toTerminalItem(app, path = worktreePath) {
+  navigate(app, worktreeHashOf(path))
+}
+
 // Clicks the tab strip button of `action` for the tab `id`.
 function clickTab(app, action, id) {
   const button = { dataset: { term: action, tab: String(id) } }
@@ -2970,19 +2975,24 @@ const currentBarLinks = (app, id = 'worktree-bar') => [...app.elements.get(id).i
 // Returns the element ids in the markup of the shown page.
 const pageIds = (app) => [...app.elements.get('page').innerHTML.matchAll(/ id="([^"]+)"/g)].map((match) => match[1])
 
-test('the bar lists the Terminal item, then the sessions of the worktree', async () => {
+test('the bar lists the Terminal item while the worktree has tabs, then the sessions of the worktree', async () => {
   const sessions = [
     sessionAt('s1', worktreePath),
     { ...sessionAt('s2', `${worktreePath}/`), flow: 'review', stage: 'verify' },
     sessionAt('s3', mainPath),
   ]
   const { app } = await worktreeApp(worktreePath, sessions)
-  const links = [
-    { href: worktreeHashOf(worktreePath), text: '▣ Terminal' },
+  const sessionLinks = [
     { href: '#/o/r/main/s1', text: 's1 build implement' },
     { href: '#/o/r/main/s2', text: 's2 review verify' },
   ]
+  const links = [{ href: worktreeHashOf(worktreePath), text: '▣ Terminal' }, ...sessionLinks]
 
+  assert.deepEqual(barLinks(app), sessionLinks)
+  assert.deepEqual(currentBarLinks(app), ['#/o/r/main/s1'])
+
+  toTerminalItem(app)
+  clickTab(app, 'add')
   assert.deepEqual(barLinks(app), links)
   assert.deepEqual(currentBarLinks(app), [worktreeHashOf(worktreePath)])
 
@@ -3000,6 +3010,7 @@ test('the bar lists the Terminal item, then the sessions of the worktree', async
 
 test('the Terminal item shows the tab strip at full width', async () => {
   const { app } = await worktreeApp(worktreePath, [sessionAt('s1', worktreePath)])
+  toTerminalItem(app)
 
   assert.deepEqual(pageIds(app), ['worktree-card', 'worktree-bar', 'term-tabs', 'term-view'])
   assert.match(app.elements.get('page').innerHTML, /<div class="session-page terminal-item">/)
@@ -3030,6 +3041,7 @@ test('a session item shows its strip, timeline and viewer', async () => {
 
 test('switching items parks the terminal and keeps it running', async () => {
   const { app, sockets } = await worktreeApp(worktreePath, [sessionAt('s1', worktreePath)])
+  toTerminalItem(app)
   clickTab(app, 'add')
   const [tab] = tabsOf(app)
 
@@ -3050,16 +3062,13 @@ test('a session on an unlisted worktree renders the page with the reason', async
   navigate(app, '#/o/r/main/s1')
   await settle()
 
-  assert.deepEqual(barLinks(app), [
-    { href: worktreeHashOf(gone), text: '▣ Terminal' },
-    { href: '#/o/r/main/s1', text: 's1 build implement' },
-  ])
+  assert.deepEqual(barLinks(app), [{ href: '#/o/r/main/s1', text: 's1 build implement' }])
   assert.equal(textOf(app.elements.get('worktree-card').innerHTML), `${gone} not a configured worktree`)
   assert.ok(pageIds(app).includes('timeline'))
 
   navigate(app, worktreeHashOf(gone))
   assert.deepEqual(pageIds(app), ['worktree-card', 'worktree-bar', 'term-tabs', 'term-view'])
-  assert.deepEqual(currentBarLinks(app), [worktreeHashOf(gone)])
+  assert.deepEqual(currentBarLinks(app), [])
   assert.equal(textOf(app.elements.get('term-tabs').innerHTML), 'not a configured worktree')
 })
 
@@ -3119,7 +3128,7 @@ test('the worktree buttons show their keys', async () => {
     'iterm: Open in iTerm',
     'zed: Open in Zed (e)',
     'intellij: Open in IntelliJ (i)',
-    'github: Open on GitHub (o)',
+    'github: Open on GitHub (o). ⌘-click: show the GitHub item (⌘G)',
   ])
   assert.match(app.elements.get('term-tabs').innerHTML, /<button type="button" class="term-add" data-term="add" title="Open a shell \(t\)">\+<\/button>/)
 })
@@ -3225,6 +3234,7 @@ test('a failed start keeps the tab with the reason', async () => {
 test('terminals survive leaving and returning', async () => {
   const at = { ...session, org: 'o', repo: 'r', id: 's1', dir: 'api/file/o/r/main/s1/', worktree: worktreePath }
   const { app, sockets, terminals } = await worktreeApp(worktreePath, [at])
+  toTerminalItem(app)
   clickTab(app, 'add')
   clickTab(app, 'add')
   const [first, second] = tabsOf(app)
@@ -3909,6 +3919,7 @@ test('the zoom keys leave a parked worktree terminal alone on another page', asy
 
 test('zoom acts only on the Terminal item', async () => {
   const { app, terminals } = await worktreeApp(worktreePath, [sessionAt('s1', worktreePath)])
+  toTerminalItem(app)
   clickTab(app, 'add')
   navigate(app, '#/o/r/main/s1')
   await settle()
@@ -3921,6 +3932,7 @@ test('zoom acts only on the Terminal item', async () => {
 
 test('a window resize on the Terminal item is safe', async () => {
   const { app } = await worktreeApp(worktreePath, [sessionAt('s1', worktreePath)])
+  toTerminalItem(app)
 
   assert.doesNotThrow(() => app.window.dispatch('resize'))
   assert.equal(app.elements.get('session-page').style.getPropertyValue('--left'), '')
@@ -3975,6 +3987,7 @@ test('Cmd+T opens a shell tab', async () => {
 
 test('Cmd+T on a session item goes to the Terminal item and keeps its active tab', async () => {
   const { app, sockets } = await worktreeApp(worktreePath, [sessionAt('s1', worktreePath)])
+  toTerminalItem(app)
   clickTab(app, 'add')
   clickTab(app, 'add')
   navigate(app, '#/o/r/main/s1')
@@ -4058,6 +4071,7 @@ test('the terminal leaves Cmd+K to the board', async () => {
 
 test('Cmd+K does nothing without tabs, off the Terminal item or under the modal', async () => {
   const { app, terminals } = await worktreeApp(worktreePath, [sessionAt('s1', worktreePath)])
+  toTerminalItem(app)
   assert.equal(press(app, 'k', cmd), false)
 
   clickTab(app, 'add')
@@ -4085,6 +4099,7 @@ test('the tab keys do nothing without tabs or off the worktree page', async () =
 
 test('the tab keys do nothing on a session item', async () => {
   const { app, sockets } = await worktreeApp(worktreePath, [sessionAt('s1', worktreePath)])
+  toTerminalItem(app)
   clickTab(app, 'add')
   clickTab(app, 'add')
   navigate(app, '#/o/r/main/s1')
@@ -4130,17 +4145,40 @@ test('Alt+Cmd+[ and Alt+Cmd+] step through the bar and wrap', async () => {
     return app.context.location.hash
   }
 
-  assert.equal(await step('next'), '#/o/r/main/s1')
   assert.equal(await step('next'), '#/o/r/main/s2')
-  assert.equal(await step('next'), worktreeHashOf(worktreePath))
+  assert.equal(await step('next'), '#/o/r/main/s1')
   assert.equal(await step('previous'), '#/o/r/main/s2')
   assert.deepEqual(currentBarLinks(app), ['#/o/r/main/s2'])
   assert.equal(await step('previous'), '#/o/r/main/s1')
+
+  toTerminalItem(app)
+  clickTab(app, 'add')
+  assert.equal(await step('previous'), '#/o/r/main/s2')
+  assert.equal(await step('next'), worktreeHashOf(worktreePath))
 })
 
-test('Alt+Cmd+] with only the Terminal item stays put', async () => {
+test('Alt+Cmd+[ and Alt+Cmd+] go to the last and first items when no item is current', async () => {
+  const { app } = await worktreeApp(worktreePath, [sessionAt('s1', worktreePath), sessionAt('s2', worktreePath)])
+  toTerminalItem(app)
+  assert.deepEqual(currentBarLinks(app), [])
+
+  assert.ok(pressBar(app, 'previous'))
+  assert.equal(app.context.location.hash, '#/o/r/main/s2')
+
+  navigate(app, worktreeHashOf(worktreePath))
+  assert.ok(pressBar(app, 'next'))
+  assert.equal(app.context.location.hash, '#/o/r/main/s1')
+})
+
+test('Alt+Cmd+] with an empty bar or only the Terminal item stays put', async () => {
   const { app } = await worktreeApp()
 
+  assert.ok(pressBar(app, 'next'))
+  assert.ok(pressBar(app, 'previous'))
+  assert.equal(app.context.location.hash, worktreeHashOf(worktreePath))
+  assert.deepEqual(barLinks(app), [])
+
+  clickTab(app, 'add')
   assert.ok(pressBar(app, 'next'))
   assert.ok(pressBar(app, 'previous'))
   assert.equal(app.context.location.hash, worktreeHashOf(worktreePath))
@@ -4149,6 +4187,7 @@ test('Alt+Cmd+] with only the Terminal item stays put', async () => {
 
 test('a worktree terminal passes Alt+Cmd+[ / ] to the board', async () => {
   const { app, terminals } = await worktreeApp(worktreePath, [sessionAt('s1', worktreePath)])
+  toTerminalItem(app)
   clickTab(app, 'add')
   const { key } = terminals[0].handlers
   const event = (name, code, modifiers) => ({ key: name, code, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...modifiers })
@@ -4165,7 +4204,7 @@ test('the bar keys do nothing off the worktree page or with Shift or Ctrl', asyn
   const { app } = await worktreeApp(worktreePath, [sessionAt('s1', worktreePath)])
 
   for (const modifiers of [{ shiftKey: true }, { ctrlKey: true }]) assert.equal(pressBar(app, 'next', undefined, modifiers), false)
-  assert.equal(app.context.location.hash, worktreeHashOf(worktreePath))
+  assert.equal(app.context.location.hash, '#/o/r/main/s1')
 
   navigate(app, '#/')
   assert.equal(pressBar(app, 'next'), false)
@@ -6162,10 +6201,9 @@ test('back from a page entered from a PRs page restores its selection and filter
     assert.ok(press(app, 'c'))
     await settle()
     app.window.dispatch('hashchange')
-    assert.equal(app.context.location.hash, worktreeHashOf(fixLogin.path))
+    assert.equal(app.context.location.hash, '#/acme/foo/fix-login/s2')
     assert.equal(app.run('prFilter'), '')
 
-    navigate(app, '#/acme/foo/fix-login/s2')
     await settle()
     navigate(app, worktreeHashOf(fixLogin.path))
 
@@ -7591,14 +7629,13 @@ test('an out-of-scope hash change restores the shown page', async () => {
   const app = await standaloneApp(root, [worktreeSession])
 
   navigate(app, '#/')
-  assert.equal(app.context.location.hash, root)
-  assert.equal(app.run('shownHash'), root)
-
-  navigate(app, '#/o/r/main/s1')
-  await settle()
-  navigate(app, worktreeHashOf(mainPath))
   assert.equal(app.context.location.hash, '#/o/r/main/s1')
   assert.equal(app.run('shownHash'), '#/o/r/main/s1')
+
+  navigate(app, root)
+  navigate(app, worktreeHashOf(mainPath))
+  assert.equal(app.context.location.hash, root)
+  assert.equal(app.run('shownHash'), root)
 })
 
 test('a back key on the root page does nothing', async () => {
@@ -7778,7 +7815,7 @@ test('Cmd+click on a bar item opens it in a new app window', async () => {
   await settle()
 
   assert.deepEqual(opened, ['#/o/r/main/s1'])
-  assert.equal(app.context.location.hash, worktreeHashOf(worktreePath))
+  assert.equal(app.context.location.hash, '#/o/r/main/s1')
 })
 
 test('Cmd+click in a standalone window opens another window and stays put', async () => {
@@ -7790,7 +7827,7 @@ test('Cmd+click in a standalone window opens another window and stays put', asyn
   await settle()
 
   assert.deepEqual(opened, ['#/o/r/main/s1'])
-  assert.equal(app.context.location.hash, root)
+  assert.equal(app.context.location.hash, '#/o/r/main/s1')
 })
 
 // Returns a dashboard on the page of `shown`, a session `s1` of `o/r`, after one poll of an api that answers `api/repos` with `repos`.
@@ -7892,7 +7929,7 @@ test('the card of a main checkout page names the checkout', async () => {
   assert.doesNotMatch(card(), /data-action/)
 
   navigate(app, worktreeHashOf(mainPath))
-  assert.deepEqual(currentBarLinks(app), [worktreeHashOf(mainPath)])
+  assert.deepEqual(currentBarLinks(app), [])
   assert.equal(textOf(card()), 'o/r o/r/main main checkout')
 })
 
@@ -8616,6 +8653,7 @@ test('a worktree with terminal tabs shows ▣ and the Terminals tab lists it', a
 
 test('a main checkout with terminal tabs shows no ▣ and has no row in Terminals', async () => {
   const { app } = await worktreeApp(mainPath, [sessionAt('s1', mainPath)], () => response(JSON.stringify(linkedRepos)))
+  toTerminalItem(app, mainPath)
   clickTab(app, 'add')
   assert.equal(tabsOf(app, mainPath).length, 1)
 
@@ -8971,23 +9009,55 @@ test('the GitHub route parses', () => {
   assert.equal(app.run(`githubHash(${JSON.stringify(githubWorktree)})`), '#/github/%2Fa%2Ffeature%20x%2By')
 })
 
-test('the GitHub item shows in the app on configured checkouts', async () => {
+// Runs the Go menu item `id`, follows the new hash, and returns true when the page acted.
+async function goMenu(app, id) {
+  const acted = menu(app, id)
+  app.window.dispatch('hashchange')
+  await settle()
+  return acted
+}
+
+test('the GitHub item shows in the app on configured checkouts once Cmd+G opens it', async () => {
   const sessions = [sessionAt('s1', githubWorktree), sessionAt('s2', githubMain)]
   const { app } = await githubApp(githubWorktree, sessions)
+  assert.deepEqual(barLinks(app), [{ href: '#/o/r/main/s1', text: 's1 build implement' }])
 
+  assert.ok(await goMenu(app, 'go-github-item'))
+  assert.equal(app.context.location.hash, githubHashOf(githubWorktree))
   assert.deepEqual(barLinks(app), [
     { href: githubHashOf(githubWorktree), text: 'GitHub' },
-    { href: worktreeHashOf(githubWorktree), text: '▣ Terminal' },
     { href: '#/o/r/main/s1', text: 's1 build implement' },
   ])
   assert.match(app.elements.get('worktree-bar').innerHTML, /<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor"/)
 
+  navigate(app, '#/o/r/main/s1')
+  await settle()
+  assert.deepEqual(barLinks(app).map(({ text }) => text), ['GitHub', 's1 build implement'])
+
   navigate(app, worktreeHashOf(githubMain))
+  await settle()
+  assert.equal(app.context.location.hash, '#/o/r/main/s2')
+  assert.deepEqual(barLinks(app).map(({ text }) => text), ['s2 build implement'])
+
+  assert.ok(await goMenu(app, 'go-github-item'))
   assert.deepEqual(barLinks(app), [
     { href: githubHashOf(githubMain), text: 'GitHub' },
-    { href: worktreeHashOf(githubMain), text: '▣ Terminal' },
     { href: '#/o/r/main/s2', text: 's2 build implement' },
   ])
+})
+
+test('Cmd+click on the GitHub button of the worktree card opens the GitHub item', async () => {
+  const { app, posts } = await githubApp(githubWorktree, [sessionAt('s1', githubWorktree)])
+  const button = { dataset: { action: 'github' } }
+  const target = { closest: (selector) => (selector === 'button[data-action]' ? button : null) }
+
+  app.elements.get('worktree-card').dispatch('click', { target, metaKey: true })
+  app.window.dispatch('hashchange')
+  await settle()
+
+  assert.equal(app.context.location.hash, githubHashOf(githubWorktree))
+  assert.deepEqual(barLinks(app).map(({ text }) => text), ['GitHub', 's1 build implement'])
+  assert.deepEqual(posts, [])
 })
 
 test('the GitHub item hides outside the app and on unlisted paths', async () => {
@@ -8995,12 +9065,14 @@ test('the GitHub item hides outside the app and on unlisted paths', async () => 
   const sessions = [sessionAt('s1', githubWorktree), sessionAt('s2', gone)]
 
   const { app: browser } = await worktreeApp(githubWorktree, sessions, () => response(JSON.stringify(githubRepos)))
-  assert.deepEqual(barLinks(browser).map(({ text }) => text), ['▣ Terminal', 's1 build implement'])
+  assert.equal(menu(browser, 'go-github-item'), false)
+  assert.deepEqual(barLinks(browser).map(({ text }) => text), ['s1 build implement'])
 
   const { app } = await githubApp(githubWorktree, sessions)
   navigate(app, '#/o/r/main/s2')
   await settle()
-  assert.deepEqual(barLinks(app).map(({ text }) => text), ['▣ Terminal', 's2 build implement'])
+  assert.equal(menu(app, 'go-github-item'), false)
+  assert.deepEqual(barLinks(app).map(({ text }) => text), ['s2 build implement'])
   assert.equal(app.run(`hasGithubItem(${JSON.stringify(gone)})`), false)
 })
 
@@ -9048,36 +9120,71 @@ test('a GitHub root allows its worktree page and names its repo and branch', asy
   assert.deepEqual(titles, ['Jam · r/feature'])
 })
 
-test('the bar steps onto the GitHub item', async () => {
+test('the bar steps onto the GitHub item once it is open', async () => {
   const { app } = await githubApp(githubWorktree, [sessionAt('s1', githubWorktree)])
 
   // Runs the Go menu bar item of `direction`, follows the new hash, and returns it.
   const step = async (direction) => {
-    menu(app, `go-${direction}-bar`)
-    app.window.dispatch('hashchange')
-    await settle()
+    await goMenu(app, `go-${direction}-bar`)
     return app.context.location.hash
   }
 
-  assert.equal(await step('previous'), githubHashOf(githubWorktree))
-  assert.deepEqual(currentBarLinks(app), [githubHashOf(githubWorktree)])
-  assert.equal(await step('next'), worktreeHashOf(githubWorktree))
-  assert.deepEqual(currentBarLinks(app), [worktreeHashOf(githubWorktree)])
+  assert.equal(await step('previous'), '#/o/r/main/s1')
+  await goMenu(app, 'go-github-item')
+
   assert.equal(await step('next'), '#/o/r/main/s1')
-  assert.equal(await step('previous'), worktreeHashOf(githubWorktree))
+  assert.equal(await step('next'), githubHashOf(githubWorktree))
+  assert.deepEqual(currentBarLinks(app), [githubHashOf(githubWorktree)])
+
+  toTerminalItem(app, githubWorktree)
+  clickTab(app, 'add')
+  assert.deepEqual(currentBarLinks(app), [worktreeHashOf(githubWorktree)])
+  assert.equal(await step('previous'), githubHashOf(githubWorktree))
+  assert.equal(await step('previous'), '#/o/r/main/s1')
 })
 
-test('opening a worktree with no terminal tab shows its GitHub item', async () => {
+test('opening a worktree with a session shows its first session item', async () => {
+  const { app } = await githubApp(githubWorktree, [sessionAt('s1', githubWorktree), sessionAt('s2', githubWorktree)])
+  assert.equal(app.context.location.hash, '#/o/r/main/s1')
+
+  navigate(app, '#/')
+  navigate(app, worktreeHashOf(githubWorktree))
+  assert.equal(app.context.location.hash, '#/o/r/main/s1')
+  await settle()
+  assert.deepEqual(currentBarLinks(app), ['#/o/r/main/s1'])
+
+  toTerminalItem(app, githubWorktree)
+  assert.equal(app.context.location.hash, worktreeHashOf(githubWorktree))
+})
+
+test('opening a worktree with a session and a terminal tab shows its first session item', async () => {
+  const { app } = await githubApp(githubWorktree, [sessionAt('s1', githubWorktree)])
+  toTerminalItem(app, githubWorktree)
+  clickTab(app, 'add')
+
+  navigate(app, '#/')
+  navigate(app, worktreeHashOf(githubWorktree))
+  assert.equal(app.context.location.hash, '#/o/r/main/s1')
+})
+
+test('opening a worktree with no session and no terminal tab shows an empty page', async () => {
   const { app } = await githubApp(githubWorktree)
 
   navigate(app, '#/')
   navigate(app, worktreeHashOf(githubWorktree))
-  assert.equal(app.context.location.hash, githubHashOf(githubWorktree))
-  assert.deepEqual(currentBarLinks(app), [githubHashOf(githubWorktree)])
-
-  navigate(app, worktreeHashOf(githubWorktree))
   assert.equal(app.context.location.hash, worktreeHashOf(githubWorktree))
-  assert.deepEqual(currentBarLinks(app), [worktreeHashOf(githubWorktree)])
+  assert.deepEqual(barLinks(app), [])
+  assert.deepEqual(tabNames(app), [])
+  assert.deepEqual(shownTerms(app), [])
+})
+
+test('opening a standalone worktree window shows its first session item', async () => {
+  const root = worktreeHashOf(worktreePath)
+  const app = await standaloneApp(root, [worktreeSession])
+
+  assert.equal(app.context.location.hash, '#/o/r/main/s1')
+  assert.equal(app.run('isRoot(parseRoute(location.hash))'), false)
+  assert.equal(scoped(app, '#/o/r/main/s1'), true)
 })
 
 test('opening a worktree with a terminal tab shows its Terminal item', async () => {
@@ -9090,8 +9197,8 @@ test('opening a worktree with a terminal tab shows its Terminal item', async () 
   assert.deepEqual(currentBarLinks(app), [worktreeHashOf(githubWorktree)])
 })
 
-test('opening a worktree with a program shows its Terminal item', async () => {
-  const { app } = await githubApp(githubWorktree)
+test('opening a worktree with a program shows its Terminal item, even with a session', async () => {
+  const { app } = await githubApp(githubWorktree, [sessionAt('s1', githubWorktree)])
   navigate(app, '#/')
 
   app.run(`openWorktree(${JSON.stringify(githubWorktree)}, 'lazygit')`)
@@ -9099,6 +9206,29 @@ test('opening a worktree with a program shows its Terminal item', async () => {
   assert.equal(app.context.location.hash, worktreeHashOf(githubWorktree))
   assert.deepEqual(tabsOf(app, githubWorktree).map((tab) => tab.program), ['lazygit'])
   assert.deepEqual(currentBarLinks(app), [worktreeHashOf(githubWorktree)])
+
+  navigate(app, '#/')
+  app.run(`startReview(${JSON.stringify(githubWorktree)})`)
+  app.window.dispatch('hashchange')
+  assert.equal(app.context.location.hash, worktreeHashOf(githubWorktree))
+})
+
+test('a row of the Terminals pop-up tab opens the Terminal item, and a row of the Worktrees tab the first session', async () => {
+  const { app } = await worktreeApp(worktreePath, [sessionAt('s1', worktreePath)], () => response(JSON.stringify(linkedRepos)))
+  toTerminalItem(app)
+  clickTab(app, 'add')
+  navigate(app, '#/')
+
+  press(app, 't', shift)
+  assert.ok(press(app, 'Enter'))
+  app.window.dispatch('hashchange')
+  assert.equal(app.context.location.hash, worktreeHashOf(worktreePath))
+
+  navigate(app, '#/')
+  press(app, 'w', shift)
+  assert.ok(press(app, 'Enter'))
+  app.window.dispatch('hashchange')
+  assert.equal(app.context.location.hash, '#/o/r/main/s1')
 })
 
 const githubPr = 'https://github.com/o/r/pull/7'
@@ -9690,7 +9820,7 @@ test('menu shortcuts respect open overlays', async () => {
 })
 
 test('menu bar steps do nothing under an overlay or in the editor', async () => {
-  const { app } = await githubApp(githubWorktree, [sessionAt('s1', githubWorktree)])
+  const { app } = await githubApp(githubWorktree, [sessionAt('s1', githubWorktree), sessionAt('s2', githubWorktree)])
   const start = app.context.location.hash
 
   app.run('tell("Done.")')
@@ -9748,7 +9878,7 @@ test('menu shortcuts answer whether the page acted', async () => {
   assert.equal(invoked.length, calls)
 
   assert.equal(menu(page, 'go-next-bar'), true)
-  assert.notEqual(page.context.location.hash, hash)
+  assert.equal(page.context.location.hash, hash)
 
   assert.equal(menu(page, 'go-detach'), true)
 })

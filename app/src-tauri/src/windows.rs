@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::Duration;
 
 use tauri::{
@@ -45,6 +46,9 @@ static ROOTS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::de
 
 const SERVER_DEADLINE: Duration = Duration::from_secs(3);
 
+/// The wait at launch for a `jam-board://` link before the board window opens.
+const LINK_GRACE: Duration = Duration::from_millis(500);
+
 const ASK_PAGE_TO_CLOSE: &str = "onCloseRequested()";
 
 const STEP_TEXT_SIZE: &str = "stepTextSize";
@@ -66,6 +70,40 @@ const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'\'')
     .remove(b'(')
     .remove(b')');
+
+/// Opens the board window after `LINK_GRACE`, unless a window is open by then.
+pub fn open_board_window_unless_linked(app: &AppHandle) {
+    let app = app.clone();
+
+    thread::spawn(move || {
+        thread::sleep(LINK_GRACE);
+
+        let handle = app.clone();
+        let opened = app.run_on_main_thread(move || {
+            if handle.windows().is_empty() {
+                open_board_window(&handle);
+            }
+        });
+        if let Err(e) = opened {
+            eprintln!("jam-board-desktop: cannot open the board window: {e}");
+        }
+    });
+}
+
+/// Focuses the board window, or opens it, or shows an error dialog.
+pub fn show_board_window(app: &AppHandle) {
+    let shown = match app.get_window(MAIN) {
+        Some(main) => focus(&main),
+        None => try_open_board_window(app),
+    };
+
+    if let Err(message) = shown {
+        app.dialog()
+            .message(message)
+            .kind(MessageDialogKind::Error)
+            .show(|_| {});
+    }
+}
 
 /// Opens the board window, or shows an error dialog and exits.
 pub fn open_board_window(app: &AppHandle) {

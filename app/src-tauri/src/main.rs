@@ -33,14 +33,17 @@ fn main() {
             github_view::github_view_navigate
         ])
         .setup(|app| {
-            windows::open_board_window(app.handle());
+            windows::open_board_window_unless_linked(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building Jam Board Desktop")
-        .run(|app, event| {
-            if let tauri::RunEvent::Opened { urls } = event {
-                windows::open_links(app, &urls);
-            }
+        .run(|app, event| match event {
+            tauri::RunEvent::Opened { urls } => windows::open_links(app, &urls),
+            tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } => windows::show_board_window(app),
+            _ => {}
         });
 }

@@ -1330,7 +1330,7 @@ const WORKTREE_ACTIONS = [
   { action: 'iterm', title: 'Open in iTerm', icon: ACTION_ICONS.iterm },
   { action: 'zed', title: 'Open in Zed (e)', icon: ACTION_ICONS.zed },
   { action: 'intellij', title: 'Open in IntelliJ (i)', icon: ACTION_ICONS.intellij },
-  { action: 'github', title: 'Open on GitHub (o)', icon: ACTION_ICONS.github },
+  { action: 'github', title: 'Open on GitHub (o). ⌘-click: show the GitHub item (⌘G)', icon: ACTION_ICONS.github },
 ]
 // The worktree card icon that opens the shown worktree in its own window.
 const DETACH_ACTION = { action: 'detach', title: 'Open in a new window (⌘N)', icon: ACTION_ICONS.detach }
@@ -1484,7 +1484,7 @@ const SHORTCUTS = [
       { keys: ['⌘N'], text: 'Open the shown bar item in a new window' },
       { keys: ['⌥⌘[', '⌥⌘]'], text: 'Go to the previous or next bar item' },
       { keys: ['⌘T'], text: 'Go to the Terminal item' },
-      { keys: ['⌘G'], text: 'Go to the GitHub item' },
+      { keys: ['⌘G'], text: 'Open the GitHub item' },
       { keys: ['⌘S'], text: 'Go to the first session item' },
     ],
   },
@@ -1593,6 +1593,10 @@ let githubTab = { path: null, url: null, error: null, loading: false, seq: 0 }
 let githubView = { view: null, path: null, shown: false, bounds: null }
 // The GitHub view commands sent so far, each run after the one before.
 let githubQueue = Promise.resolve()
+// The worktree paths whose GitHub item this window opened.
+const githubItems = new Set()
+// The worktree path whose next entry shows its Terminal item, or null.
+let terminalEntry = null
 let prsView = { path: null, el: null, card: '', list: '' }
 // The shown PR page: its main checkout path, its PR number, its element, the HTML of its parts, and the error of the last failed show of its GitHub view.
 let prPageView = { path: null, number: null, el: null, card: '', bar: '', view: '', error: null }
@@ -2459,20 +2463,41 @@ function pageCardHtml(path, found) {
   return missingWorktreeCardHtml(path ?? '')
 }
 
-// Returns true when the bar of the worktree at `path` has the GitHub item: in the app, on a configured main or linked checkout.
+// Returns true when the worktree at `path` can show the GitHub item: in the app, on a configured main or linked checkout.
 function hasGithubItem(path) {
   return window.__TAURI__ !== undefined && (findWorktree(path) !== null || findRepo(path) !== undefined)
 }
 
-// Returns true when `route` enters the Terminal item of a worktree from another page, and the worktree has the GitHub item and no terminal tab.
-function opensOnGithub(route) {
-  if (route.kind !== 'worktree' || !hasGithubItem(route.path)) return false
-  if ((worktreeTerms.get(route.path)?.tabs.length ?? 0) > 0) return false
-
-  return routePage(parseRoute(shownHash)) !== route.path
+// Returns true when the bar of the worktree at `path` shows the GitHub item: it has one and this window opened it.
+function showsGithubItem(path) {
+  return hasGithubItem(path) && githubItems.has(path)
 }
 
-// Returns the items of the bar of the worktree at `path`: the GitHub item when `path` has one, the Terminal item, then one item per session of `path`, then `selected` when `path` lacks it.
+// Returns true when the worktree at `path` has a terminal tab.
+function hasTerminalTabs(path) {
+  return (worktreeTerms.get(path)?.tabs.length ?? 0) > 0
+}
+
+// Returns the hash of the first session item of the worktree that `route` enters from another page, or null.
+// Returns null when `terminalEntry` names the worktree.
+function sessionEntry(route) {
+  if (route.kind !== 'worktree' || route.path === terminalEntry) return null
+  if (routePage(parseRoute(shownHash)) === route.path) return null
+
+  const first = sessionsOf(route.path)[0]
+  return first === undefined ? null : sessionHref(first)
+}
+
+// Goes to the Terminal item of the worktree at `path`, unless the route shows it.
+function enterTerminalItem(path) {
+  const route = parseRoute(location.hash)
+  if (route.kind === 'worktree' && route.path === path) return
+
+  terminalEntry = path
+  location.hash = worktreeHash(path)
+}
+
+// Returns the items of the bar of the worktree at `path`: the GitHub item when it shows, the Terminal item when `path` has terminal tabs, then one item per session of `path`, then `selected` when `path` lacks it.
 // Returns only the item of `selected` when `path` is null.
 function barItems(path, selected) {
   if (path === null) return [{ hash: sessionHref(selected), session: selected }]
@@ -2480,9 +2505,9 @@ function barItems(path, selected) {
   const sessions = sessionsOf(path)
   if (selected !== null && !sessions.some((session) => session.dir === selected.dir)) sessions.push(selected)
 
-  const terminal = { hash: worktreeHash(path), session: null }
-  const github = hasGithubItem(path) ? [{ hash: githubHash(path), session: null, github: true }] : []
-  return [...github, terminal, ...sessions.map((session) => ({ hash: sessionHref(session), session }))]
+  const terminal = hasTerminalTabs(path) ? [{ hash: worktreeHash(path), session: null }] : []
+  const github = showsGithubItem(path) ? [{ hash: githubHash(path), session: null, github: true }] : []
+  return [...github, ...terminal, ...sessions.map((session) => ({ hash: sessionHref(session), session }))]
 }
 
 // Returns true when `item` is the current bar item: the GitHub item when `github` is true, else the item of `selected`.
@@ -2534,8 +2559,7 @@ function updateWorktreePart(key, id, html) {
   worktreeView[key] = html
 }
 
-// Renders the worktree page of `path` with `session` and its `file` selected, or the GitHub item when `github` is true, or the Terminal item when `session` is null, or only the reason for an unlisted `path` with no tabs and no sessions.
-// A null `path` renders the page of `session` alone.
+// Renders the worktree page of `path` with `session` and its `file` selected, or the GitHub item when `github` is true, or the Terminal item when `session` is null, or only the reason for an unlisted `path` with no tabs and no sessions.// A null `path` renders the page of `session` alone.
 function renderWorktreePage(path, session, file, github = false) {
   const found = findWorktree(path)
   const terms = worktreeTerms.get(path)
@@ -2913,13 +2937,14 @@ function failPrView(shown, err) {
 }
 
 // Opens the worktree in the tool of the clicked card button, in its own window, in a new review tab, or lazygit in a new tab, or the Terminal item with a lazygit tab when a session item shows.
-// Refreshes the branch for the Refresh branch button. Dismisses the notification for the red-dot button.
+// Goes to the GitHub item on Cmd+click of the GitHub button. Refreshes the branch for the Refresh branch button. Dismisses the notification for the red-dot button.
 function onWorktreeCardAction(event) {
   const button = event.target.closest('button[data-action]')
   if (!button) return
 
   const path = worktreeView.path
-  if (button.dataset.action === 'detach') detachWorktree()
+  if (button.dataset.action === 'github' && event.metaKey && hasGithubItem(path)) location.hash = githubHash(path)
+  else if (button.dataset.action === 'detach') detachWorktree()
   else if (button.dataset.action === 'refresh-branch') refreshBranch(path)
   else if (button.dataset.action === 'dismiss') dismissNotification(path)
   else if (button.dataset.action === 'review' && worktreeView.item === null) startReview(path)
@@ -4774,10 +4799,13 @@ function moveJumpSelection(step) {
 }
 
 // Closes the pop-up and opens the page of `row` in its own app window for `newWindow` or a standalone window, else in this window.
+// A row of the Terminals tab opens on the Terminal item.
 function openJumpRow(row, newWindow) {
+  const terminals = jump?.tab === 'terminals'
   closeJump()
 
   if (window.__TAURI__ !== undefined && (newWindow || standaloneRoot !== null)) return openWindow(row.hash)
+  if (terminals) return enterTerminalItem(row.path)
   location.hash = row.hash
 }
 
@@ -5443,9 +5471,7 @@ function showWorktreeProgram(path, program) {
 
 // Goes to the worktree page of `path` and shows a tab running `program` there.
 function openWorktree(path, program) {
-  const route = parseRoute(location.hash)
-  if (route.kind !== 'worktree' || route.path !== path) location.hash = worktreeHash(path)
-
+  enterTerminalItem(path)
   showWorktreeProgram(path, program)
 }
 
@@ -5466,9 +5492,7 @@ function reviewTabName(path) {
 
 // Goes to the worktree page of `path` and opens a review tab there.
 function startReview(path) {
-  const route = parseRoute(location.hash)
-  if (route.kind !== 'worktree' || route.path !== path) location.hash = worktreeHash(path)
-
+  enterTerminalItem(path)
   openWorktreeTerminal(path, 'review')
 }
 
@@ -5609,7 +5633,8 @@ function stepWorktreeTerminal(path, step) {
   return true
 }
 
-// Goes to the bar item `step` places after the selected item of the shown worktree page, wrapping around the ends. Returns false when no worktree page shows.
+// Goes to the bar item `step` places after the selected item of the shown worktree page, wrapping around the ends.
+// Goes to the first item for a forward step, and to the last for a backward step, when no item is selected. Returns false when no worktree page shows.
 function stepBarItem(step) {
   if (worktreeView.el === null || worktreeView.el !== $('page').firstElementChild) return false
 
@@ -5617,7 +5642,10 @@ function stepBarItem(step) {
   const selected = state.sessions.find((session) => session.dir === worktreeView.item) ?? null
   const items = barItems(worktreeView.path, selected)
   const index = items.findIndex((item) => isCurrentItem(item, selected, github))
-  if (items.length > 1) location.hash = items[(index + step + items.length) % items.length].hash
+
+  const start = index === -1 && step > 0 ? -1 : index === -1 ? items.length : index
+  const next = (start + step + items.length) % items.length
+  if (items.length > 0 && next !== index) location.hash = items[next].hash
   return true
 }
 
@@ -6126,8 +6154,9 @@ function renderAlert() {
 }
 
 // Shows the page of the route and syncs the window title. While the editor is open, shows only the edited file.
-// A route that opens a worktree on its Terminal item goes to its GitHub item instead when `opensOnGithub` says so.
 // A route to a PR page goes to the worktree that holds its PR, when one does: to its GitHub item when it has one, else to its Terminal item.
+// A route that enters a worktree on its Terminal item goes to its first session item instead when `sessionEntry` names one.
+// A route to a GitHub item adds it to the bar of its worktree.
 // A route off the Terminal item parks the shown worktree terminal. A route off the Terminal item of the edited tab name drops the edit.
 // A route off a GitHub item and off a PR page hides the GitHub view.
 // A route into a worktree page records its origin. A route into a PR page from its PRs page keeps the PRs filter.
@@ -6139,16 +6168,19 @@ function render() {
 
   let route = parseRoute(location.hash)
   if (editing !== null && !routeShows(route, editing)) return
-  if (opensOnGithub(route)) {
-    location.replace(githubHash(route.path))
-    route = parseRoute(location.hash)
-  }
-
   const holder = route.kind === 'pr' ? prPageHolder(route) : null
   if (holder !== null) {
     location.replace(hasGithubItem(holder) ? githubHash(holder) : worktreeHash(holder))
     route = parseRoute(location.hash)
   }
+
+  const entry = sessionEntry(route)
+  terminalEntry = null
+  if (entry !== null) {
+    location.replace(entry)
+    route = parseRoute(location.hash)
+  }
+  if (route.kind === 'github' && hasGithubItem(route.path)) githubItems.add(route.path)
 
   if (route.kind !== 'worktree') parkWorktreeTerminal()
   if (!routeShowsGithub(route)) hideGithubView()
