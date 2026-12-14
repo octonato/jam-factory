@@ -22,6 +22,7 @@ use crate::filter::{Filter, Typed, pr_matches, row_matches};
 use crate::help::Help;
 use crate::hidden::Hidden;
 use crate::model::Pr;
+use crate::rex;
 
 /// A pane of the TUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -43,6 +44,8 @@ pub enum Action {
     },
     /// Runs lazygit in `worktree`.
     Lazygit { worktree: String },
+    /// Opens a Rex floating shell labelled `label` in `folder`.
+    Float { label: String, folder: String },
     /// Opens the Rex session of `row`, labelled with `author`.
     Rex { author: String, row: Box<Row> },
     /// Runs `claude /jam:review` in a new tab of the Rex session of `row`, labelled with `author`.
@@ -69,7 +72,7 @@ pub enum Action {
         pr: Box<Pr>,
         review: bool,
     },
-    /// Creates a worktree and opens its Rex session.
+    /// Creates a worktree.
     NewWorktree(NewWorktree),
     /// Lists the PRs of every repo now.
     RefreshPrs,
@@ -79,13 +82,12 @@ pub enum Action {
     Quit,
 }
 
-/// The worktree `name` to create in the main checkout `main` of `org/repo`, on a branch of `author`.
+/// The worktree `name` to create in the main checkout `main` of `org/repo`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewWorktree {
     pub main: String,
     pub org: String,
     pub repo: String,
-    pub author: String,
     pub name: String,
 }
 
@@ -520,7 +522,8 @@ impl App {
         }
     }
 
-    /// Applies `code` with `modifiers` on the main line of `repo`: `Enter` opens its PRs modal, `t` asks for the name of a new worktree, and `o` opens the repo on GitHub.
+    /// Applies `code` with `modifiers` on the main line of `repo`: `Enter` opens its PRs modal, `t` asks for the name of a new worktree,
+    /// `f` opens a Rex floating shell in the main checkout, and `o` opens the repo on GitHub.
     fn main_action(
         &mut self,
         repo: &RepoRow,
@@ -540,12 +543,17 @@ impl App {
                     filter: None,
                 });
             }
+            KeyCode::Char('f') => {
+                return Some(Action::Float {
+                    label: repo.repo.clone(),
+                    folder: repo.main.clone(),
+                });
+            }
             KeyCode::Char('t') => {
                 self.dialog = Some(Dialog::NewWorktree(NewWorktree {
                     main: repo.main.clone(),
                     org: repo.org.clone(),
                     repo: repo.repo.clone(),
-                    author: self.user.clone(),
                     name: String::new(),
                 }));
             }
@@ -571,6 +579,10 @@ impl App {
                 worktree,
             }),
             KeyCode::Char('g') => Some(Action::Lazygit { worktree }),
+            KeyCode::Char('f') => Some(Action::Float {
+                label: rex::last_segment(&row.branch).to_string(),
+                folder: worktree,
+            }),
             KeyCode::Char('o') if command => self.pr_action(&row),
             KeyCode::Char('o') if option => Some(Action::Page { worktree }),
             KeyCode::Char('o') => Some(Action::Board { worktree }),
@@ -1229,6 +1241,20 @@ mod tests {
     }
 
     #[test]
+    fn f_on_a_main_line_opens_a_floating_shell_in_the_main_checkout() {
+        let mut app = app(with_repo(board(&[], &[]), None));
+        app.key(press(Char('2')));
+
+        assert_eq!(
+            app.key(press(Char('f'))),
+            Some(Action::Float {
+                label: "r".to_string(),
+                folder: MAIN.to_string(),
+            })
+        );
+    }
+
+    #[test]
     fn t_on_a_main_line_asks_for_a_name_and_enter_creates_the_worktree() {
         let mut app = app(with_repo(board(&[], &[]), None));
         app.key(press(Char('2')));
@@ -1239,7 +1265,6 @@ mod tests {
             main: MAIN.to_string(),
             org: "o".to_string(),
             repo: "r".to_string(),
-            author: USER.to_string(),
             name: name.to_string(),
         };
 
@@ -1424,6 +1449,13 @@ mod tests {
             app.key(press(Char('g'))),
             Some(Action::Lazygit {
                 worktree: worktree("a"),
+            })
+        );
+        assert_eq!(
+            app.key(press(Char('f'))),
+            Some(Action::Float {
+                label: "a".to_string(),
+                folder: worktree("a"),
             })
         );
         assert_eq!(

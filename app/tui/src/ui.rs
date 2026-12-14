@@ -33,10 +33,11 @@ use crate::help::{self, Help};
 use crate::model::{Ci, Pr};
 
 /// The keys the footer lists on a worktree row, with their labels.
-const KEYS: [(&str, &str); 14] = [
+const KEYS: [(&str, &str); 15] = [
     ("z", "zed"),
     ("i", "intellij"),
     ("g", "lazygit"),
+    ("f", "float"),
     ("o", "board"),
     ("r", "review"),
     ("R", "refresh"),
@@ -51,9 +52,10 @@ const KEYS: [(&str, &str); 14] = [
 ];
 
 /// The keys the footer lists on a main line, with their labels.
-const MAIN_KEYS: [(&str, &str); 7] = [
+const MAIN_KEYS: [(&str, &str); 8] = [
     ("enter", "PRs"),
     ("t", "worktree"),
+    ("f", "float"),
     ("o", "github"),
     ("H", "hidden"),
     ("⌘r", "reload"),
@@ -857,7 +859,7 @@ mod tests {
     use crate::hidden::Hidden;
     use crate::model::{Review, WorktreeStats};
 
-    const KEY_LIST: &str = "zed: z | intellij: i | lazygit: g | board: o | review: r | refresh: R | delete: d | hide: h | hidden: H | dismiss: esc | reload: ⌘r | filter: / | help: ? | quit: q";
+    const KEY_LIST: &str = "zed: z | intellij: i | lazygit: g | float: f | board: o | review: r | refresh: R | delete: d | hide: h | hidden: H | dismiss: esc | reload: ⌘r | filter: / | help: ? | quit: q";
 
     const QUIT_TEXT: &str = " Quit jam-board?  Confirm (q), Cancel (n/Esc) ";
 
@@ -1674,7 +1676,7 @@ mod tests {
 
         assert!(
             footer.contains(
-                "PRs: enter | worktree: t | github: o | hidden: H | reload: ⌘r | help: ? | quit: q"
+                "PRs: enter | worktree: t | float: f | github: o | hidden: H | reload: ⌘r | help: ? | quit: q"
             ),
             "{footer}"
         );
@@ -1983,7 +1985,7 @@ mod tests {
         let mut app = app(Some(board()));
         app.key(press(KeyCode::Char('?')));
 
-        let screen = render_sized(&app, 140, 40);
+        let screen = render_sized(&app, 140, 42);
 
         let zed = column(line_with(&screen, "Open in Zed"), "Open in Zed");
         let quit = column(line_with(&screen, "Quit, after"), "Quit, after");

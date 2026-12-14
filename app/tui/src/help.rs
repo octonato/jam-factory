@@ -41,6 +41,7 @@ pub const SECTIONS: [Section; 5] = [
             ("z", "Open in Zed"),
             ("i", "Open in IntelliJ"),
             ("g", "Run lazygit"),
+            ("f", "Open a shell in it, in a Rex floating pane"),
             ("o ⌘enter", "Open in Jam Board Desktop"),
             ("⌘o", "Open its PR on GitHub"),
             ("⌥o", "Open its page in the browser"),
@@ -57,6 +58,10 @@ pub const SECTIONS: [Section; 5] = [
         keys: &[
             ("enter", "Open the PRs modal"),
             ("t", "Create a worktree"),
+            (
+                "f",
+                "Open a shell in the main checkout, in a Rex floating pane",
+            ),
             ("o", "Open the repo on GitHub"),
             ("H", "Show or hide the hidden worktrees"),
         ],
@@ -127,7 +132,7 @@ mod tests {
 
     #[test]
     fn line_count_holds_titles_keys_and_blank_lines() {
-        assert_eq!(line_count(), 34 + 5 + 4);
+        assert_eq!(line_count(), 36 + 5 + 4);
     }
 
     #[test]

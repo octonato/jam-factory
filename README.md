@@ -302,7 +302,7 @@ Then invoke the factory with a description: `/jam:take Add rate limiting` in Cla
 
 ### Rex session templates
 
-Jam Board TUI can create reusable Rex layouts when you press Enter on a worktree, create a worktree, check out a PR or start a review. Set `rexTemplate` on each repo that uses the file. The configured main checkout selects the template; every terminal starts in the selected worktree's root. These two repos share the same template, even though their checkouts live in different folders:
+Jam Board TUI can create reusable Rex layouts when you press Enter on a worktree, check out a PR or start a review. Set `rexTemplate` on each repo that uses the file. The configured main checkout selects the template; every terminal starts in the selected worktree's root. These two repos share the same template, even though their checkouts live in different folders:
 
 ```json
 {

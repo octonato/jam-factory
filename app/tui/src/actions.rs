@@ -32,15 +32,18 @@ const REVIEW: [&str; 2] = ["claude", "/jam:review"];
 /// Runs `action` with `api` and `runner`. Does nothing for `Lazygit`, `RefreshPrs`, `SaveHidden` and `Quit`.
 pub fn run(action: &Action, api: &dyn Api, runner: &dyn Runner) -> Result<Outcome, String> {
     let home = std::env::home_dir();
-    run_with_home(action, api, runner, home.as_deref())
+    let block = std::env::var("REX_BLOCK").ok();
+
+    run_with_env(action, api, runner, home.as_deref(), block.as_deref())
 }
 
-/// The supplied home keeps configuration access isolated in recorded-runner tests.
-fn run_with_home(
+/// Runs `action` with the home folder `home` and the Rex block `block` of the TUI.
+fn run_with_env(
     action: &Action,
     api: &dyn Api,
     runner: &dyn Runner,
     home: Option<&Path>,
+    block: Option<&str>,
 ) -> Result<Outcome, String> {
     match action {
         Action::Open { tool, worktree } => api.open(tool, worktree).map(done),
@@ -51,6 +54,9 @@ fn run_with_home(
         Action::Board { worktree } => open_board(runner, worktree).map(done),
         Action::Page { worktree } => open_url(runner, &api.page_url(worktree)).map(done),
         Action::Browse { url } => open_url(runner, url).map(done),
+        Action::Float { label, folder } => {
+            rex::open_floating(runner, block, label, folder).map(done)
+        }
         Action::Rex { author, row } => {
             let (label, window) = session(author, row);
 
@@ -126,19 +132,9 @@ fn run_with_home(
             }
             .map(done)
         }
-        Action::NewWorktree(new) => {
-            let worktree = api.add_worktree(&new.main, &new.name)?;
-            let label = rex::label(&new.author, &new.org, &new.repo, &new.name);
-
-            let context = rex::SessionContext {
-                label: &label,
-                window: &new.name,
-                worktree: &worktree,
-                main: &new.main,
-                home,
-            };
-            rex::open_session(runner, &context).map(done)
-        }
+        Action::NewWorktree(new) => api
+            .add_worktree(&new.main, &new.name)
+            .map(|_| Outcome::Done),
         Action::Lazygit { .. } | Action::RefreshPrs | Action::SaveHidden(_) | Action::Quit => {
             Ok(Outcome::Done)
         }
@@ -182,7 +178,7 @@ mod tests {
 
     fn run(action: &Action, api: &dyn Api, runner: &dyn Runner) -> Result<Outcome, String> {
         let home = tempfile::tempdir().unwrap();
-        run_with_home(action, api, runner, Some(home.path()))
+        run_with_env(action, api, runner, Some(home.path()), Some("b1"))
     }
 
     /// A runner that records its calls. It returns the stdout of the first reply whose key matches an arg.
@@ -593,30 +589,52 @@ mod tests {
     }
 
     #[test]
-    fn new_worktree_opens_the_rex_session_of_its_branch() {
+    fn new_worktree_creates_the_worktree_without_a_rex_session() {
         let api = StubApi::default();
-        let runner = empty_rex();
+        let runner = StubRunner::default();
         let action = Action::NewWorktree(NewWorktree {
             main: "/s/o/r/main".to_string(),
             org: "o".to_string(),
             repo: "r".to_string(),
-            author: "me".to_string(),
             name: "fix".to_string(),
         });
 
         assert_eq!(run(&action, &api, &runner), Ok(Outcome::Done));
 
         assert_eq!(*api.calls.lock().unwrap(), vec!["add /s/o/r/main fix"]);
+        assert!(runner.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn float_opens_a_floating_shell_over_the_window_of_the_tui() {
+        let api = StubApi::default();
+        let runner = StubRunner {
+            replies: vec![
+                ("inspect", r#"{"block":{"window_id":"w1"}}"#),
+                (
+                    "session.new_layer",
+                    r#"{"layer_id":"l1","block_ids":["b2"],"revision":1}"#,
+                ),
+            ],
+            ..StubRunner::default()
+        };
+        let action = Action::Float {
+            label: "feat".to_string(),
+            folder: "/w/feat".to_string(),
+        };
+
+        assert_eq!(run(&action, &api, &runner), Ok(Outcome::Done));
 
         let calls = runner.calls.lock().unwrap();
-        let create: serde_json::Value = serde_json::from_str(&calls[1].1[3]).unwrap();
+        let layer: serde_json::Value = serde_json::from_str(&calls[1].1[5]).unwrap();
 
-        assert_eq!(create["label"], "me@o/r/fix");
-        assert_eq!(create["initial_windows"][0]["window_label"], "fix");
         assert_eq!(
-            create["initial_windows"][0]["layout"]["block"]["options"]["cwd"],
-            "/s/o/r/fix"
+            calls[1].1[..5],
+            ["api", "call", "-s", "b1", "session.new_layer"]
         );
+        assert_eq!(layer["window_id"], "w1");
+        assert_eq!(layer["layout"]["block"]["label"], "feat");
+        assert_eq!(layer["layout"]["block"]["options"]["cwd"], "/w/feat");
     }
 
     #[test]
@@ -695,21 +713,20 @@ mod tests {
             },
             checkout,
             review_checkout,
-            Action::NewWorktree(NewWorktree {
-                main: row.main,
-                org: "o".to_string(),
-                repo: "r".to_string(),
-                author: "me".to_string(),
-                name: "feat".to_string(),
-            }),
         ];
         for action in actions {
             let runner = StubRunner {
                 replies: vec![("session.list", r#"{"sessions":[]}"#)],
                 ..StubRunner::default()
             };
-            let error = run_with_home(&action, &StubApi::default(), &runner, Some(home.path()))
-                .unwrap_err();
+            let error = run_with_env(
+                &action,
+                &StubApi::default(),
+                &runner,
+                Some(home.path()),
+                None,
+            )
+            .unwrap_err();
             assert!(error.contains(template.to_str().unwrap()), "{error}");
             assert_eq!(runner.calls.lock().unwrap().len(), 1);
         }

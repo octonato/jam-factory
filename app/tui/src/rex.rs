@@ -39,6 +39,9 @@ const MACOS: &str = "macos";
 /// The `rex` flag that stops it from starting a missing local server.
 const NO_AUTOSTART: &str = "--autostart=false";
 
+/// The bounds of a floating pane, as `[x, y, w, h]` fractions of its window.
+const FLOATING_BOUNDS: [f64; 4] = [0.1, 0.1, 0.8, 0.8];
+
 /// A Rex ID, given as a string or a number.
 #[derive(Deserialize, serde::Serialize, Debug, Clone, PartialEq)]
 #[serde(untagged)]
@@ -89,6 +92,17 @@ struct CreatedWindow {
 #[derive(Deserialize)]
 struct CreatedLayer {
     block_ids: Vec<Id>,
+}
+
+/// The reply of `rex block inspect`.
+#[derive(Deserialize)]
+struct Inspected {
+    block: InspectedBlock,
+}
+
+#[derive(Deserialize)]
+struct InspectedBlock {
+    window_id: Id,
 }
 
 #[derive(Deserialize)]
@@ -229,6 +243,43 @@ pub fn run_in_session(
     })?;
 
     opened.finish(runner, context.label)
+}
+
+/// Opens a focused floating shell labelled `label` in `folder`, over the Rex window that holds the block `block`.
+pub fn open_floating(
+    runner: &dyn Runner,
+    block: Option<&str>,
+    label: &str,
+    folder: &str,
+) -> Result<(), String> {
+    let block = block.ok_or("Jam Board TUI does not run in Rex")?;
+
+    let inspect = ["block", "inspect", block, "--json"].map(str::to_string);
+    let reply = runner
+        .run("rex", &inspect)
+        .map_err(|error| format!("rex block inspect failed: {error}"))?;
+    let inspected: Inspected = serde_json::from_str(&reply)
+        .map_err(|error| format!("Bad reply to rex block inspect: {error}"))?;
+
+    let _: CreatedLayer = call_in_session(
+        runner,
+        &Id::Text(block.to_string()),
+        "session.new_layer",
+        json!({
+            "window_id": inspected.block.window_id,
+            "bounds": FLOATING_BOUNDS,
+            "focus": true,
+            "layout": {
+                "block": {
+                    "flavor": SHELL,
+                    "label": label,
+                    "options": { "cwd": folder }
+                }
+            }
+        }),
+    )?;
+
+    Ok(())
 }
 
 fn find_or_create_session(
@@ -858,6 +909,66 @@ mod tests {
                 .all(|call| !call.iter().any(|arg| arg.starts_with("--autostart"))),
             "{calls:?}"
         );
+    }
+
+    #[test]
+    fn open_floating_adds_a_focused_shell_layer_to_the_window_of_the_block() {
+        let runner = RecordedRunner::new(vec![
+            Ok(json!({"block": {"block_id": "b1", "window_id": "w7"}})),
+            Ok(json!({"layer_id": "l1", "block_ids": ["b2"], "revision": 3})),
+        ]);
+
+        assert_eq!(
+            open_floating(&runner, Some("b1"), "feat", "/w/feat x"),
+            Ok(())
+        );
+
+        let calls = runner.calls();
+
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(
+            calls[0],
+            words(&["rex", "block", "inspect", "b1", "--json"])
+        );
+        assert_eq!(
+            calls[1][..6],
+            words(&["rex", "api", "call", "-s", "b1", "session.new_layer"])
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&calls[1][6]).unwrap(),
+            json!({
+                "window_id": "w7",
+                "bounds": [0.1, 0.1, 0.8, 0.8],
+                "focus": true,
+                "layout": terminal("feat", "/w/feat x", None)
+            })
+        );
+    }
+
+    #[test]
+    fn open_floating_outside_rex_is_an_error() {
+        let runner = RecordedRunner::new(vec![]);
+
+        assert_eq!(
+            open_floating(&runner, None, "feat", "/w/feat"),
+            Err("Jam Board TUI does not run in Rex".to_string())
+        );
+        assert!(runner.calls().is_empty());
+    }
+
+    #[test]
+    fn open_floating_fails_on_a_bad_inspect_reply() {
+        let runner = RecordedRunner::new(vec![Ok(json!({"block": {}}))]);
+
+        let result = open_floating(&runner, Some("b1"), "feat", "/w/feat");
+
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|error| error.starts_with("Bad reply to rex block inspect: ")),
+            "{result:?}"
+        );
+        assert_eq!(runner.calls().len(), 1);
     }
 
     #[test]
