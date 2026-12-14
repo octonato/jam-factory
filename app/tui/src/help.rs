@@ -38,7 +38,7 @@ pub const SECTIONS: [Section; 5] = [
         title: "Worktree row",
         keys: &[
             ("enter", "Open its Rex session"),
-            ("z", "Open in Zed"),
+            ("e", "Open in Zed"),
             ("i", "Open in IntelliJ"),
             ("g", "Run lazygit"),
             ("f", "Open a shell in it, in a Rex floating pane"),

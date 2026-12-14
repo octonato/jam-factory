@@ -298,7 +298,7 @@ fn arrows_and_row_keys_on_an_empty_narrowed_list_do_nothing() {
 
     app.key(press(Enter));
 
-    for code in [Char('z'), Char('i'), Char('g'), Char('b'), Char('r'), Char('R'), Char('d'), Enter, Up, Down] {
+    for code in [Char('e'), Char('i'), Char('g'), Char('b'), Char('r'), Char('R'), Char('d'), Enter, Up, Down] {
         assert_eq!(app.key(press(code)), None, "{code:?}");
     }
 

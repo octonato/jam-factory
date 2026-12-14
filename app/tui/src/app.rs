@@ -641,7 +641,7 @@ impl App {
         let option = modifiers.contains(KeyModifiers::ALT);
 
         match code {
-            KeyCode::Char('z') => Some(Action::Open {
+            KeyCode::Char('e') => Some(Action::Open {
                 tool: "zed",
                 worktree,
             }),
@@ -1056,7 +1056,7 @@ mod tests {
     /// Asserts that the row keys and the arrows give no action.
     fn assert_no_row_action(app: &mut App) {
         for code in [
-            Char('z'),
+            Char('e'),
             Char('i'),
             Char('g'),
             Char('o'),
@@ -1161,7 +1161,7 @@ mod tests {
         app.key(press(Char('2')));
 
         for code in [
-            Char('z'),
+            Char('e'),
             Char('i'),
             Char('g'),
             Char('r'),
@@ -1221,7 +1221,7 @@ mod tests {
         app.key(press(Char('2')));
         app.key(press(Enter));
 
-        for code in [Down, Char('j'), Char('z'), Char('d'), Char('1'), Char('q')] {
+        for code in [Down, Char('j'), Char('e'), Char('d'), Char('1'), Char('q')] {
             assert_eq!(app.key(press(code)), None, "{code:?}");
         }
 
@@ -1455,7 +1455,7 @@ mod tests {
 
         assert_eq!(app.selected(Pane::Worktrees), Some(1));
         assert_eq!(
-            app.key(press(Char('z'))),
+            app.key(press(Char('e'))),
             Some(Action::Open {
                 tool: "zed",
                 worktree: worktree("b"),
@@ -1469,7 +1469,7 @@ mod tests {
         app.set_board(board(&[], &[]));
 
         assert_eq!(app.selected(Pane::Worktrees), None);
-        assert_eq!(app.key(press(Char('z'))), None);
+        assert_eq!(app.key(press(Char('e'))), None);
     }
 
     #[test]
@@ -1503,7 +1503,7 @@ mod tests {
         let mut app = app(with_repo(board, None));
 
         assert_eq!(
-            app.key(press(Char('z'))),
+            app.key(press(Char('e'))),
             Some(Action::Open {
                 tool: "zed",
                 worktree: worktree("a"),
@@ -1575,7 +1575,7 @@ mod tests {
         app.key(press(Down));
 
         assert_eq!(
-            app.key(press(Char('z'))),
+            app.key(press(Char('e'))),
             Some(Action::Open {
                 tool: "zed",
                 worktree: worktree("b"),
@@ -1962,7 +1962,7 @@ mod tests {
         assert_eq!(app.key(press(Char('?'))), None);
         assert_eq!(app.help(), Some(Help::default()));
 
-        for code in [Char('z'), Enter, Char('q'), Char('d'), Char('2'), Char('?')] {
+        for code in [Char('e'), Enter, Char('q'), Char('d'), Char('2'), Char('?')] {
             assert_eq!(app.key(press(code)), None, "{code:?}");
         }
 
@@ -2032,7 +2032,7 @@ mod tests {
         });
         app.key(press(Char('q')));
 
-        for code in [Char('z'), Enter, Char('r'), Char('d'), Char('2'), Down] {
+        for code in [Char('e'), Enter, Char('r'), Char('d'), Char('2'), Down] {
             assert_eq!(app.key(press(code)), None, "{code:?}");
             assert_eq!(app.dialog(), Some(&Dialog::Quit));
         }
@@ -2111,7 +2111,7 @@ mod tests {
         app.set_action_error("boom".to_string());
 
         for kind in [KeyEventKind::Release, KeyEventKind::Repeat] {
-            for code in [Char('q'), Char('z'), Down] {
+            for code in [Char('q'), Char('e'), Down] {
                 let key = KeyEvent::new_with_kind(code, KeyModifiers::NONE, kind);
                 assert_eq!(app.key(key), None, "{code:?} {kind:?}");
             }
@@ -2341,7 +2341,7 @@ mod tests {
         app.key(press(Enter));
 
         for code in [
-            Char('z'),
+            Char('e'),
             Char('i'),
             Char('g'),
             Char('b'),
