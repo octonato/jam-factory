@@ -146,6 +146,23 @@ fn started_survives_later_writes() {
 }
 
 #[test]
+fn later_writes_keep_the_same_file() {
+    use std::os::unix::fs::MetadataExt;
+
+    let (_tmp, dir) = repo();
+    run(&dir, "idle", INPUT);
+
+    let inode = fs::metadata(dir.join(FILE)).unwrap().ino();
+
+    run(&dir, "working", INPUT);
+    run(&dir, "tool", &tool_input("Bash", "toolu_1"));
+    run(&dir, "done", INPUT);
+
+    assert_eq!(fs::metadata(dir.join(FILE)).unwrap().ino(), inode);
+    assert_eq!(state_file(&dir)["state"], "done");
+}
+
+#[test]
 fn end_deletes_the_file() {
     let (_tmp, dir) = repo();
     run(&dir, "idle", INPUT);

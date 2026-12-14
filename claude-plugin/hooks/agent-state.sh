@@ -110,12 +110,6 @@ if [ -n "$tool" ]; then
   tool_key=",\"tool\":\"$tool\""
 fi
 
-tmp="$file.tmp.$$"
-
-if printf '{"state":"%s","started":"%s","updated":"%s"%s}\n' "$state" "$started" "$now" "$tool_key" >"$tmp"; then
-  mv -f "$tmp" "$file" || rm -f "$tmp"
-else
-  rm -f "$tmp"
-fi
+printf '{"state":"%s","started":"%s","updated":"%s"%s}\n' "$state" "$started" "$now" "$tool_key" >"$file"
 
 exit 0
