@@ -137,8 +137,36 @@ const PR_TITLE_COLUMN: usize = 2;
 /// The index of the added lines column of the PRs modal. The deleted lines column follows it.
 const PR_ADDED_COLUMN: usize = 6;
 
-/// Draws `app` on `frame`. `blink` is whether a working agent mark shows.
-pub fn draw(frame: &mut Frame, app: &App, blink: bool) {
+/// Where a pane sits on the screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PaneHit {
+    /// The whole pane, borders included.
+    pub area: Rect,
+    /// The area of its lines, below the header.
+    pub rows: Rect,
+    /// The index of the first line shown.
+    pub offset: usize,
+}
+
+/// Where the panes sit on the screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Hits {
+    pub worktrees: PaneHit,
+    pub repos: PaneHit,
+}
+
+impl Hits {
+    /// The hit area of `pane`.
+    pub fn pane(&self, pane: Pane) -> &PaneHit {
+        match pane {
+            Pane::Worktrees => &self.worktrees,
+            Pane::Repos => &self.repos,
+        }
+    }
+}
+
+/// Draws `app` on `frame` and gives where the panes sit. `blink` is whether a working agent mark shows.
+pub fn draw(frame: &mut Frame, app: &App, blink: bool) -> Hits {
     let [worktrees, repos, footer] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(repos_height(app)),
@@ -146,8 +174,11 @@ pub fn draw(frame: &mut Frame, app: &App, blink: bool) {
     ])
     .areas(frame.area());
 
-    draw_pane(frame, app, Pane::Worktrees, worktrees, blink);
-    draw_pane(frame, app, Pane::Repos, repos, blink);
+    let hits = Hits {
+        worktrees: draw_pane(frame, app, Pane::Worktrees, worktrees, blink),
+        repos: draw_pane(frame, app, Pane::Repos, repos, blink),
+    };
+
     draw_footer(frame, app, footer);
 
     if let Some(modal) = app.modal() {
@@ -161,6 +192,8 @@ pub fn draw(frame: &mut Frame, app: &App, blink: bool) {
     if let Some(help) = app.help() {
         draw_help(frame, help);
     }
+
+    hits
 }
 
 /// Whether `elapsed` falls in the first half of a `BLINK_CYCLE`.
@@ -180,8 +213,14 @@ fn repos_height(app: &App) -> u16 {
     length(lines + 2)
 }
 
-/// Draws `pane` in `area`: its lines, or its loading or empty text. `blink` is whether a working agent mark shows.
-fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect, blink: bool) {
+/// Draws `pane` in `area`: its lines, or its loading or empty text, and gives where the pane and its lines sit.
+/// `blink` is whether a working agent mark shows.
+fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect, blink: bool) -> PaneHit {
+    let whole = area;
+    let none = PaneHit {
+        area: whole,
+        ..PaneHit::default()
+    };
     let focused = app.focus() == pane;
 
     let block = frame_block(focused)
@@ -198,7 +237,8 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect, blink: bool) 
 
     if app.board().is_none() {
         draw_text(frame, block, "Loading…", area);
-        return;
+
+        return none;
     }
 
     let filter = match pane {
@@ -211,7 +251,8 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect, blink: bool) 
 
     if items.is_empty() {
         draw_text(frame, block, empty(pane, filter.is_some()), area);
-        return;
+
+        return none;
     }
 
     let table = match pane {
@@ -232,7 +273,13 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect, blink: bool) 
         },
     };
 
-    draw_table(frame, block, table, app.selected(pane), focused, area);
+    let (rows, offset) = draw_table(frame, block, table, app.selected(pane), focused, area);
+
+    PaneHit {
+        area: whole,
+        rows,
+        offset,
+    }
 }
 
 /// The header and the cells of a table, with the column that fills the free width, if any.
@@ -243,6 +290,7 @@ struct Lines {
 }
 
 /// Draws the table `lines` in `block`, with the row `selected` on a dark gray background when `focused`, else in bold.
+/// Gives the area of the lines and the index of the first line shown.
 fn draw_table(
     frame: &mut Frame,
     block: Block,
@@ -250,8 +298,14 @@ fn draw_table(
     selected: Option<usize>,
     focused: bool,
     area: Rect,
-) {
+) -> (Rect, usize) {
     let widths = widths(&lines.header, &lines.cells, lines.fill);
+    let inner = block.inner(area);
+    let rows = Rect {
+        y: inner.y.saturating_add(1),
+        height: inner.height.saturating_sub(1),
+        ..inner
+    };
 
     let highlight = if focused {
         Style::new().bg(SELECTED)
@@ -268,6 +322,8 @@ fn draw_table(
     let mut state = TableState::default().with_selected(selected);
 
     frame.render_stateful_widget(table, area, &mut state);
+
+    (rows, state.offset())
 }
 
 /// The header of `texts`, with the columns where `right` holds aligned on the right.
@@ -851,9 +907,10 @@ mod tests {
     use ratatui::buffer::{Buffer, Cell};
 
     use std::collections::HashSet;
+    use std::time::Instant;
 
     use super::*;
-    use crate::app::Outcome;
+    use crate::app::{Action, Outcome};
     use crate::board::Board;
     use crate::branch::Reset;
     use crate::hidden::Hidden;
@@ -874,7 +931,11 @@ mod tests {
     /// The 140×32 screen buffer that shows `app`, with working agent marks shown.
     fn buffer(app: &App) -> Buffer {
         let mut terminal = Terminal::new(TestBackend::new(140, 32)).unwrap();
-        terminal.draw(|frame| draw(frame, app, true)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(frame, app, true);
+            })
+            .unwrap();
 
         terminal.backend().buffer().clone()
     }
@@ -1944,9 +2005,147 @@ mod tests {
     /// The `width`×`height` screen lines that show `app`, with working agent marks shown.
     fn render_sized(app: &App, width: u16, height: u16) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|frame| draw(frame, app, true)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(frame, app, true);
+            })
+            .unwrap();
 
         cell_lines(terminal.backend().buffer()).map(text).collect()
+    }
+
+    /// Draws `app`, then left-clicks the first character of `target` at `now`.
+    fn click_on(app: &mut App, target: &str, now: Instant) -> Option<Action> {
+        let mut terminal = Terminal::new(TestBackend::new(140, 32)).unwrap();
+        let mut hits = Hits::default();
+
+        terminal
+            .draw(|frame| hits = draw(frame, app, true))
+            .unwrap();
+
+        let screen: Vec<String> = cell_lines(terminal.backend().buffer()).map(text).collect();
+        let row = index_of(&screen, target);
+        let column = column(&screen[row], target).unwrap();
+
+        app.set_hits(hits);
+        app.click(
+            u16::try_from(column).unwrap(),
+            u16::try_from(row).unwrap(),
+            now,
+        )
+    }
+
+    #[test]
+    fn clicking_a_worktree_row_selects_it() {
+        let mut app = app(Some(board()));
+
+        assert_eq!(click_on(&mut app, "fix-footer", Instant::now()), None);
+
+        let selected = selected_lines(&app);
+        assert_eq!(selected.len(), 1, "{selected:#?}");
+        assert!(selected[0].contains("fix-footer"), "{}", selected[0]);
+    }
+
+    #[test]
+    fn clicking_a_main_line_selects_it() {
+        let mut app = app(Some(board()));
+
+        assert_eq!(click_on(&mut app, "acme/gateway", Instant::now()), None);
+
+        let selected = selected_lines(&app);
+        assert_eq!(selected.len(), 1, "{selected:#?}");
+        assert!(selected[0].contains("acme/gateway"), "{}", selected[0]);
+    }
+
+    #[test]
+    fn clicking_the_other_pane_focuses_it() {
+        let mut app = app(Some(board()));
+        let mut terminal = Terminal::new(TestBackend::new(140, 32)).unwrap();
+        let mut hits = Hits::default();
+
+        terminal
+            .draw(|frame| hits = draw(frame, &app, true))
+            .unwrap();
+
+        assert_eq!(app.focus(), Pane::Worktrees);
+
+        app.set_hits(hits);
+        app.click(hits.repos.area.x + 2, hits.repos.area.y, Instant::now());
+
+        assert_eq!(app.focus(), Pane::Repos);
+    }
+
+    #[test]
+    fn a_double_click_acts_like_enter() {
+        let mut app = app(Some(board()));
+        let first = Instant::now();
+
+        assert_eq!(click_on(&mut app, "fix-footer", first), None);
+
+        let action = click_on(&mut app, "fix-footer", first + Duration::from_millis(100));
+        assert!(matches!(action, Some(Action::Rex { .. })), "{action:?}");
+
+        assert_eq!(
+            click_on(&mut app, "fix-footer", first + Duration::from_millis(200)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_double_click_on_a_main_line_opens_its_prs() {
+        let mut app = app(Some(board()));
+        let first = Instant::now();
+
+        click_on(&mut app, "acme/gateway", first);
+        click_on(&mut app, "acme/gateway", first + Duration::from_millis(100));
+
+        assert!(app.modal().is_some());
+    }
+
+    #[test]
+    fn two_slow_clicks_or_clicks_on_two_rows_are_no_double_click() {
+        let mut app = app(Some(board()));
+        let first = Instant::now();
+
+        click_on(&mut app, "fix-footer", first);
+
+        assert_eq!(
+            click_on(&mut app, "fix-footer", first + Duration::from_secs(2)),
+            None
+        );
+        assert_eq!(
+            click_on(&mut app, "retry-budget", first + Duration::from_secs(2)),
+            None
+        );
+        assert_eq!(
+            click_on(&mut app, "fix-footer", first + Duration::from_secs(2)),
+            None
+        );
+    }
+
+    #[test]
+    fn clicks_do_nothing_while_a_popup_is_open() {
+        let mut app = app(Some(board()));
+        let mut terminal = Terminal::new(TestBackend::new(140, 32)).unwrap();
+        let mut hits = Hits::default();
+
+        terminal
+            .draw(|frame| hits = draw(frame, &app, true))
+            .unwrap();
+
+        app.set_hits(hits);
+        app.key(press(KeyCode::Char('?')));
+
+        let first = Instant::now();
+        let (column, row) = (hits.worktrees.rows.x, hits.worktrees.rows.y + 1);
+
+        assert_eq!(app.click(column, row, first), None);
+        assert_eq!(
+            app.click(column, row, first + Duration::from_millis(100)),
+            None
+        );
+        assert!(app.help().is_some());
+        assert_eq!(app.selected(Pane::Worktrees), Some(1));
     }
 
     #[test]

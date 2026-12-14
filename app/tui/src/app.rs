@@ -14,7 +14,10 @@
 
 //! The state of the TUI.
 
+use std::time::{Duration, Instant};
+
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::layout::Position;
 
 use crate::board::{Board, Item, RepoRow, Row};
 use crate::branch::Reset;
@@ -23,6 +26,10 @@ use crate::help::Help;
 use crate::hidden::Hidden;
 use crate::model::Pr;
 use crate::rex;
+use crate::ui::Hits;
+
+/// The longest time between two clicks on the same line that make a double click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// A pane of the TUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -192,6 +199,10 @@ pub struct App {
     notice: Option<String>,
     hidden: Hidden,
     worktree_filter: Option<Filter>,
+    /// Where the panes sat in the last drawn frame.
+    hits: Hits,
+    /// The pane, the line and the time of the last click on a line.
+    last_click: Option<(Pane, usize, Instant)>,
 }
 
 impl App {
@@ -277,6 +288,66 @@ impl App {
     /// Sets the height of the last drawn frame.
     pub fn set_height(&mut self, height: u16) {
         self.height = height;
+    }
+
+    /// Sets where the panes sat in the last drawn frame.
+    pub fn set_hits(&mut self, hits: Hits) {
+        self.hits = hits;
+    }
+
+    /// Applies a left click at `column` and `row` made at `now`. It focuses the pane under the click and selects the line.
+    /// A second click on the same line within `DOUBLE_CLICK` gives the action of `Enter`.
+    /// Clicks do nothing while the help page, a dialog, the PRs modal or a filter in typing mode is open.
+    pub fn click(&mut self, column: u16, row: u16, now: Instant) -> Option<Action> {
+        if self.help.is_some() || self.dialog.is_some() || self.modal.is_some() || self.typing() {
+            return None;
+        }
+
+        self.poll_error = None;
+        self.action_error = None;
+        self.notice = None;
+
+        let position = Position::new(column, row);
+        let pane = [Pane::Worktrees, Pane::Repos]
+            .into_iter()
+            .find(|pane| self.hits.pane(*pane).area.contains(position))?;
+
+        self.focus = pane;
+
+        let hit = *self.hits.pane(pane);
+        let index = hit
+            .rows
+            .contains(position)
+            .then(|| hit.offset + usize::from(row - hit.rows.y));
+        let board = self.board.as_ref()?;
+        let items = items(board, pane, &self.hidden, self.worktree_filter.as_ref());
+
+        let Some(index) = index.filter(|index| *index < items.len()) else {
+            self.last_click = None;
+
+            return None;
+        };
+
+        let selection = select(&items, index);
+
+        match pane {
+            Pane::Worktrees => self.worktrees = Some(selection),
+            Pane::Repos => self.repos = Some(selection),
+        }
+
+        let double = self.last_click.is_some_and(|(last_pane, last_index, at)| {
+            last_pane == pane && last_index == index && now.duration_since(at) <= DOUBLE_CLICK
+        });
+
+        if !double {
+            self.last_click = Some((pane, index, now));
+
+            return None;
+        }
+
+        self.last_click = None;
+
+        self.item_action(KeyCode::Enter, KeyModifiers::NONE)
     }
 
     /// The error the footer shows.

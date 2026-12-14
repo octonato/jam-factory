@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 
 use crossterm::cursor::Show;
 use crossterm::event::{
-    self, Event, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-    PushKeyboardEnhancementFlags,
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyboardEnhancementFlags, MouseButton,
+    MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
@@ -43,7 +43,7 @@ use crate::poll;
 use crate::refresh::{self, Refresher};
 use crate::runner::SystemRunner;
 use crate::stats::{self, StatsRequest};
-use crate::ui;
+use crate::ui::{self, Hits};
 
 /// The longest wait for a key before the UI applies worker updates.
 const KEY_WAIT: Duration = Duration::from_millis(250);
@@ -87,10 +87,10 @@ fn open_terminal() -> Result<DefaultTerminal, String> {
     Terminal::new(CrosstermBackend::new(io::stdout())).map_err(failed)
 }
 
-/// Enters raw mode and the alternate screen. Turns on the kitty keyboard protocol when the terminal supports it.
+/// Enters raw mode and the alternate screen and captures the mouse. Turns on the kitty keyboard protocol when the terminal supports it.
 fn enter() -> io::Result<()> {
     terminal::enable_raw_mode()?;
-    execute!(io::stdout(), EnterAlternateScreen)?;
+    execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
 
     if terminal::supports_keyboard_enhancement().unwrap_or(false) {
         let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
@@ -102,7 +102,7 @@ fn enter() -> io::Result<()> {
     Ok(())
 }
 
-/// Turns off the kitty keyboard protocol, leaves raw mode and the alternate screen, and shows the cursor.
+/// Turns off the kitty keyboard protocol and the mouse capture, leaves raw mode and the alternate screen, and shows the cursor.
 fn leave() -> io::Result<()> {
     let keys = if ENHANCED_KEYS.swap(false, Ordering::SeqCst) {
         execute!(io::stdout(), PopKeyboardEnhancementFlags)
@@ -110,7 +110,12 @@ fn leave() -> io::Result<()> {
         Ok(())
     };
     let raw = terminal::disable_raw_mode();
-    let screen = execute!(io::stdout(), LeaveAlternateScreen, Show);
+    let screen = execute!(
+        io::stdout(),
+        DisableMouseCapture,
+        LeaveAlternateScreen,
+        Show
+    );
 
     keys.and(raw).and(screen)
 }
@@ -151,16 +156,15 @@ fn event_loop(
             results.try_iter(),
         );
 
+        let mut hits = Hits::default();
         let frame = terminal
-            .draw(|frame| ui::draw(frame, &app, ui::blink_on(start.elapsed())))
+            .draw(|frame| hits = ui::draw(frame, &app, ui::blink_on(start.elapsed())))
             .map_err(failed)?;
 
         app.set_height(frame.area.height);
+        app.set_hits(hits);
 
-        if event::poll(KEY_WAIT).map_err(failed)?
-            && let Event::Key(key) = event::read().map_err(failed)?
-            && let Some(action) = app.key(key)
-        {
+        if let Some(action) = next_action(&mut app)? {
             match action {
                 Action::Quit => return Ok(()),
                 Action::RefreshPrs => {
@@ -184,6 +188,26 @@ fn event_loop(
             }
         }
     }
+}
+
+/// Waits up to `KEY_WAIT` for a key or a left click, applies it to `app` and gives the action it asks for.
+fn next_action(app: &mut App) -> Result<Option<Action>, String> {
+    if !event::poll(KEY_WAIT).map_err(failed)? {
+        return Ok(None);
+    }
+
+    let action = match event::read().map_err(failed)? {
+        Event::Key(key) => app.key(key),
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            ..
+        }) => app.click(column, row, Instant::now()),
+        _ => None,
+    };
+
+    Ok(action)
 }
 
 /// The state of the TUI of `user`, with the hidden worktrees of `hidden_file`. A read failure goes to the footer.
