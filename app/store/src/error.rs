@@ -45,7 +45,7 @@ pub enum StoreError {
     #[error("{0}")]
     BadJson(String),
 
-    /// A journal file holds a broken marker.
+    /// A journal file holds a broken frontmatter index.
     #[error("{0}")]
     BadJournal(String),
 
@@ -111,7 +111,7 @@ mod tests {
             StoreError::ManyMatches,
             StoreError::BadName("bad".to_string()),
             StoreError::BadJson("broken".to_string()),
-            StoreError::BadJournal("no end marker".to_string()),
+            StoreError::BadJournal("no closing line".to_string()),
             StoreError::Io("disk".to_string()),
         ];
 

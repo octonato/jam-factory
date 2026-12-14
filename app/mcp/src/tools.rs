@@ -589,7 +589,7 @@ impl FactoryServer {
     }
 
     #[tool(
-        description = "Opens or updates the session's block in the agent journal under `{root}/{org}/_journal/`. The block stays in the agent journal of the day the session started. A write on a later day also adds a stub to that day's agent journal, once per day. `title` and `request` apply when the block opens. `links` adds GitHub issue or PR URLs once. `discussion` appends bullets. `deferred: true` rebuilds Deferred from `deferred.md`. Fails with `not_found` for an unknown session and `bad_journal` when a journal file has a broken marker."
+        description = "Opens or updates the session's block in the agent journal under `{root}/{org}/_journal/`. The block stays in the agent journal of the day the session started. A write on a later day also adds a stub to that day's agent journal, once per day. `title` and `request` apply when the block opens. `links` adds GitHub issue or PR URLs once. `discussion` appends bullets. `deferred: true` rebuilds Deferred from `deferred.md`. Fails with `not_found` for an unknown session and `bad_journal` when a journal file has a broken frontmatter index."
     )]
     async fn journal_agent(
         &self,
@@ -1312,13 +1312,15 @@ Clients cannot tell when to retry.
 
         let text = journal_file(home.path(), &written["dev"]);
         let line = " · **foo** `rate-limit` · Added per-tenant rate limiting. [acme/foo#42](https://github.com/acme/foo/pull/42) · [agent log](";
-        let marker = format!(
-            " <!-- jam:dev foo/rate-limit/{} -->\n",
+        let key = format!(
+            "\n    foo/rate-limit/{}: ",
             session["session"].as_str().unwrap()
         );
 
         assert!(text.contains(line), "{text}");
-        assert!(text.ends_with(&marker), "{text}");
+        assert!(text.contains(&key), "{text}");
+        assert!(text.ends_with("·%20rate-limit)\n"), "{text}");
+        assert!(!text.contains("<!--"), "{text}");
     }
 
     #[tokio::test]
@@ -1340,10 +1342,10 @@ Clients cannot tell when to retry.
 
         for round in [1, 2] {
             let line = format!(" · **foo** `rate-limit` · Reviewed round {round}. · [agent log](");
-            let marker = format!(" <!-- jam:dev foo/rate-limit/{id} round-{round} -->\n");
+            let key = format!("\n    foo/rate-limit/{id} round-{round}: ");
 
             assert!(text.contains(&line), "{text}");
-            assert!(text.contains(&marker), "{text}");
+            assert!(text.contains(&key), "{text}");
         }
     }
 

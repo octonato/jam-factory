@@ -19,7 +19,7 @@ use chrono::NaiveDate;
 use crate::journal::JournalState;
 use crate::journal::day::{Kind, anchor, rel_link, session_link};
 use crate::journal::deferred::{Deferred, issue_url};
-use crate::journal::markers::{BlockTag, END_MARKER, dev_marker, session_key, start_marker};
+use crate::journal::index::ENTRY_END;
 
 const GITHUB: &str = "https://github.com/";
 const BUILD_FLOW: &str = "build";
@@ -65,20 +65,16 @@ pub fn link_label(url: &str) -> String {
     github_ref(url).unwrap_or_else(|| url.to_string())
 }
 
-/// Returns the agent block of a session, from its start marker through its end marker.
+/// Returns the agent block of a session, from its heading line through its `---` line.
 pub fn agent_block(b: &AgentBlock) -> String {
     let state = b.state;
     let heading = heading(b.repo, b.branch, &state.title);
-    let key = session_key(b.repo, b.branch, b.session);
 
-    let mut sections = vec![
-        format!("{}\n## {heading}", start_marker(BlockTag::Entry, &key)),
-        meta_lines(b).join("\n"),
-    ];
+    let mut sections = vec![format!("## {heading}"), meta_lines(b).join("\n")];
 
     let request = state.request.as_deref().map(one_line);
 
-    if let Some(request) = request.filter(|r| !r.is_empty()) {
+    if let Some(request) = request.filter(|r| !r.is_empty() && r != ENTRY_END) {
         sections.push(request);
     }
 
@@ -90,26 +86,23 @@ pub fn agent_block(b: &AgentBlock) -> String {
         sections.push(deferred(b.github, &state.deferred));
     }
 
-    sections.push(format!("---\n{END_MARKER}"));
+    sections.push(ENTRY_END.to_string());
 
     format!("{}\n", sections.join("\n\n"))
 }
 
-/// Returns the stub block of the session `key` that links the agent journal of `today` to the block of `heading` on `block_day`.
-pub fn stub(org: &str, today: NaiveDate, block_day: NaiveDate, key: &str, heading: &str) -> String {
+/// Returns the stub line that links the agent journal of `today` to the block of `heading` on `block_day`.
+pub fn stub(org: &str, today: NaiveDate, block_day: NaiveDate, heading: &str) -> String {
     let link = format!(
         "{}{}",
         rel_link(today, block_day, org, Kind::Agent),
         anchor(heading)
     );
 
-    format!(
-        "{}\n- {heading}, continued → [{block_day}]({link})\n{END_MARKER}\n",
-        start_marker(BlockTag::Stub, key)
-    )
+    format!("- {heading}, continued → [{block_day}]({link})\n")
 }
 
-/// Returns the dev line of the dev key `key`, without a line ending.
+/// Returns the dev line of a session, without a line ending.
 #[allow(clippy::too_many_arguments)]
 pub fn dev_line(
     org: &str,
@@ -121,7 +114,6 @@ pub fn dev_line(
     links: &[String],
     block_day: NaiveDate,
     heading: &str,
-    key: &str,
 ) -> String {
     let log = format!(
         "{}{}",
@@ -135,10 +127,7 @@ pub fn dev_line(
         text = format!("{text} {}", link_list(links));
     }
 
-    format!(
-        "- {time} · **{repo}** `{branch}` · {text} · [agent log]({log}) {}",
-        dev_marker(key)
-    )
+    format!("- {time} · **{repo}** `{branch}` · {text} · [agent log]({log})")
 }
 
 /// Returns the meta lines of the block: its type, its session files, its links and its dev entry.
@@ -240,7 +229,7 @@ fn deferred(github: &str, entries: &[Deferred]) -> String {
 /// Returns the section of `d`: its title, its problem, its location and fix, and its issue link.
 fn deferred_entry(github: &str, d: &Deferred) -> String {
     let mut head = format!("#### {}", one_line(&d.title));
-    let problem = without_comments(&d.problem);
+    let problem = without_entry_ends(&without_comments(&d.problem));
 
     if !problem.trim().is_empty() {
         head = format!("{head}\n{}", problem.trim());
@@ -313,11 +302,19 @@ fn without_comments(text: &str) -> String {
     text
 }
 
+/// Returns `text` without the lines that are `---`, ignoring trailing whitespace.
+fn without_entry_ends(text: &str) -> String {
+    text.lines()
+        .filter(|l| l.trim_end() != ENTRY_END)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::journal::DevState;
-    use crate::journal::markers;
+    use crate::journal::index::{self, Part};
 
     const SESSION: &str = "session-20261213-0931-ce1d6b0";
     const KEY: &str = "foo/rate-limit/session-20261213-0931-ce1d6b0";
@@ -403,7 +400,6 @@ mod tests {
         let url = issue_url("acme/foo", &missing_headers());
         let expected = format!(
             "\
-<!-- jam:entry foo/rate-limit/session-20261213-0931-ce1d6b0 -->
 ## foo · rate-limit · Add per-tenant rate limiting
 
 - type: build · started 09:31
@@ -426,7 +422,6 @@ Clients cannot tell when to retry.
 [Create issue]({url})
 
 ---
-<!-- jam:end -->
 "
         );
 
@@ -447,7 +442,6 @@ Clients cannot tell when to retry.
             with_request,
             format!(
                 "\
-<!-- jam:entry {KEY} -->
 ## {HEADING}
 
 - type: build · started 09:31
@@ -456,7 +450,6 @@ Clients cannot tell when to retry.
 Add a per-tenant rate limit to the public API.
 
 ---
-<!-- jam:end -->
 ",
                 link("spec.md")
             )
@@ -466,13 +459,11 @@ Add a per-tenant rate limit to the public API.
             bare,
             format!(
                 "\
-<!-- jam:entry {KEY} -->
 ## {HEADING}
 
 - type: vibe · started 09:31
 
 ---
-<!-- jam:end -->
 "
             )
         );
@@ -555,7 +546,6 @@ The refill uses wall-clock time.
 Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
 
 ---
-<!-- jam:end -->
 "
         ));
         assert!(!block.contains("Create issue"));
@@ -605,33 +595,57 @@ Issue: [acme/foo#42](https://github.com/acme/foo/pull/42)
     }
 
     #[test]
-    fn agent_block_keeps_markers_out_of_its_text() {
+    fn agent_block_keeps_comments_out_of_its_text() {
         let state = JournalState {
-            title: "Add\n<!-- jam:end -->\nlimits".to_string(),
-            request: Some("One.\n\n<!-- jam:entry s-2 -->\nTwo.".to_string()),
-            discussion: files(&["First\nsecond", "<!-- jam:stub s-3 -->"]),
+            title: "Add\n<!-- x -->\nlimits".to_string(),
+            request: Some("One.\n\n<!-- y\nTwo.".to_string()),
+            discussion: files(&["First\nsecond", "<!-- z -->"]),
             deferred: vec![Deferred {
                 title: "Bad -->".to_string(),
-                location: Some("src/a.rs\n<!-- jam:end -->".to_string()),
+                location: Some("src/a.rs\n<!-- x -->".to_string()),
                 issue: None,
-                problem: "Line one.\n<!-- jam:end -->\nLine two.".to_string(),
-                suggested_fix: Some("Fix\n<!-- jam:end -->".to_string()),
+                problem: "Line one.\n<!-- x -->\nLine two.".to_string(),
+                suggested_fix: Some("Fix\n<!-- x -->".to_string()),
             }],
             ..bare_state()
         };
 
         let block = render(&state, "build", &[]);
 
-        assert_eq!(markers::validate(&block), Ok(()));
-        assert!(markers::has_block(&block, BlockTag::Entry, KEY));
-        assert_eq!(block.matches("<!--").count(), 2);
-        assert_eq!(block.matches("-->").count(), 2);
+        assert!(!block.contains("<!--"), "{block}");
+        assert!(!block.contains("-->"), "{block}");
 
-        assert!(block.contains("\n## foo · rate-limit · Add jam:end limits\n"));
-        assert!(block.contains("\n\nOne. jam:entry s-2 Two.\n\n"));
-        assert!(block.contains("\n- First second\n- jam:stub s-3\n"));
-        assert!(block.contains("\n#### Bad\nLine one.\n jam:end \nLine two.\n"));
-        assert!(block.contains("\n- location: `src/a.rs jam:end`\n- suggested fix: Fix jam:end\n"));
+        assert!(block.starts_with("## foo · rate-limit · Add x limits\n"));
+        assert!(block.contains("\n\nOne. y Two.\n\n"));
+        assert!(block.contains("\n- First second\n- z\n"));
+        assert!(block.contains("\n#### Bad\nLine one.\n x \nLine two.\n"));
+        assert!(block.contains("\n- location: `src/a.rs x`\n- suggested fix: Fix x\n"));
+    }
+
+    #[test]
+    fn agent_block_ends_at_its_only_closing_line() {
+        let state = JournalState {
+            request: Some("---".to_string()),
+            discussion: files(&["---"]),
+            deferred: vec![Deferred {
+                problem: "Line one.\n---\nLine two.\n---  ".to_string(),
+                ..missing_headers()
+            }],
+            ..bare_state()
+        };
+
+        let block = render(&state, "build", &[]);
+        let file = index::upsert("", Part::Entry, KEY, &block).unwrap();
+
+        assert_eq!(
+            block.lines().filter(|l| l.trim_end() == ENTRY_END).count(),
+            1
+        );
+        assert!(block.ends_with("\n---\n"), "{block}");
+        assert!(block.contains("\n- ---\n"), "{block}");
+        assert!(block.contains("\nLine one.\nLine two.\n"), "{block}");
+        assert_eq!(index::validate(&file), Ok(()));
+        assert!(index::has(&file, Part::Entry, KEY));
     }
 
     #[test]
@@ -653,7 +667,7 @@ Issue: [acme/foo#42](https://github.com/acme/foo/pull/42)
         let anchor = "#foo%20·%20rate-limit%20·%20Review%20of%20acme/foo%2042%20WIP%20a%20b";
 
         let block = render(&state, "review", &[]);
-        let stub = stub("acme", day(2026, 12, 14), day(2026, 12, 13), KEY, &heading);
+        let stub = stub("acme", day(2026, 12, 14), day(2026, 12, 13), &heading);
 
         let line = dev_line(
             "acme",
@@ -665,17 +679,14 @@ Issue: [acme/foo#42](https://github.com/acme/foo/pull/42)
             &[],
             day(2026, 12, 13),
             &heading,
-            KEY,
         );
 
         assert_eq!(heading, "foo · rate-limit · Review of acme/foo 42 WIP a b");
-        assert!(block.contains(&format!("\n## {heading}\n")));
+        assert!(block.starts_with(&format!("## {heading}\n")));
         assert!(stub.contains(&format!(
             ", continued → [2026-12-13](2026-12-13-acme-agent.md{anchor})\n"
         )));
-        assert!(line.contains(&format!(
-            " · [agent log](2026-12-13-acme-agent.md{anchor}) "
-        )));
+        assert!(line.ends_with(&format!(" · [agent log](2026-12-13-acme-agent.md{anchor})")));
     }
 
     #[test]
@@ -705,7 +716,7 @@ Issue: [acme/foo#42](https://github.com/acme/foo/pull/42)
 
     #[test]
     fn stub_and_dev_line_match_the_spec_examples() {
-        let stub = stub("acme", day(2027, 1, 4), day(2026, 12, 13), KEY, HEADING);
+        let stub = stub("acme", day(2027, 1, 4), day(2026, 12, 13), HEADING);
 
         let line = dev_line(
             "acme",
@@ -717,21 +728,16 @@ Issue: [acme/foo#42](https://github.com/acme/foo/pull/42)
             &files(&[PR]),
             day(2026, 12, 13),
             HEADING,
-            KEY,
         );
 
         assert_eq!(
             stub,
-            "\
-<!-- jam:stub foo/rate-limit/session-20261213-0931-ce1d6b0 -->
-- foo · rate-limit · Add per-tenant rate limiting, continued → [2026-12-13](../2026-12/2026-12-13-acme-agent.md#foo%20·%20rate-limit%20·%20Add%20per-tenant%20rate%20limiting)
-<!-- jam:end -->
-"
+            "- foo · rate-limit · Add per-tenant rate limiting, continued → [2026-12-13](../2026-12/2026-12-13-acme-agent.md#foo%20·%20rate-limit%20·%20Add%20per-tenant%20rate%20limiting)\n"
         );
 
         assert_eq!(
             line,
-            "- 16:40 · **foo** `rate-limit` · Added per-tenant rate limiting. [acme/foo#42](https://github.com/acme/foo/pull/42) · [agent log](2026-12-13-acme-agent.md#foo%20·%20rate-limit%20·%20Add%20per-tenant%20rate%20limiting) <!-- jam:dev foo/rate-limit/session-20261213-0931-ce1d6b0 -->"
+            "- 16:40 · **foo** `rate-limit` · Added per-tenant rate limiting. [acme/foo#42](https://github.com/acme/foo/pull/42) · [agent log](2026-12-13-acme-agent.md#foo%20·%20rate-limit%20·%20Add%20per-tenant%20rate%20limiting)"
         );
     }
 
@@ -747,38 +753,30 @@ Issue: [acme/foo#42](https://github.com/acme/foo/pull/42)
             &[],
             day(2026, 12, 13),
             HEADING,
-            KEY,
         );
 
         assert_eq!(
             line,
-            "- 16:40 · **foo** `rate-limit` · Added per-tenant rate limiting. · [agent log](2026-12-13-acme-agent.md#foo%20·%20rate-limit%20·%20Add%20per-tenant%20rate%20limiting) <!-- jam:dev foo/rate-limit/session-20261213-0931-ce1d6b0 -->"
+            "- 16:40 · **foo** `rate-limit` · Added per-tenant rate limiting. · [agent log](2026-12-13-acme-agent.md#foo%20·%20rate-limit%20·%20Add%20per-tenant%20rate%20limiting)"
         );
     }
 
     #[test]
-    fn dev_line_keeps_markers_out_of_the_summary() {
+    fn dev_line_keeps_comments_out_of_the_summary() {
         let line = dev_line(
             "acme",
             day(2027, 1, 4),
             "08:05",
             "foo",
             "rate-limit",
-            "Done.\n<!-- jam:dev s-2 -->",
+            "Done.\n<!-- s-2 -->",
             &[],
             day(2026, 12, 13),
             HEADING,
-            KEY,
         );
 
         assert!(!line.contains('\n'));
-        assert!(
-            line.contains(
-                " · Done. jam:dev s-2 · [agent log](../2026-12/2026-12-13-acme-agent.md#"
-            )
-        );
-        assert!(line.ends_with(&format!(") {}", dev_marker(KEY))));
-        assert_eq!(line.matches("<!--").count(), 1);
-        assert!(!line.contains(END_MARKER));
+        assert!(line.contains(" · Done. s-2 · [agent log](../2026-12/2026-12-13-acme-agent.md#"));
+        assert!(!line.contains("<!--"));
     }
 }

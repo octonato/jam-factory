@@ -16,7 +16,7 @@
 
 pub mod day;
 pub mod deferred;
-pub mod markers;
+pub mod index;
 pub mod render;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -32,7 +32,7 @@ use crate::error::StoreError;
 use crate::files::{self, Store};
 use crate::journal::day::Kind;
 use crate::journal::deferred::Deferred;
-use crate::journal::markers::BlockTag;
+use crate::journal::index::Part;
 use crate::journal::render::AgentBlock;
 use crate::name::SessionRef;
 use crate::sessions::SESSION_FILE;
@@ -181,7 +181,7 @@ impl Store {
         let session_files = self.list_files(s)?;
         let today = now.date();
         let heading = render::heading(s.repo(), s.branch(), &state.title);
-        let key = markers::session_key(s.repo(), s.branch(), s.session());
+        let key = index::session_key(s.repo(), s.branch(), s.session());
 
         let block = render::agent_block(&AgentBlock {
             org: s.org(),
@@ -198,20 +198,20 @@ impl Store {
         let mut journal = Journal::open(&journal_dir, s.org())?;
 
         journal.edit(state.day, Kind::Agent, |text| {
-            markers::upsert_block(text, BlockTag::Entry, &key, &block)
+            index::upsert(text, Part::Entry, &key, &block)
         })?;
 
         if today != state.day {
-            let stub = render::stub(s.org(), today, state.day, &key, &heading);
+            let stub = render::stub(s.org(), today, state.day, &heading);
 
             journal.edit(today, Kind::Agent, |text| {
-                markers::upsert_block(text, BlockTag::Stub, &key, &stub)
+                index::upsert(text, Part::Stub, &key, &stub)
             })?;
         }
 
         let dev = match (update, &state.dev) {
             (Update::Dev(u), Some(entry)) => {
-                let dev_key = markers::dev_key(&key, u.round);
+                let dev_key = index::dev_key(&key, u.round);
 
                 let line = render::dev_line(
                     s.org(),
@@ -223,11 +223,10 @@ impl Store {
                     &entry.links,
                     state.day,
                     &heading,
-                    &dev_key,
                 );
 
                 journal.edit(entry.day, Kind::Dev, |text| {
-                    markers::upsert_dev_line(text, &dev_key, &line)
+                    index::upsert(text, Part::Dev, &dev_key, &line)
                 })?;
 
                 Some(root_path(s.org(), entry.day, Kind::Dev))
@@ -318,14 +317,15 @@ impl<'a> Journal<'a> {
         &mut self,
         day: NaiveDate,
         kind: Kind,
-        change: impl FnOnce(&str) -> String,
+        change: impl FnOnce(&str) -> Result<String, StoreError>,
     ) -> Result<(), StoreError> {
         if self.file(day, kind)?.is_none() {
             self.create_day(day)?;
         }
 
+        let path = day::file_path(self.dir, self.org, day, kind);
         let file = self.file(day, kind)?.expect("the day has its files");
-        file.new = change(&file.new);
+        file.new = change(&file.new).map_err(|e| in_file(&path, e))?;
 
         Ok(())
     }
@@ -361,9 +361,12 @@ impl<'a> Journal<'a> {
             let prev = known.range(..day).next_back().copied();
             let next = known.range((Excluded(day), Unbounded)).next().copied();
 
+            let nav = day::nav_line(self.org, day, kind, prev, next);
+            let header = day::header(self.org, day, kind, &nav);
+
             let file = JournalFile {
                 old: None,
-                new: day::header(self.org, day, kind, prev, next),
+                new: index::new_file(&header, &nav)?,
             };
 
             let path = day::file_path(self.dir, self.org, day, kind);
@@ -378,7 +381,7 @@ impl<'a> Journal<'a> {
         Ok(())
     }
 
-    /// Sets `next` as the next day on the nav line of the `kind` file of `day`, and skips a file with a broken marker or no nav line.
+    /// Sets `next` as the next day on the nav line of the `kind` file of `day`, and skips a file with a broken index or no nav line.
     fn link_next(&mut self, day: NaiveDate, kind: Kind, next: NaiveDate) -> Result<(), StoreError> {
         let prev = self.days[&kind].range(..day).next_back().copied();
         let nav = day::nav_line(self.org, day, kind, prev, Some(next));
@@ -389,7 +392,7 @@ impl<'a> Journal<'a> {
             Err(e) => return Err(e),
         };
 
-        if let Ok(text) = markers::replace_nav(&file.new, &nav) {
+        if let Ok(text) = index::replace_nav(&file.new, &nav) {
             file.new = text;
         }
 
@@ -478,7 +481,7 @@ fn session_fields(content: &str) -> Result<Map<String, Value>, StoreError> {
     }
 }
 
-/// Returns the text of the journal file at `path` in `dir` after checking its markers, or `None` when it is missing.
+/// Returns the text of the journal file at `path` in `dir` after checking its index, or `None` when it is missing.
 fn read_journal(dir: &Path, path: &Path) -> Result<Option<String>, StoreError> {
     files::contained(dir, path)?;
 
@@ -489,7 +492,7 @@ fn read_journal(dir: &Path, path: &Path) -> Result<Option<String>, StoreError> {
     let text = String::from_utf8(bytes)
         .map_err(|_| StoreError::Io(format!("{} is not UTF-8 text", path.display())))?;
 
-    markers::validate(&text).map_err(|e| in_file(path, e))?;
+    index::validate(&text).map_err(|e| in_file(path, e))?;
 
     Ok(Some(text))
 }
@@ -545,13 +548,13 @@ mod tests {
     const AGENT_HEADER_13: &str = "\
 # acme · agent journal · 2026-12-13
 
-[dev journal](2026-12-13-acme-dev.md) <!-- jam:nav -->
+[dev journal](2026-12-13-acme-dev.md)
 ";
 
     const DEV_HEADER_13: &str = "\
 # acme · dev journal · 2026-12-13
 
-[agent journal](2026-12-13-acme-agent.md) <!-- jam:nav -->
+[agent journal](2026-12-13-acme-agent.md)
 ";
 
     const DEFERRED_MD: &str = "\
@@ -613,7 +616,7 @@ The refill uses wall-clock time.
     }
 
     fn key(s: &SessionRef) -> String {
-        markers::session_key(s.repo(), s.branch(), s.session())
+        index::session_key(s.repo(), s.branch(), s.session())
     }
 
     fn at(text: &str) -> NaiveDateTime {
@@ -673,13 +676,29 @@ The refill uses wall-clock time.
         day::file_path(&dir, ORG, date(day), kind)
     }
 
-    /// Returns the text of the `kind` file of `day`.
-    fn journal(store: &Store, day: &str, kind: Kind) -> String {
+    /// Returns the text of the `kind` file of `day`, with its frontmatter.
+    fn raw(store: &Store, day: &str, kind: Kind) -> String {
         fs::read_to_string(path(store, day, kind)).unwrap()
     }
 
+    /// Returns the body of the `kind` file of `day`, after its frontmatter.
+    fn journal(store: &Store, day: &str, kind: Kind) -> String {
+        body(&raw(store, day, kind)).to_string()
+    }
+
+    /// Returns the text of `text` after its frontmatter.
+    fn body(text: &str) -> &str {
+        let (_, body) = text
+            .strip_prefix("---\n")
+            .and_then(|t| t.split_once("\n---\n"))
+            .unwrap();
+
+        body
+    }
+
+    /// Returns the nav line of the body `text`.
     fn nav(text: &str) -> &str {
-        text.lines().find(|l| l.ends_with(day::NAV_MARKER)).unwrap()
+        text.lines().nth(2).unwrap()
     }
 
     fn state(store: &Store, s: &SessionRef) -> JournalState {
@@ -738,7 +757,6 @@ The refill uses wall-clock time.
             format!(
                 "\
 {AGENT_HEADER_13}
-<!-- jam:entry {KEY} -->
 ## {HEADING}
 
 - type: build · started 09:31
@@ -748,10 +766,19 @@ The refill uses wall-clock time.
 {REQUEST}
 
 ---
-<!-- jam:end -->
 "
             )
         );
+        assert!(raw(&store, "2026-12-13", Kind::Agent).starts_with(&format!(
+            "\
+---
+jam:
+  nav: '[dev journal](2026-12-13-acme-dev.md)'
+  entries:
+    {KEY}: '## {HEADING}'
+---
+"
+        )));
         assert_eq!(journal(&store, "2026-12-13", Kind::Dev), DEV_HEADER_13);
 
         let month = store.root().join(AGENT_13).parent().unwrap().to_path_buf();
@@ -944,18 +971,16 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
                 "\
 # acme · agent journal · 2026-12-15
 
-[← 2026-12-13](2026-12-13-acme-agent.md) · [dev journal](2026-12-15-acme-dev.md) <!-- jam:nav -->
+[← 2026-12-13](2026-12-13-acme-agent.md) · [dev journal](2026-12-15-acme-dev.md)
 
-<!-- jam:stub {KEY} -->
 - {HEADING}, continued → [2026-12-13](2026-12-13-acme-agent.md#foo%20·%20rate-limit%20·%20Add%20per-tenant%20rate%20limiting)
-<!-- jam:end -->
 "
             )
         );
 
         let start_day = journal(&store, "2026-12-13", Kind::Agent);
 
-        assert_eq!(start_day.matches("<!-- jam:entry ").count(), 1);
+        assert_eq!(start_day.matches(&format!("\n## {HEADING}\n")).count(), 1);
         assert!(
             start_day.contains("\n### Discussion\n- Two.\n- Three.\n"),
             "{start_day}"
@@ -978,22 +1003,27 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
 
         assert_eq!(
             nav(&journal(&store, "2026-11-30", Kind::Agent)),
-            "[dev journal](2026-11-30-acme-dev.md) · [2026-12-01 →](../2026-12/2026-12-01-acme-agent.md) <!-- jam:nav -->"
+            "[dev journal](2026-11-30-acme-dev.md) · [2026-12-01 →](../2026-12/2026-12-01-acme-agent.md)"
         );
         assert_eq!(
             nav(&journal(&store, "2026-11-30", Kind::Dev)),
-            "[agent journal](2026-11-30-acme-agent.md) · [2026-12-01 →](../2026-12/2026-12-01-acme-dev.md) <!-- jam:nav -->"
+            "[agent journal](2026-11-30-acme-agent.md) · [2026-12-01 →](../2026-12/2026-12-01-acme-dev.md)"
         );
         assert_eq!(
             nav(&journal(&store, "2026-12-01", Kind::Agent)),
-            "[← 2026-11-30](../2026-11/2026-11-30-acme-agent.md) · [dev journal](2026-12-01-acme-dev.md) <!-- jam:nav -->"
+            "[← 2026-11-30](../2026-11/2026-11-30-acme-agent.md) · [dev journal](2026-12-01-acme-dev.md)"
         );
         assert_eq!(
             nav(&journal(&store, "2026-12-01", Kind::Dev)),
-            "[← 2026-11-30](../2026-11/2026-11-30-acme-dev.md) · [agent journal](2026-12-01-acme-agent.md) <!-- jam:nav -->"
+            "[← 2026-11-30](../2026-11/2026-11-30-acme-dev.md) · [agent journal](2026-12-01-acme-agent.md)"
+        );
+        assert!(
+            raw(&store, "2026-11-30", Kind::Agent).contains(
+                "\n  nav: '[dev journal](2026-11-30-acme-dev.md) · [2026-12-01 →](../2026-12/2026-12-01-acme-agent.md)'\n"
+            )
         );
 
-        let november = journal(&store, "2026-11-30", Kind::Agent);
+        let november = raw(&store, "2026-11-30", Kind::Agent);
 
         store
             .journal_agent(
@@ -1006,13 +1036,13 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
 
         assert_eq!(
             nav(&journal(&store, "2026-12-01", Kind::Agent)),
-            "[← 2026-11-30](../2026-11/2026-11-30-acme-agent.md) · [dev journal](2026-12-01-acme-dev.md) · [2026-12-02 →](2026-12-02-acme-agent.md) <!-- jam:nav -->"
+            "[← 2026-11-30](../2026-11/2026-11-30-acme-agent.md) · [dev journal](2026-12-01-acme-dev.md) · [2026-12-02 →](2026-12-02-acme-agent.md)"
         );
-        assert_eq!(journal(&store, "2026-11-30", Kind::Agent), november);
+        assert_eq!(raw(&store, "2026-11-30", Kind::Agent), november);
     }
 
     #[test]
-    fn only_block_markers_start_a_line_with_a_comment() {
+    fn journal_files_hold_no_html_comments() {
         let (_root, store) = store();
         let s = session(&store);
         store
@@ -1040,33 +1070,28 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
             )
             .unwrap();
 
-        let allowed = [
-            markers::start_marker(BlockTag::Entry, KEY),
-            markers::start_marker(BlockTag::Stub, KEY),
-            markers::END_MARKER.to_string(),
-        ];
-
-        assert!(markers::has_block(
-            &journal(&store, "2026-12-13", Kind::Agent),
-            BlockTag::Entry,
+        assert!(index::has(
+            &raw(&store, "2026-12-13", Kind::Agent),
+            Part::Entry,
             KEY
         ));
-        assert!(markers::has_block(
-            &journal(&store, "2026-12-15", Kind::Agent),
-            BlockTag::Stub,
+        assert!(index::has(
+            &raw(&store, "2026-12-15", Kind::Agent),
+            Part::Stub,
+            KEY
+        ));
+        assert!(index::has(
+            &raw(&store, "2026-12-15", Kind::Dev),
+            Part::Dev,
             KEY
         ));
 
         for day in ["2026-12-13", "2026-12-15"] {
             for kind in KINDS {
-                let text = journal(&store, day, kind);
-                let comments = text.lines().filter(|l| l.trim_start().starts_with("<!--"));
+                let text = raw(&store, day, kind);
 
-                nav(&text);
-
-                for line in comments {
-                    assert!(allowed.iter().any(|m| m == line), "{line}\n\n{text}");
-                }
+                assert!(!text.contains("<!--"), "{text}");
+                assert!(!text.contains("-->"), "{text}");
             }
         }
     }
@@ -1096,7 +1121,7 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
         assert_eq!(
             journal(&store, "2026-12-13", Kind::Dev),
             format!(
-                "{DEV_HEADER_13}\n- 16:40 · **foo** `rate-limit` · Added per-tenant rate limiting. [acme/foo#42]({PR}) · [agent log](2026-12-13-acme-agent.md#foo%20·%20rate-limit%20·%20Add%20per-tenant%20rate%20limiting) <!-- jam:dev {KEY} -->\n"
+                "{DEV_HEADER_13}\n- 16:40 · **foo** `rate-limit` · Added per-tenant rate limiting. [acme/foo#42]({PR}) · [agent log](2026-12-13-acme-agent.md#foo%20·%20rate-limit%20·%20Add%20per-tenant%20rate%20limiting)\n"
             )
         );
 
@@ -1162,7 +1187,7 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
             "\n- 17:05 · **foo** `rate-limit` · Second. [acme/foo#40]({ISSUE}) · [agent log]"
         );
 
-        assert_eq!(dev_text.matches(&markers::dev_marker(KEY)).count(), 1);
+        assert_eq!(dev_text.matches("[agent log]").count(), 1, "{dev_text}");
         assert!(!dev_text.contains("First."), "{dev_text}");
         assert!(dev_text.contains(&line), "{dev_text}");
         assert!(
@@ -1203,8 +1228,8 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
             format!(
                 "\
 {DEV_HEADER_13}
-- 10:00 · **foo** `rate-limit` · Round one. · [agent log]({log}) <!-- jam:dev {KEY} round-1 -->
-- 11:00 · **foo** `rate-limit` · Round two. · [agent log]({log}) <!-- jam:dev {KEY} round-2 -->
+- 10:00 · **foo** `rate-limit` · Round one. · [agent log]({log})
+- 11:00 · **foo** `rate-limit` · Round two. · [agent log]({log})
 "
             )
         );
@@ -1230,9 +1255,14 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
             .unwrap();
 
         let dev_text = journal(&store, "2026-12-13", Kind::Dev);
-        let marker = markers::dev_marker(&markers::dev_key(KEY, Some(1)));
+        let dev_key = index::dev_key(KEY, Some(1));
 
-        assert_eq!(dev_text.matches(&marker).count(), 1, "{dev_text}");
+        assert_eq!(dev_text.matches("[agent log]").count(), 1, "{dev_text}");
+        assert!(index::has(
+            &raw(&store, "2026-12-13", Kind::Dev),
+            Part::Dev,
+            &dev_key
+        ));
         assert!(!dev_text.contains("First."), "{dev_text}");
         assert!(
             dev_text.contains("\n- 10:30 · **foo** `rate-limit` · Second. · [agent log]"),
@@ -1266,9 +1296,9 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
             format!(
                 "\
 {DEV_HEADER_13}
-- 10:00 · **foo** `rate-limit` · Tenth round. · [agent log]({log}) <!-- jam:dev {KEY} round-10 -->
-- 13:00 · **foo** `rate-limit` · First round, again. · [agent log]({log}) <!-- jam:dev {KEY} round-1 -->
-- 14:00 · **foo** `rate-limit` · Whole session, again. · [agent log]({log}) <!-- jam:dev {KEY} -->
+- 10:00 · **foo** `rate-limit` · Tenth round. · [agent log]({log})
+- 13:00 · **foo** `rate-limit` · First round, again. · [agent log]({log})
+- 14:00 · **foo** `rate-limit` · Whole session, again. · [agent log]({log})
 "
             )
         );
@@ -1298,26 +1328,24 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
         let old_day = journal(&store, "2026-12-13", Kind::Dev);
         let new_day = journal(&store, "2026-12-15", Kind::Dev);
         let agent_text = journal(&store, "2026-12-13", Kind::Agent);
-        let stub_day = journal(&store, "2026-12-15", Kind::Agent);
+        let stub_day = raw(&store, "2026-12-15", Kind::Agent);
 
-        let new_line = format!(
-            "\n- 10:00 · **foo** `rate-limit` · Second. · [agent log](2026-12-13-acme-agent.md#foo%20·%20rate-limit%20·%20Add%20per-tenant%20rate%20limiting) <!-- jam:dev {KEY} -->\n"
-        );
+        let new_line = "\n- 10:00 · **foo** `rate-limit` · Second. · [agent log](2026-12-13-acme-agent.md#foo%20·%20rate-limit%20·%20Add%20per-tenant%20rate%20limiting)\n";
 
         assert!(
             old_day.contains("\n- 16:40 · **foo** `rate-limit` · First. · "),
             "{old_day}"
         );
-        assert!(new_day.ends_with(&new_line), "{new_day}");
+        assert!(new_day.ends_with(new_line), "{new_day}");
         assert!(
             agent_text.contains("\n- dev entry: [10:00](2026-12-15-acme-dev.md)\n"),
             "{agent_text}"
         );
-        assert!(markers::has_block(&stub_day, BlockTag::Stub, KEY));
+        assert!(index::has(&stub_day, Part::Stub, KEY));
     }
 
     #[test]
-    fn a_broken_marker_in_the_start_day_changes_nothing() {
+    fn a_broken_entry_in_the_start_day_changes_nothing() {
         let (root, store) = store();
         let s = session(&store);
 
@@ -1329,8 +1357,9 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
             .unwrap();
 
         let agent = path(&store, "2026-12-13", Kind::Agent);
-        let end = format!("{}\n", markers::END_MARKER);
-        let broken = fs::read_to_string(&agent).unwrap().replace(&end, "");
+        let broken = fs::read_to_string(&agent)
+            .unwrap()
+            .replace("\n\n---\n", "\n\n");
         fs::write(&agent, broken).unwrap();
 
         let before = snapshot(root.path());
@@ -1346,6 +1375,13 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
         assert_eq!(snapshot(root.path()), before);
     }
 
+    /// Returns `text` with a frontmatter that does not parse.
+    fn broken_index(text: &str) -> String {
+        assert!(text.starts_with("---\njam:\n"), "{text}");
+
+        text.replacen("jam:\n", "jam: [\n", 1)
+    }
+
     #[test]
     fn a_broken_previous_day_is_kept_and_does_not_stop_a_new_day() {
         for kind in KINDS {
@@ -1358,11 +1394,7 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
                 .unwrap();
 
             let previous = path(&store, "2026-12-13", kind);
-            let broken = format!(
-                "{}{}\n",
-                journal(&store, "2026-12-13", kind),
-                markers::start_marker(BlockTag::Entry, "broken")
-            );
+            let broken = broken_index(&raw(&store, "2026-12-13", kind));
             fs::write(&previous, &broken).unwrap();
 
             store
@@ -1373,15 +1405,16 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
                 .unwrap();
 
             assert_eq!(fs::read_to_string(previous).unwrap(), broken);
-            assert!(markers::has_block(
-                &journal(&store, "2026-12-14", Kind::Agent),
-                BlockTag::Entry,
+            assert!(index::has(
+                &raw(&store, "2026-12-14", Kind::Agent),
+                Part::Entry,
                 &key(&second)
             ));
-            assert!(
-                journal(&store, "2026-12-14", Kind::Dev)
-                    .contains(&markers::dev_marker(&key(&second)))
-            );
+            assert!(index::has(
+                &raw(&store, "2026-12-14", Kind::Dev),
+                Part::Dev,
+                &key(&second)
+            ));
 
             let new_day = journal(&store, "2026-12-14", kind);
             let previous_link = format!("[← 2026-12-13](2026-12-13-acme-{}.md)", kind.suffix());
@@ -1402,8 +1435,8 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
                 .unwrap();
 
             let previous = path(&store, "2026-12-13", kind);
-            let text = journal(&store, "2026-12-13", kind);
-            let without_nav = text.replace(&format!("{}\n", nav(&text)), "");
+            let text = raw(&store, "2026-12-13", kind);
+            let without_nav = text.replace(&format!("\n{}\n", nav(body(&text))), "\n");
             fs::write(&previous, &without_nav).unwrap();
 
             store
@@ -1414,15 +1447,16 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
                 .unwrap();
 
             assert_eq!(fs::read_to_string(previous).unwrap(), without_nav);
-            assert!(markers::has_block(
-                &journal(&store, "2026-12-14", Kind::Agent),
-                BlockTag::Entry,
+            assert!(index::has(
+                &raw(&store, "2026-12-14", Kind::Agent),
+                Part::Entry,
                 &key(&second)
             ));
-            assert!(
-                journal(&store, "2026-12-14", Kind::Dev)
-                    .contains(&markers::dev_marker(&key(&second)))
-            );
+            assert!(index::has(
+                &raw(&store, "2026-12-14", Kind::Dev),
+                Part::Dev,
+                &key(&second)
+            ));
 
             let new_day = journal(&store, "2026-12-14", kind);
             let previous_link = format!("[← 2026-12-13](2026-12-13-acme-{}.md)", kind.suffix());
@@ -1432,7 +1466,7 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
     }
 
     #[test]
-    fn a_broken_marker_in_today_changes_nothing() {
+    fn a_broken_index_in_today_changes_nothing() {
         for kind in KINDS {
             let (root, store) = store();
             let first = session(&store);
@@ -1446,11 +1480,7 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
                 .unwrap();
 
             let today = path(&store, "2026-12-14", kind);
-            let broken = format!(
-                "{}{}\n",
-                journal(&store, "2026-12-14", kind),
-                markers::start_marker(BlockTag::Entry, "broken")
-            );
+            let broken = broken_index(&raw(&store, "2026-12-14", kind));
             fs::write(today, broken).unwrap();
 
             let before = snapshot(root.path());
@@ -1486,7 +1516,6 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
             format!(
                 "\
 {AGENT_HEADER_13}
-<!-- jam:entry {KEY} -->
 ## {HEADING}
 
 - type: build · started 09:31
@@ -1498,7 +1527,6 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
 - Two.
 
 ---
-<!-- jam:end -->
 "
             )
         );
@@ -1539,17 +1567,14 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
             }
         });
 
-        let text = journal(&store, "2026-12-13", Kind::Agent);
+        let text = raw(&store, "2026-12-13", Kind::Agent);
 
-        assert_eq!(markers::validate(&text), Ok(()));
+        assert_eq!(index::validate(&text), Ok(()));
 
         for s in &sessions {
             let bullet = format!("\n- {} bullet\n", s.session());
 
-            assert!(
-                markers::has_block(&text, BlockTag::Entry, &key(s)),
-                "{text}"
-            );
+            assert!(index::has(&text, Part::Entry, &key(s)), "{text}");
             assert!(text.contains(&bullet), "{text}");
         }
     }
@@ -1590,12 +1615,12 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
                 .unwrap();
         }
 
-        let agent_text = journal(&store, "2026-12-13", Kind::Agent);
-        let dev_text = journal(&store, "2026-12-13", Kind::Dev);
-        let stub_day = journal(&store, "2026-12-15", Kind::Agent);
+        let agent_text = raw(&store, "2026-12-13", Kind::Agent);
+        let dev_text = raw(&store, "2026-12-13", Kind::Dev);
+        let stub_day = raw(&store, "2026-12-15", Kind::Agent);
 
         for text in [&agent_text, &dev_text, &stub_day] {
-            assert_eq!(markers::validate(text), Ok(()));
+            assert_eq!(index::validate(text), Ok(()));
         }
 
         assert_eq!(
@@ -1611,20 +1636,16 @@ Issue: [acme/foo#51](https://github.com/acme/foo/issues/51)
             let heading = format!("\n## foo · {branch} · {TITLE}\n");
             let bullets = format!("\n### Discussion\n- {branch} first\n- {branch} later\n");
             let line = format!(" · **foo** `{branch}` · Finished {branch}. · [agent log](");
-            let dev_marker = markers::dev_marker(&key(s));
 
             assert!(
-                markers::has_block(&agent_text, BlockTag::Entry, &key(s)),
+                index::has(&agent_text, Part::Entry, &key(s)),
                 "{agent_text}"
             );
             assert!(agent_text.contains(&heading), "{agent_text}");
             assert!(agent_text.contains(&bullets), "{agent_text}");
-            assert!(
-                markers::has_block(&stub_day, BlockTag::Stub, &key(s)),
-                "{stub_day}"
-            );
-            assert_eq!(dev_text.matches(&dev_marker).count(), 1, "{dev_text}");
-            assert!(dev_text.contains(&line), "{dev_text}");
+            assert!(index::has(&stub_day, Part::Stub, &key(s)), "{stub_day}");
+            assert!(index::has(&dev_text, Part::Dev, &key(s)), "{dev_text}");
+            assert_eq!(body(&dev_text).matches(&line).count(), 1, "{dev_text}");
         }
     }
 

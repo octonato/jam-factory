@@ -23,8 +23,6 @@ use crate::error::StoreError;
 use crate::files::{self, SESSIONS_DIR};
 use crate::sessions;
 
-pub const NAV_MARKER: &str = "<!-- jam:nav -->";
-
 const DAY_FORMAT: &str = "%Y-%m-%d";
 const MONTH_FORMAT: &str = "%Y-%m";
 
@@ -130,20 +128,12 @@ pub fn existing_days(
     Ok(days)
 }
 
-/// Returns the header of the `kind` file of `org` on `day`: its title, a blank line and its nav line.
-pub fn header(
-    org: &str,
-    day: NaiveDate,
-    kind: Kind,
-    prev: Option<NaiveDate>,
-    next: Option<NaiveDate>,
-) -> String {
-    let nav = nav_line(org, day, kind, prev, next);
-
+/// Returns the header of the `kind` file of `org` on `day`: its title, a blank line and the nav line `nav`.
+pub fn header(org: &str, day: NaiveDate, kind: Kind, nav: &str) -> String {
     format!("# {org} · {} · {day}\n\n{nav}\n", kind.title())
 }
 
-/// Returns the nav line of the `kind` file of `org` on `day`: links to `prev`, the other kind and `next`, then the nav marker.
+/// Returns the nav line of the `kind` file of `org` on `day`: links to `prev`, the other kind and `next`.
 pub fn nav_line(
     org: &str,
     day: NaiveDate,
@@ -165,7 +155,7 @@ pub fn nav_line(
         links.push(format!("[{next} →]({})", rel_link(day, next, org, kind)));
     }
 
-    format!("{} {NAV_MARKER}", links.join(" · "))
+    links.join(" · ")
 }
 
 /// Returns the day of the file `name` when it is a `kind` file of `org`.
@@ -249,7 +239,7 @@ mod tests {
 
         assert_eq!(
             nav,
-            "[← 2026-12-12](2026-12-12-acme-agent.md) · [dev journal](2026-12-13-acme-dev.md) · [2026-12-14 →](2026-12-14-acme-agent.md) <!-- jam:nav -->"
+            "[← 2026-12-12](2026-12-12-acme-agent.md) · [dev journal](2026-12-13-acme-dev.md) · [2026-12-14 →](2026-12-14-acme-agent.md)"
         );
     }
 
@@ -258,29 +248,24 @@ mod tests {
         let agent = nav_line("acme", day(2026, 12, 13), Kind::Agent, None, None);
         let dev = nav_line("acme", day(2026, 12, 13), Kind::Dev, None, None);
 
-        assert_eq!(
-            agent,
-            "[dev journal](2026-12-13-acme-dev.md) <!-- jam:nav -->"
-        );
-        assert_eq!(
-            dev,
-            "[agent journal](2026-12-13-acme-agent.md) <!-- jam:nav -->"
-        );
+        assert_eq!(agent, "[dev journal](2026-12-13-acme-dev.md)");
+        assert_eq!(dev, "[agent journal](2026-12-13-acme-agent.md)");
     }
 
     #[test]
     fn header_holds_the_title_and_the_nav_line() {
-        let header = header(
+        let nav = nav_line(
             "acme",
             day(2026, 12, 1),
             Kind::Agent,
             Some(day(2026, 11, 30)),
             None,
         );
+        let header = header("acme", day(2026, 12, 1), Kind::Agent, &nav);
 
         assert_eq!(
             header,
-            "# acme · agent journal · 2026-12-01\n\n[← 2026-11-30](../2026-11/2026-11-30-acme-agent.md) · [dev journal](2026-12-01-acme-dev.md) <!-- jam:nav -->\n"
+            "# acme · agent journal · 2026-12-01\n\n[← 2026-11-30](../2026-11/2026-11-30-acme-agent.md) · [dev journal](2026-12-01-acme-dev.md)\n"
         );
     }
 
