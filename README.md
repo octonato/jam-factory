@@ -640,7 +640,7 @@ lesson ─► done
 - **lesson**: the skill researches the topic and reads the code it touches. It writes the mission and the outline to `mission.md` and `track.json`. Then it writes the track's landing page, each lesson one after the other, and the reference pages. Jam Board Desktop shows a stop for each lesson in `track.json`. A stop opens its lesson as soon as the lesson is written.
 - **done**: the skill prints the session and the lesson titles. Read the track on Jam Board Desktop, and ask your questions in the conversation.
 
-In `default` mode, the skill asks a few questions when your reason or your prior knowledge is unclear. Then it shows the mission and the outline once, and waits for your approval. `-a` or `--autonomously` skips both. No lesson waits on quiz results.
+In `default` mode, the skill asks a few questions when your reason or your prior knowledge is unclear. Then it shows the mission and the outline once, and waits for your approval. `-a` or `--autonomously` skips both. Lessons hold no quizzes unless you pass `-q` or `--with-quiz`. No lesson waits on quiz results.
 
 Jam Board Desktop renders each lesson as HTML, in a sandboxed frame. The lessons share the session's `assets/course.css` and `assets/quiz.js`. A link to another lesson opens it and moves the metro to its stop. A click on a `path:line` citation opens the file in Zed. A ⌘-click opens it in IntelliJ. An outside link opens in the browser.
 
@@ -808,7 +808,7 @@ The examples below use Claude Code and Antigravity syntax: `/jam:take`, `/jam:re
 | `/jam:review` | Reviews the current branch as a factory round that Jam Board Desktop shows. When the branch has a done build or vibe session, the round goes into that session and stops before triage. Otherwise it reviews the branch's open PR, or the PR you name, as a review session, and writes the PR comment to round-N/submit.md without the findings already on the PR. Add `--full` to review the whole PR on a later round of a review session. Pass a commit hash to review from that commit. It never posts the comment. Add `--fix` to triage the findings and commit their fixes, on any branch. With `--fix` and no PR argument, a branch with no live session gets a vibe session for the round instead. Add `-a` to never ask, or `-i` to pick extra reviewers. |
 | `/jam:independent-reviewer` | Independent, read-only code review of a PR, a commit range or the current branch. A fresh subagent reviews the change and never learns how it was built. It returns the report in chat. |
 | `/jam:walk-through` | Walk-through of a code path or a set of changes, broken into logical steps. By default it saves the walk as a factory session. Jam Board Desktop shows each step as soon as it is written. Add `-i` to walk through it one step at a time in the terminal instead. `-i` writes no files. |
-| `/jam:learn` | Writes a whole track of HTML lessons on a topic into a factory lesson session. Jam Board Desktop shows each lesson as soon as it is written, and renders it as HTML. It runs on any branch. It may ask a few questions, then waits for your approval of the outline. Add `-a` to skip both. It ships only in the Claude Code plugin. |
+| `/jam:learn` | Writes a whole track of HTML lessons on a topic into a factory lesson session. Jam Board Desktop shows each lesson as soon as it is written, and renders it as HTML. It runs on any branch. It may ask a few questions, then waits for your approval of the outline. Add `-a` to skip both. Add `-q` to put quizzes in the lessons. It ships only in the Claude Code plugin. |
 
 ## Agents
 

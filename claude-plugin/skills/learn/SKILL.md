@@ -1,8 +1,8 @@
 ---
 name: learn
 disable-model-invocation: true
-description: Generate a whole track of HTML lessons on a topic and save it as a factory lesson session. Jam Board shows each lesson as soon as it is written. Add -a/--autonomously to skip the questions and the outline approval.
-argument-hint: <topic> [-a|--autonomously]
+description: Generate a whole track of HTML lessons on a topic and save it as a factory lesson session. Jam Board shows each lesson as soon as it is written. Add -a/--autonomously to skip the questions and the outline approval. Add -q/--with-quiz to put quizzes in the lessons.
+argument-hint: <topic> [-a|--autonomously] [-q|--with-quiz]
 allowed-tools: Bash(git rev-parse *), Bash(git branch --show-current), Bash(date *), mcp__plugin_jam_jam-factory
 ---
 
@@ -97,10 +97,12 @@ Knowledge is about acquisition. Skills are about durability and flexibility. Mak
 
 For acquiring skills, difficulty is the tool. Effortful retrieval builds storage strength. Build skills through interactive lessons:
 
-- Lessons with quizzes and light in-browser tasks.
+- Lessons with quizzes, only with `-q`/`--with-quiz`, and light in-browser tasks.
 - Lessons that guide me through a list of real-world steps, such as yoga poses or commands to run in the worktree.
 
 Base each one on a **feedback loop** that tells me how I did. Keep the loop tight: give feedback at once, and automatically when you can.
+
+Without `-q`/`--with-quiz`, write no quiz. Use other feedback loops. With it, give each lesson a quiz.
 
 For quizzes, give each answer the same number of words, and the same number of characters when you can. Vary the position of the right answer across questions. Give no clue to the answer through formatting or order.
 
@@ -159,15 +161,16 @@ _Avoid_: event, step
 
 Build lessons from reusable **components** in `assets/`: stylesheets, quiz widgets, simulators, diagram helpers, and anything else a second lesson could reuse.
 
-The session starts with two components: `assets/course.css`, the shared stylesheet, and `assets/quiz.js`, the quiz widget. Read both before the first lesson. The shared stylesheet makes the track look like one course. Write each quiz in the markup that the header comment of `quiz.js` shows.
+The session starts with two components: `assets/course.css`, the shared stylesheet, and `assets/quiz.js`, the quiz widget. Read both before the first lesson. The shared stylesheet makes the track look like one course. With `-q`/`--with-quiz`, write each quiz in the markup that the header comment of `quiz.js` shows. Without it, link `quiz.js` from no lesson.
 
 Reuse is the default. Before you write a lesson, list the files in `assets/` and build from what is there. When a lesson needs something new and reusable, write it as a component in `assets/` and link to it. Never inline code that a later lesson would duplicate.
 
 ## Flags
 
-Strip the flag out of `$ARGUMENTS`. The rest is the topic. The topic never starts with a lone `-`.
+Strip the flags out of `$ARGUMENTS`. The rest is the topic. The topic never starts with a lone `-`.
 
 - **`-a` / `--autonomously`**: ask me nothing. Skip the questions and the outline approval. It sets `mode: autonomous`. Without it, `mode` is `default`.
+- **`-q` / `--with-quiz`**: write quizzes in the lessons. Without it, write none.
 
 ## Steps
 
