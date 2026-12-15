@@ -31,15 +31,12 @@ You **MUST** consider the user input before proceeding (if not empty).
    - Title: concise, under 80 characters, action-oriented (e.g. "Move session tracking to Consumer for at-least-once guarantees")
    - Body structure:
      ```markdown
-     ## Problem
      What is wrong or missing, and why it matters.
      ```
    - Present the draft to the user for feedback before creating.
 
-5. Create the issue in **web mode** so it opens in the browser for review:
-   ```
-   gh issue create --repo <owner/repo> --web --title "<title>" --body "<body>"
-   ```
+5. Create a pre-filled link and offer it to user to link. The link should bring the user to the GitHub page to create the issue. 
+User will review, adapt and submit. 
 
    > [!CAUTION]
    > ALWAYS use `--web` flag. NEVER submit the issue directly. The user will review and submit from the browser.
