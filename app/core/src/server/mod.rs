@@ -24,6 +24,8 @@ pub mod http;
 pub mod issues;
 pub mod notes;
 pub mod open;
+pub mod pr_news;
+pub mod pr_poll;
 pub mod prs;
 pub mod pty;
 pub mod refresh;
@@ -83,6 +85,8 @@ impl Server {
         let terminals = Arc::new(Terminals::default());
         let watches = Arc::new(Watches::load(repos.watches_file()));
 
+        prs::CACHE.set_news_file(repos.pr_news_file());
+
         let shared = Shared {
             store: Arc::clone(&store),
             repos: Arc::clone(&repos),
@@ -110,7 +114,13 @@ impl Server {
             let watches = Arc::clone(&server.watches);
             let stop = Arc::clone(&server.stop);
 
-            watch::start(watches, store, repos, stop)?;
+            watch::start(watches, store, Arc::clone(&repos), stop)?;
+        }
+
+        if repos.pr_news_file().is_some() {
+            let stop = Arc::clone(&server.stop);
+
+            pr_poll::start(repos, stop)?;
         }
 
         Ok(server)

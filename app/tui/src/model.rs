@@ -142,13 +142,22 @@ pub struct PathReply {
     pub path: String,
 }
 
-/// The reply of `GET /api/notifications`: the action marks of the reviewed PRs and of my own PRs.
+/// The reply of `GET /api/notifications`: the action marks of the reviewed PRs and of my own PRs, and the new PRs of each repo.
 #[derive(Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct Marks {
     #[serde(default)]
     pub notifications: Vec<Mark>,
     #[serde(default)]
     pub own: Vec<Mark>,
+    #[serde(default, rename = "newPrs")]
+    pub new_prs: Vec<NewPrs>,
+}
+
+/// The numbers of the new PRs of the main checkout `repo`.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct NewPrs {
+    pub repo: String,
+    pub numbers: Vec<u64>,
 }
 
 /// The action mark of the PR `number` of the main checkout `repo`, held in `worktree`.
@@ -204,5 +213,24 @@ mod tests {
             repo.without_temp_worktrees().worktrees,
             vec![worktree("/s/o/r/f")]
         );
+    }
+
+    #[test]
+    fn marks_read_new_prs() {
+        let body = r#"{"notifications":[],"own":[],"newPrs":[{"repo":"/m","numbers":[2,5]}]}"#;
+
+        let marks: Marks = serde_json::from_str(body).unwrap();
+
+        assert_eq!(
+            marks.new_prs,
+            vec![NewPrs {
+                repo: "/m".to_string(),
+                numbers: vec![2, 5],
+            }]
+        );
+
+        let old: Marks = serde_json::from_str(r#"{"notifications":[],"own":[]}"#).unwrap();
+
+        assert_eq!(old, Marks::default());
     }
 }

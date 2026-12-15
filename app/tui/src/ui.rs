@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The drawing of the TUI: the Worktrees and Repos panes, the PRs modal, the footer, the dialogs and the help page.
+//! The drawing of the TUI: the Worktrees, Repos and PRs panes, the footer, the dialogs and the help page.
 
 use std::time::Duration;
 
@@ -26,7 +26,7 @@ use ratatui::widgets::{
 };
 
 use crate::agents::AgentState;
-use crate::app::{App, Dialog, Pane, PrList, shown_prs};
+use crate::app::{App, Dialog, Pane};
 use crate::board::{Item, RepoRow, Row, Status, pr_status};
 use crate::filter::Filter;
 use crate::help::{self, Help};
@@ -63,14 +63,15 @@ const MAIN_KEYS: [(&str, &str); 8] = [
     ("q", "quit"),
 ];
 
-/// The keys the footer lists while the PRs modal is open, with their labels.
-const MODAL_KEYS: [(&str, &str); 6] = [
+/// The keys the footer lists in the PRs pane, with their labels.
+const PR_KEYS: [(&str, &str); 7] = [
     ("c", "checkout"),
     ("r", "review"),
-    ("o", "open"),
+    ("o", "github"),
     ("/", "filter"),
+    ("⌘r", "reload"),
     ("?", "help"),
-    ("esc", "close"),
+    ("q", "quit"),
 ];
 
 /// The keys the footer lists while the help page is open, with their labels.
@@ -119,8 +120,8 @@ const TITLE_COLUMN: usize = 3;
 /// The index of the added lines column in the rows of the Worktrees pane. The deleted lines column follows it.
 const ADDED_COLUMN: usize = 7;
 
-/// The header texts of the table columns of the Repos pane.
-const REPO_HEADER: [&str; 5] = ["Name", "PRs", "Worktrees", "Terminals", "Version"];
+/// The header texts of the table columns of the Repos pane. The two blanks after `PRs` keep the place of the new PR mark.
+const REPO_HEADER: [&str; 5] = ["Name", "PRs  ", "Worktrees", "Terminals", "Version"];
 
 /// The index of the PRs column of the Repos pane. It and the next two columns align on the right.
 const COUNT_COLUMN: usize = 1;
@@ -128,14 +129,20 @@ const COUNT_COLUMN: usize = 1;
 /// The index of the version column of the Repos pane.
 const VERSION_COLUMN: usize = 4;
 
-/// The header texts of the table columns of the PRs modal.
-const PR_HEADER: [&str; 8] = ["", "PR", "Title", "CI", "Author", "Status", "+", "−"];
+/// The header texts of the table columns of the PRs pane.
+const PR_HEADER: [&str; 7] = ["PR", "Title", "CI", "Author", "Status", "+", "−"];
 
-/// The index of the title column of the PRs modal.
-const PR_TITLE_COLUMN: usize = 2;
+/// The index of the title column of the PRs pane.
+const PR_TITLE_COLUMN: usize = 1;
 
-/// The index of the added lines column of the PRs modal. The deleted lines column follows it.
-const PR_ADDED_COLUMN: usize = 6;
+/// The index of the added lines column of the PRs pane. The deleted lines column follows it.
+const PR_ADDED_COLUMN: usize = 5;
+
+/// The cells between two table columns.
+const COLUMN_SPACING: u16 = 2;
+
+/// The cells a pane takes around its lines: two borders and two cells of padding.
+const PANE_FRAME: usize = 4;
 
 /// Where a pane sits on the screen.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -153,6 +160,7 @@ pub struct PaneHit {
 pub struct Hits {
     pub worktrees: PaneHit,
     pub repos: PaneHit,
+    pub prs: PaneHit,
 }
 
 impl Hits {
@@ -161,29 +169,31 @@ impl Hits {
         match pane {
             Pane::Worktrees => &self.worktrees,
             Pane::Repos => &self.repos,
+            Pane::Prs => &self.prs,
         }
     }
 }
 
 /// Draws `app` on `frame` and gives where the panes sit. `blink` is whether a working agent mark shows.
 pub fn draw(frame: &mut Frame, app: &App, blink: bool) -> Hits {
-    let [worktrees, repos, footer] = Layout::vertical([
-        Constraint::Fill(1),
-        Constraint::Length(repos_height(app)),
+    let [worktrees, bottom, footer] = Layout::vertical([
+        Constraint::Percentage(60),
+        Constraint::Percentage(40),
         Constraint::Length(1),
     ])
     .areas(frame.area());
 
+    let [repos, prs] =
+        Layout::horizontal([Constraint::Length(repos_width(app)), Constraint::Fill(1)])
+            .areas(bottom);
+
     let hits = Hits {
         worktrees: draw_pane(frame, app, Pane::Worktrees, worktrees, blink),
         repos: draw_pane(frame, app, Pane::Repos, repos, blink),
+        prs: draw_pane(frame, app, Pane::Prs, prs, blink),
     };
 
     draw_footer(frame, app, footer);
-
-    if let Some(modal) = app.modal() {
-        draw_modal(frame, app, modal);
-    }
 
     if let Some(dialog) = app.dialog() {
         draw_dialog(frame, dialog);
@@ -203,14 +213,17 @@ pub fn blink_on(elapsed: Duration) -> bool {
     elapsed.as_millis() % cycle < cycle / 2
 }
 
-/// The height of the Repos pane: its borders, its header and one line per repo, or its borders and one text line.
-fn repos_height(app: &App) -> u16 {
-    let lines = app
-        .board()
-        .filter(|board| !board.repos.is_empty())
-        .map_or(1, |board| board.repos.len() + 1);
+/// The width of the Repos pane: its widest cells, the spaces between its columns, its padding and its borders.
+fn repos_width(app: &App) -> u16 {
+    let lines = repo_lines(&app.items(Pane::Repos));
+    let columns = lines.header.len();
 
-    length(lines + 2)
+    let cells: usize = (0..columns)
+        .map(|column| widest(&lines.header, &lines.cells, column))
+        .sum();
+    let spacing = usize::from(COLUMN_SPACING) * columns.saturating_sub(1);
+
+    length(cells + spacing + PANE_FRAME)
 }
 
 /// Draws `pane` in `area`: its lines, or its loading or empty text, and gives where the pane and its lines sit.
@@ -225,14 +238,14 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect, blink: bool) 
 
     let block = frame_block(focused)
         .title(Span::styled(
-            format!(" {} ", title(pane)),
+            format!(" {} ", title(app, pane)),
             title_style(focused),
         ))
         .padding(Padding::horizontal(1));
 
     let block = match pane {
         Pane::Worktrees => block.title_bottom(legend()),
-        Pane::Repos => block,
+        Pane::Repos | Pane::Prs => block,
     };
 
     if app.board().is_none() {
@@ -244,34 +257,21 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect, blink: bool) 
     let filter = match pane {
         Pane::Worktrees => app.worktree_filter(),
         Pane::Repos => None,
+        Pane::Prs => app.prs_filter(),
     };
     let (block, area) = draw_filter(frame, block, filter, area);
 
-    let items = app.items(pane);
+    let table = match pane {
+        Pane::Worktrees => worktree_lines(app, blink),
+        Pane::Repos => repo_lines(&app.items(Pane::Repos)),
+        Pane::Prs => pr_lines(app),
+    };
 
-    if items.is_empty() {
-        draw_text(frame, block, empty(pane, filter.is_some()), area);
+    if table.cells.is_empty() {
+        draw_text(frame, block, empty(app, pane, filter.is_some()), area);
 
         return none;
     }
-
-    let table = match pane {
-        Pane::Repos => Lines {
-            header: header(&REPO_HEADER, |column| {
-                (COUNT_COLUMN..VERSION_COLUMN).contains(&column)
-            }),
-            cells: items.iter().map(repo_cells).collect(),
-            fill: None,
-        },
-        Pane::Worktrees => Lines {
-            header: header(&HEADER, |column| column >= ADDED_COLUMN),
-            cells: items
-                .iter()
-                .map(|item| item_cells(item, app.hidden().contains(item.path()), blink))
-                .collect(),
-            fill: Some(TITLE_COLUMN),
-        },
-    };
 
     let (rows, offset) = draw_table(frame, block, table, app.selected(pane), focused, area);
 
@@ -287,6 +287,48 @@ struct Lines {
     header: Vec<Line<'static>>,
     cells: Vec<Vec<Line<'static>>>,
     fill: Option<usize>,
+}
+
+/// The table of the Worktrees pane. `blink` is whether a working agent mark shows.
+fn worktree_lines(app: &App, blink: bool) -> Lines {
+    Lines {
+        header: header(&HEADER, |column| column >= ADDED_COLUMN),
+        cells: app
+            .items(Pane::Worktrees)
+            .iter()
+            .map(|item| item_cells(item, app.hidden().contains(item.path()), blink))
+            .collect(),
+        fill: Some(TITLE_COLUMN),
+    }
+}
+
+/// The table of the Repos pane with the lines `items`.
+fn repo_lines(items: &[Item]) -> Lines {
+    Lines {
+        header: header(&REPO_HEADER, |column| {
+            (COUNT_COLUMN..VERSION_COLUMN).contains(&column)
+        }),
+        cells: items.iter().map(repo_cells).collect(),
+        fill: None,
+    }
+}
+
+/// The table of the PRs pane: the PRs it shows, each new one with the action mark.
+fn pr_lines(app: &App) -> Lines {
+    let new = |pr: &Pr| {
+        app.selected_repo()
+            .is_some_and(|repo| repo.new_prs.contains(&pr.number))
+    };
+
+    Lines {
+        header: header(&PR_HEADER, |column| column >= PR_ADDED_COLUMN),
+        cells: app
+            .shown_prs()
+            .into_iter()
+            .map(|pr| pr_cells(pr, new(pr)))
+            .collect(),
+        fill: Some(PR_TITLE_COLUMN),
+    }
 }
 
 /// Draws the table `lines` in `block`, with the row `selected` on a dark gray background when `focused`, else in bold.
@@ -316,7 +358,7 @@ fn draw_table(
     let table = Table::new(lines.cells.into_iter().map(TableRow::new), widths)
         .header(TableRow::new(lines.header).style(Style::new().add_modifier(Modifier::BOLD)))
         .block(block)
-        .column_spacing(2)
+        .column_spacing(COLUMN_SPACING)
         .row_highlight_style(highlight);
 
     let mut state = TableState::default().with_selected(selected);
@@ -370,19 +412,29 @@ fn draw_filter<'a>(
     (Block::new(), lines)
 }
 
-fn title(pane: Pane) -> &'static str {
+/// The title of `pane`. The title of the PRs pane names the repo it shows.
+fn title(app: &App, pane: Pane) -> String {
     match pane {
-        Pane::Worktrees => "[1]-Worktrees",
-        Pane::Repos => "[2]-Repos",
+        Pane::Worktrees => "[1]-Worktrees".to_string(),
+        Pane::Repos => "[2]-Repos".to_string(),
+        Pane::Prs => match app.selected_repo() {
+            Some(repo) => format!("[3]-PRs · {}", repo.name),
+            None => "[3]-PRs".to_string(),
+        },
     }
 }
 
 /// The text of `pane` without lines. `filtered` is whether a filter exists.
-fn empty(pane: Pane, filtered: bool) -> &'static str {
+fn empty(app: &App, pane: Pane, filtered: bool) -> &'static str {
+    let unlisted = app.selected_repo().is_some_and(|repo| repo.prs.is_none());
+
     match (pane, filtered) {
         (Pane::Worktrees, true) => "No matching worktrees",
         (Pane::Worktrees, false) => "No worktrees",
         (Pane::Repos, _) => "No repos",
+        (Pane::Prs, _) if unlisted => "Loading…",
+        (Pane::Prs, true) => "No matching PRs",
+        (Pane::Prs, false) => "No PRs",
     }
 }
 
@@ -464,14 +516,9 @@ fn repo_cells(item: &Item) -> Vec<Line<'static>> {
         return Vec::new();
     };
 
-    let prs = repo
-        .prs
-        .as_ref()
-        .map_or_else(String::new, |prs| prs.len().to_string());
-
     vec![
         Line::styled(repo.name.clone(), Style::new().fg(Color::Cyan)),
-        Line::raw(prs).right_aligned(),
+        pr_count(repo).right_aligned(),
         Line::raw(repo.worktrees.to_string()).right_aligned(),
         Line::raw(repo.terminals.to_string()).right_aligned(),
         Line::styled(
@@ -481,23 +528,38 @@ fn repo_cells(item: &Item) -> Vec<Line<'static>> {
     ]
 }
 
-/// The cells of `pr` in the PRs modal, in the order of `PR_HEADER`. `checked_out` is whether a worktree holds its branch.
-fn pr_cells(pr: &Pr, checked_out: bool) -> Vec<Line<'static>> {
+/// The PR count of `repo`, then one space and the action mark when it has new PRs, else two blanks.
+fn pr_count(repo: &RepoRow) -> Line<'static> {
+    let count = repo
+        .prs
+        .as_ref()
+        .map_or_else(String::new, |prs| prs.len().to_string());
+
+    let mark = if repo.new_prs.is_empty() {
+        Span::raw(" ")
+    } else {
+        action_mark()
+    };
+
+    Line::from(vec![Span::raw(count), Span::raw(" "), mark])
+}
+
+/// The cells of `pr` in the PRs pane, in the order of `PR_HEADER`. `new` is whether it is a new PR.
+fn pr_cells(pr: &Pr, new: bool) -> Vec<Line<'static>> {
     let (added, deleted) = diff(Some((pr.additions, pr.deletions)));
 
     [
-        checkout_mark(checked_out),
-        number(Some(pr)),
-        Span::raw(pr.title.clone()),
-        ci(Some(&pr.ci)),
-        author(&pr.author),
-        status(Some(pr_status(pr))),
-        added,
-        deleted,
+        marked_number(Some(pr), new),
+        Span::raw(pr.title.clone()).into(),
+        ci(Some(&pr.ci)).into(),
+        author(&pr.author).into(),
+        status(Some(pr_status(pr))).into(),
+        added.into(),
+        deleted.into(),
     ]
     .into_iter()
     .enumerate()
-    .map(|(column, span)| align(span.into(), column >= PR_ADDED_COLUMN))
+    .map(|(column, line)| align(line, column >= PR_ADDED_COLUMN))
     .collect()
 }
 
@@ -514,16 +576,19 @@ fn widths(header: &[Line], rows: &[Vec<Line>], fill: Option<usize>) -> Vec<Const
                 return Constraint::Fill(1);
             }
 
-            let widest = std::iter::once(header)
-                .chain(rows.iter().map(Vec::as_slice))
-                .filter_map(|cells| cells.get(column))
-                .map(Line::width)
-                .max()
-                .unwrap_or(0);
-
-            Constraint::Length(length(widest))
+            Constraint::Length(length(widest(header, rows, column)))
         })
         .collect()
+}
+
+/// The width of the widest cell of `column` in `header` and `rows`.
+fn widest(header: &[Line], rows: &[Vec<Line>], column: usize) -> usize {
+    std::iter::once(header)
+        .chain(rows.iter().map(Vec::as_slice))
+        .filter_map(|cells| cells.get(column))
+        .map(Line::width)
+        .max()
+        .unwrap_or(0)
 }
 
 /// The Rex mark of `row`: a green triangle, or a blank.
@@ -569,15 +634,6 @@ fn legend() -> Line<'static> {
     Line::from(spans).style(Style::new().fg(Color::Reset))
 }
 
-/// The checkout mark of a PR: a green dot when `checked_out`, or a blank.
-fn checkout_mark(checked_out: bool) -> Span<'static> {
-    if checked_out {
-        Span::styled("●", Style::new().fg(Color::Green))
-    } else {
-        Span::raw(" ")
-    }
-}
-
 /// The branch of `row`, or its short sha when HEAD is detached, after the Rex mark in a three-cell indent.
 fn branch(row: &Row) -> Line<'static> {
     Line::from(vec![
@@ -597,9 +653,14 @@ fn number(pr: Option<&Pr>) -> Span<'static> {
 
 /// The PR number of `row`, followed by one space and the action mark when `row.marked`.
 fn pr_cell(row: &Row) -> Line<'static> {
-    let mut line = Line::from(number(row.pr.as_ref()));
+    marked_number(row.pr.as_ref(), row.marked)
+}
 
-    if row.marked {
+/// The number of `pr`, or a blank, followed by one space and the action mark when `marked`.
+fn marked_number(pr: Option<&Pr>, marked: bool) -> Line<'static> {
+    let mut line = Line::from(number(pr));
+
+    if marked {
         line.push_span(Span::raw(" "));
         line.push_span(action_mark());
     }
@@ -607,7 +668,7 @@ fn pr_cell(row: &Row) -> Line<'static> {
     line
 }
 
-/// The action mark: an orange triangle.
+/// The action mark, also the new PR mark: an orange triangle.
 fn action_mark() -> Span<'static> {
     Span::styled("▲", Style::new().fg(ORANGE))
 }
@@ -680,19 +741,19 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(version), right);
 }
 
-/// The keys of the help page while it is open, else of a filter in typing mode, else of the PRs modal while it is open, else of the selected line.
+/// The keys of the help page while it is open, else of a filter in typing mode, else of the PRs pane while it has the focus, else of the selected line.
 fn key_list(app: &App) -> &'static [(&'static str, &'static str)] {
-    let filter = match app.modal() {
-        Some(modal) => modal.filter(),
-        None => app.worktree_filter(),
-    };
+    let typing = [app.worktree_filter(), app.prs_filter()]
+        .into_iter()
+        .flatten()
+        .any(|filter| filter.typing);
 
     if app.help().is_some() {
         &HELP_KEYS
-    } else if filter.is_some_and(|filter| filter.typing) {
+    } else if typing {
         &FILTER_KEYS
-    } else if app.modal().is_some() {
-        &MODAL_KEYS
+    } else if app.focus() == Pane::Prs {
+        &PR_KEYS
     } else if matches!(app.selected_item(), Some(Item::Main(_))) {
         &MAIN_KEYS
     } else {
@@ -714,59 +775,6 @@ fn keys(keys: &[(&'static str, &'static str)]) -> Line<'static> {
     }
 
     Line::from(spans)
-}
-
-/// Draws `modal` over the panes: the open PRs of its repo that its filter matches, or its loading or empty text.
-fn draw_modal(frame: &mut Frame, app: &App, modal: &PrList) {
-    let Some(repo) = app.board().and_then(|board| board.repo(&modal.main)) else {
-        return;
-    };
-
-    let [area] = Layout::horizontal([Constraint::Percentage(90)])
-        .flex(Flex::Center)
-        .areas(frame.area());
-    let [area] = Layout::vertical([Constraint::Percentage(70)])
-        .flex(Flex::Center)
-        .areas(area);
-
-    let shown = shown_prs(repo, modal.filter());
-
-    let count = repo
-        .prs
-        .as_ref()
-        .map_or_else(String::new, |prs| match modal.filter() {
-            Some(_) => format!(" ({}/{})", shown.len(), prs.len()),
-            None => format!(" ({})", prs.len()),
-        });
-
-    let block = frame_block(true)
-        .title(Span::styled(
-            format!(" PRs {}/{}{count} ", repo.org, repo.repo),
-            title_style(true),
-        ))
-        .padding(Padding::horizontal(1));
-
-    frame.render_widget(Clear, area);
-
-    let (block, area) = draw_filter(frame, block, modal.filter(), area);
-
-    match &repo.prs {
-        None => return draw_text(frame, block, "Loading…", area),
-        Some(prs) if prs.is_empty() => return draw_text(frame, block, "No open PRs", area),
-        Some(_) if shown.is_empty() => return draw_text(frame, block, "No matching PRs", area),
-        Some(_) => {}
-    }
-
-    let lines = Lines {
-        header: header(&PR_HEADER, |column| column >= PR_ADDED_COLUMN),
-        cells: shown
-            .iter()
-            .map(|pr| pr_cells(pr, repo.branches.contains(&pr.branch)))
-            .collect(),
-        fill: Some(PR_TITLE_COLUMN),
-    };
-
-    draw_table(frame, block, lines, modal.selected(), true, area);
 }
 
 /// Draws `dialog` in the center of the frame.
@@ -1072,6 +1080,7 @@ mod tests {
             branches: HashSet::new(),
             terminals: 0,
             version: None,
+            new_prs: HashSet::new(),
         }
     }
 
@@ -1229,26 +1238,20 @@ mod tests {
 
     #[test]
     fn popups_have_a_green_frame_on_the_default_background() {
-        let mut modal = app(Some(board()));
-        modal.key(press(KeyCode::Char('2')));
-        modal.key(press(KeyCode::Enter));
-
         let mut help = app(Some(board()));
         help.key(press(KeyCode::Char('?')));
 
         let mut quit = app(Some(board()));
         quit.key(press(KeyCode::Char('q')));
 
-        for (app, title) in [(&modal, "PRs octonato/jam-factory (2)"), (&help, "Help")] {
-            let buffer = buffer(app);
+        let page = buffer(&help);
 
-            let cell = cell_of(&buffer, title);
-            assert_eq!(cell.fg, Color::Green, "{title}");
-            assert_eq!(cell.bg, Color::Reset, "{title}");
-            assert!(cell.modifier.contains(Modifier::BOLD), "{title}");
+        let cell = cell_of(&page, "Help");
+        assert_eq!(cell.fg, Color::Green);
+        assert_eq!(cell.bg, Color::Reset);
+        assert!(cell.modifier.contains(Modifier::BOLD));
 
-            assert_popup_frame(&buffer, title, 0);
-        }
+        assert_popup_frame(&page, "Help", 0);
 
         let buffer = buffer(&quit);
         assert_popup_frame(&buffer, "Quit jam-board?", 1);
@@ -1281,12 +1284,23 @@ mod tests {
     }
 
     #[test]
-    fn loading_shows_in_both_panes() {
+    fn loading_shows_in_every_pane() {
         let screen = render(&app(None));
 
         assert_eq!(lines_with(&screen, "[1]-Worktrees").len(), 1);
         assert_eq!(lines_with(&screen, "[2]-Repos").len(), 1);
-        assert_eq!(lines_with(&screen, "Loading…").len(), 2);
+        assert_eq!(lines_with(&screen, "[3]-PRs").len(), 1);
+        assert_eq!(count(&screen, "Loading…"), 3);
+    }
+
+    /// The number of times `text` shows on `screen`.
+    fn count(screen: &[String], text: &str) -> usize {
+        screen.iter().map(|line| line.matches(text).count()).sum()
+    }
+
+    /// The lines of the Worktrees pane on `screen`, borders included.
+    fn worktrees_pane(screen: &[String]) -> &[String] {
+        &screen[..index_of(screen, "[2]-Repos")]
     }
 
     #[test]
@@ -1295,7 +1309,7 @@ mod tests {
 
         let worktrees = index_of(&screen, "[1]-Worktrees");
         let repos = index_of(&screen, "[2]-Repos");
-        let header = index_of(&screen, "Author");
+        let header = index_of(worktrees_pane(&screen), "Author");
 
         assert!(worktrees < header && header < repos, "{screen:#?}");
 
@@ -1674,8 +1688,8 @@ mod tests {
         assert!(columns.is_sorted(), "{header}");
         assert!(index_of(&screen, "[2]-Repos") < index_of(&screen, "Terminals"));
 
-        let jam_factory = line_with(&screen, "Jam Factory");
-        assert!(jam_factory.contains("v0.4.0"), "{jam_factory}");
+        let jam_factory = line_with(&screen, "v0.4.0");
+        assert!(jam_factory.contains("Jam Factory"), "{jam_factory}");
         assert_eq!(end(jam_factory, "2"), end(header, "PRs"), "{jam_factory}");
         assert_eq!(
             end(jam_factory, "3"),
@@ -1743,39 +1757,34 @@ mod tests {
         );
     }
 
+    /// The text of the PRs pane on each line of `screen` from its title down, cut at the left border of the pane.
+    fn prs_pane(screen: &[String]) -> Vec<String> {
+        let title = index_of(screen, "[3]-PRs");
+        let left = column(&screen[title], "[3]-PRs").unwrap() - 2;
+
+        screen[title..]
+            .iter()
+            .map(|line| line.chars().skip(left).collect())
+            .collect()
+    }
+
     #[test]
-    fn the_prs_modal_shows_the_prs_of_its_repo() {
+    fn the_prs_pane_shows_the_prs_of_the_selected_repo() {
         let mut app = app(Some(board()));
-        app.key(press(KeyCode::Char('2')));
-        app.key(press(KeyCode::Enter));
+        app.key(press(KeyCode::Char('3')));
 
         let screen = render(&app);
+        let pane = prs_pane(&screen);
 
-        let title = index_of(&screen, "PRs octonato/jam-factory (2)");
-        let modal = &screen[title..];
+        assert!(pane[0].contains("[3]-PRs · Jam Factory"), "{}", pane[0]);
 
-        let header = &modal[1];
-        let columns: Vec<Option<usize>> = ["PR", "Title", "CI", "Author", "Status", "+", "−"]
-            .iter()
-            .map(|text| column(header, text))
-            .collect();
+        let header = &pane[1];
+        let columns: Vec<Option<usize>> =
+            PR_HEADER.iter().map(|text| column(header, text)).collect();
         assert!(columns.iter().all(Option::is_some), "{header}");
         assert!(columns.is_sorted(), "{header}");
 
-        let checked_out = line_with(modal, "#212");
-        for text in [
-            "●",
-            "Jam Board TUI",
-            "passing",
-            USER,
-            "draft",
-            "+120",
-            "−12",
-        ] {
-            assert!(checked_out.contains(text), "{text} in {checked_out}");
-        }
-
-        let other = line_with(modal, "#305");
+        let other = line_with(&pane, "#305");
         for text in [
             "Speed up the store",
             "failing",
@@ -1787,35 +1796,128 @@ mod tests {
             assert!(other.contains(text), "{text} in {other}");
         }
         assert!(!other.contains('●'), "{other}");
+        assert!(lines_with(&pane, "#212").is_empty());
 
         let selected = selected_lines(&app);
-        assert!(
-            selected.iter().any(|line| line.contains("#212")),
-            "{selected:#?}"
-        );
-        assert!(
-            !selected.iter().any(|line| line.contains("#305")),
-            "{selected:#?}"
-        );
+        assert_eq!(selected.len(), 1, "{selected:#?}");
+        assert!(selected[0].contains("#305"), "{}", selected[0]);
 
         let footer = screen.last().unwrap();
         assert!(
-            footer.contains("checkout: c | review: r | open: o | filter: / | help: ? | close: esc"),
+            footer.contains(
+                "checkout: c | review: r | github: o | filter: / | reload: ⌘r | help: ? | quit: q"
+            ),
             "{footer}"
         );
     }
 
     #[test]
-    fn the_prs_modal_without_a_listing_is_loading() {
+    fn the_prs_pane_shows_loading_then_empty_texts() {
         let mut app = app(Some(board()));
         app.key(press(KeyCode::Char('2')));
         app.key(press(KeyCode::Down));
-        app.key(press(KeyCode::Enter));
 
-        let screen = render(&app);
+        let pane = prs_pane(&render(&app));
 
-        assert_eq!(lines_with(&screen, "PRs acme/foo").len(), 1);
-        assert_eq!(lines_with(&screen, "Loading…").len(), 1);
+        assert!(pane[0].contains("[3]-PRs · foo"), "{}", pane[0]);
+        assert_eq!(lines_with(&pane, "Loading…").len(), 1);
+
+        let mut listed = board();
+        listed.repos[1].prs = Some(vec![]);
+        app.set_board(listed);
+
+        let pane = prs_pane(&render(&app));
+
+        assert!(lines_with(&pane, "Loading…").is_empty());
+        assert_eq!(lines_with(&pane, "No PRs").len(), 1);
+
+        let mut held = board();
+        held.repos[1].prs = Some(vec![pr(90, "Retry budget", USER, "retry-budget")]);
+        held.repos[1].branches = HashSet::from(["retry-budget".to_string()]);
+        app.set_board(held);
+
+        let pane = prs_pane(&render(&app));
+
+        assert!(lines_with(&pane, "#90").is_empty());
+        assert_eq!(lines_with(&pane, "No PRs").len(), 1);
+    }
+
+    #[test]
+    fn the_worktrees_pane_takes_60_percent_and_the_bottom_row_40() {
+        let screen = render_sized(&app(Some(board())), 140, 100);
+
+        let worktrees = index_of(&screen, "[1]-Worktrees");
+        let legend = index_of(&screen, LEGEND_TEXT);
+        let bottom = index_of(&screen, "[2]-Repos");
+
+        assert_eq!(worktrees, 0);
+        assert_eq!(legend - worktrees + 1, 59);
+        assert_eq!(bottom, legend + 1);
+        assert!(screen[98].starts_with('╰'), "{}", screen[98]);
+        assert_eq!(98 - bottom + 1, 40);
+        assert!(screen[99].contains("zed: z"), "{}", screen[99]);
+    }
+
+    #[test]
+    fn the_repos_and_prs_panes_sit_side_by_side() {
+        let screen = render(&app(Some(board())));
+
+        let top = index_of(&screen, "[2]-Repos");
+        let line = &screen[top];
+        let repos = column(line, "[2]-Repos").unwrap();
+        let prs = column(line, "[3]-PRs").unwrap();
+        assert!(repos < prs, "{line}");
+        assert_eq!(index_of(&screen, "[3]-PRs"), top);
+
+        let header = line_with(&screen, "Terminals");
+        let version = end(header, "Version").unwrap();
+        assert_eq!(column(line, "╮╭"), Some(version + 1), "{line}");
+        assert!(line.ends_with('╮'), "{line}");
+    }
+
+    #[test]
+    fn a_repo_with_new_prs_shows_an_orange_mark_after_its_count() {
+        let mut board = board();
+        board.repos[0].new_prs = HashSet::from([305]);
+        let buffer = buffer(&app(Some(board)));
+        let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
+
+        let header = line_with(&screen, "Terminals");
+        let index = index_of(&screen, "v0.4.0");
+        let line = &screen[index];
+        assert!(line.contains("2 ▲"), "{line}");
+        assert_eq!(end(line, "2"), end(header, "PRs"), "{line}");
+
+        let mark = column(line, "▲").unwrap();
+        let cells = cell_lines(&buffer).nth(index).unwrap();
+        assert_eq!(cells[mark].fg, ORANGE);
+
+        let foo = line_with(&screen, " foo ");
+        assert!(!foo.contains('▲'), "{foo}");
+    }
+
+    #[test]
+    fn a_new_pr_shows_an_orange_mark_after_its_number() {
+        let mut board = board();
+        board.repos[0].new_prs = HashSet::from([305]);
+        board.repos[0]
+            .prs
+            .as_mut()
+            .unwrap()
+            .push(pr(318, "Add a pane", "carol", "carol/pane"));
+        let buffer = buffer(&app(Some(board)));
+        let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
+
+        let index = index_of(&screen, "#305");
+        let new = &screen[index];
+        assert!(new.contains("#305 ▲"), "{new}");
+
+        let mark = column(new, "#305 ▲").unwrap() + 5;
+        let cells = cell_lines(&buffer).nth(index).unwrap();
+        assert_eq!(cells[mark].fg, ORANGE);
+
+        let old = line_with(&screen, "#318");
+        assert!(!old.contains("#318 ▲"), "{old}");
     }
 
     #[test]
@@ -1839,7 +1941,7 @@ mod tests {
     fn columns_align_across_sections() {
         let screen = render(&app(Some(board())));
 
-        let header = line_with(&screen, "Author");
+        let header = line_with(worktrees_pane(&screen), "Author");
         let pr = column(header, "PR");
 
         assert!(pr.is_some(), "{header}");
@@ -1867,7 +1969,7 @@ mod tests {
     fn diff_columns_align_on_the_right() {
         let screen = render(&app(Some(board())));
 
-        let header = line_with(&screen, "Author");
+        let header = line_with(worktrees_pane(&screen), "Author");
         let jb_tui = line_with(&screen, "jb-tui");
         let fix_footer = line_with(&screen, "fix-footer");
         let retry_budget = line_with(&screen, "retry-budget");
@@ -1960,6 +2062,7 @@ mod tests {
 
         assert_eq!(lines_with(&screen, "No worktrees").len(), 1);
         assert_eq!(lines_with(&screen, "No repos").len(), 1);
+        assert_eq!(lines_with(&screen, "No PRs").len(), 1);
         assert!(lines_with(&screen, "Loading…").is_empty());
     }
 
@@ -2092,14 +2195,48 @@ mod tests {
     }
 
     #[test]
-    fn a_double_click_on_a_main_line_opens_its_prs() {
+    fn a_double_click_on_a_main_line_lists_its_prs() {
         let mut app = app(Some(board()));
         let first = Instant::now();
 
         click_on(&mut app, "acme/gateway", first);
-        click_on(&mut app, "acme/gateway", first + Duration::from_millis(100));
 
-        assert!(app.modal().is_some());
+        assert_eq!(
+            click_on(&mut app, "acme/gateway", first + Duration::from_millis(100)),
+            Some(Action::ListPrs {
+                main: main("acme", "gateway"),
+            })
+        );
+        assert_eq!(app.focus(), Pane::Prs);
+        assert_eq!(
+            app.selected_repo().map(|repo| repo.main.clone()),
+            Some(main("acme", "gateway"))
+        );
+    }
+
+    #[test]
+    fn clicking_a_pr_selects_it_and_a_double_click_does_nothing() {
+        let mut board = board();
+        board.repos[0]
+            .prs
+            .as_mut()
+            .unwrap()
+            .push(pr(318, "Add a pane", "carol", "carol/pane"));
+        let mut app = app(Some(board));
+        let first = Instant::now();
+
+        assert_eq!(click_on(&mut app, "#318", first), None);
+        assert_eq!(app.focus(), Pane::Prs);
+        assert_eq!(app.selected(Pane::Prs), Some(1));
+
+        assert_eq!(
+            click_on(&mut app, "#318", first + Duration::from_millis(100)),
+            None
+        );
+
+        let selected = selected_lines(&app);
+        assert_eq!(selected.len(), 1, "{selected:#?}");
+        assert!(selected[0].contains("#318"), "{}", selected[0]);
     }
 
     #[test]
@@ -2158,7 +2295,7 @@ mod tests {
         let mut app = app(Some(board()));
         app.key(press(KeyCode::Char('?')));
 
-        let screen = render_sized(&app, 140, 48);
+        let screen = render_sized(&app, 140, 50);
 
         assert_eq!(lines_with(&screen, " Help ").len(), 1);
 
@@ -2188,11 +2325,11 @@ mod tests {
 
         let zed = column(line_with(&screen, "Open in Zed"), "Open in Zed");
         let quit = column(line_with(&screen, "Quit, after"), "Quit, after");
-        let close = column(line_with(&screen, "  Close"), "Close");
+        let select = column(line_with(&screen, "Select a PR"), "Select a PR");
 
         assert!(zed.is_some());
         assert_eq!(quit, zed);
-        assert_eq!(close, zed);
+        assert_eq!(select, zed);
     }
 
     #[test]
@@ -2228,7 +2365,7 @@ mod tests {
         let screen = render_sized(&app, 140, 12);
 
         assert_eq!(lines_with(&screen, "│ Board ").len(), 1);
-        assert!(lines_with(&screen, "│ PRs modal ").is_empty());
+        assert!(lines_with(&screen, "│ PRs pane ").is_empty());
         assert!(screen.last().unwrap().contains("close: esc"));
 
         for _ in 0..help::line_count() {
@@ -2298,49 +2435,54 @@ mod tests {
     }
 
     #[test]
-    fn the_prs_modal_filter_shows_its_bar_its_count_and_the_typing_footer() {
-        let mut app = app(Some(board()));
-        app.key(press(KeyCode::Char('2')));
-        app.key(press(KeyCode::Enter));
+    fn the_prs_filter_shows_its_bar_and_the_typing_footer() {
+        let mut board = board();
+        board.repos[0]
+            .prs
+            .as_mut()
+            .unwrap()
+            .push(pr(318, "Add a pane", "carol", "carol/pane"));
+        let mut app = app(Some(board));
+        app.key(press(KeyCode::Char('3')));
         app.key(press(KeyCode::Char('/')));
         for char in "bob".chars() {
             app.key(press(KeyCode::Char(char)));
         }
 
         let screen = render(&app);
-        let modal = &screen[index_of(&screen, "PRs octonato/jam-factory (1/2)")..];
+        let pane = prs_pane(&screen);
 
-        assert_eq!(lines_with(modal, "/bob█").len(), 1);
-        assert_eq!(lines_with(modal, "#305").len(), 1);
-        assert!(lines_with(modal, "#212").is_empty());
+        assert_eq!(lines_with(&pane, "/bob█").len(), 1);
+        assert_eq!(lines_with(&pane, "#305").len(), 1);
+        assert!(lines_with(&pane, "#318").is_empty());
         assert!(screen.last().unwrap().contains("apply: enter | clear: esc"));
 
         app.key(press(KeyCode::Enter));
         let screen = render(&app);
+        let pane = prs_pane(&screen);
 
-        assert!(lines_with(&screen, "/bob█").is_empty());
-        assert_eq!(lines_with(&screen, " /bob").len(), 1);
+        assert!(lines_with(&pane, "/bob█").is_empty());
+        assert_eq!(lines_with(&pane, " /bob").len(), 1);
         assert!(
             screen
                 .last()
                 .unwrap()
-                .contains("checkout: c | review: r | open: o | filter: / | help: ? | close: esc")
+                .contains("checkout: c | review: r | github: o | filter: / | reload: ⌘r")
         );
     }
 
     #[test]
-    fn the_prs_modal_without_a_match_shows_its_text_and_bar() {
+    fn the_prs_pane_without_a_match_shows_its_text_and_bar() {
         let mut app = app(Some(board()));
-        app.key(press(KeyCode::Char('2')));
-        app.key(press(KeyCode::Enter));
+        app.key(press(KeyCode::Char('3')));
         app.key(press(KeyCode::Char('/')));
         for char in "zzz".chars() {
             app.key(press(KeyCode::Char(char)));
         }
 
-        let screen = render(&app);
+        let pane = prs_pane(&render(&app));
 
-        assert_eq!(lines_with(&screen, "No matching PRs").len(), 1);
-        assert_eq!(lines_with(&screen, "/zzz█").len(), 1);
+        assert_eq!(lines_with(&pane, "No matching PRs").len(), 1);
+        assert_eq!(lines_with(&pane, "/zzz█").len(), 1);
     }
 }

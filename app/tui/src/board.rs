@@ -124,6 +124,8 @@ pub struct RepoRow {
     /// The number of Rex sessions of the repo.
     pub terminals: usize,
     pub version: Option<String>,
+    /// The numbers of the new PRs of the repo.
+    pub new_prs: HashSet<u64>,
 }
 
 impl RepoRow {
@@ -207,6 +209,7 @@ pub fn build(
             prs.get(&repo.path),
             github.get(&repo.path),
             rex,
+            marks,
         ));
 
         let open = prs.get(&repo.path).map_or(&[][..], Vec::as_slice);
@@ -229,12 +232,13 @@ pub fn build(
     board
 }
 
-/// The repo row of `repo`, with its open PRs in `prs`, its `github` data and its sessions in `rex`.
+/// The repo row of `repo`, with its open PRs in `prs`, its `github` data, its sessions in `rex` and its new PRs in `marks`.
 fn repo_row(
     repo: &Repo,
     prs: Option<&Vec<Pr>>,
     github: Option<&RepoGithub>,
     rex: &HashSet<String>,
+    marks: &Marks,
 ) -> RepoRow {
     let linked: Vec<&Worktree> = repo
         .worktrees
@@ -253,6 +257,13 @@ fn repo_row(
         .filter(|label| rex::in_repo(label, &repo.org, &repo.repo))
         .count();
 
+    let new_prs = marks
+        .new_prs
+        .iter()
+        .filter(|new| new.repo == repo.path)
+        .flat_map(|new| new.numbers.iter().copied())
+        .collect();
+
     RepoRow {
         main: repo.path.clone(),
         org: repo.org.clone(),
@@ -267,6 +278,7 @@ fn repo_row(
             .collect(),
         terminals,
         version: github.and_then(|github| github.version.clone()),
+        new_prs,
     }
 }
 
@@ -327,7 +339,7 @@ fn is_marked(row: &Row, marks: &Marks) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Ci, Mark, Review};
+    use crate::model::{Ci, Mark, NewPrs, Review};
 
     const USER: &str = "me";
 
@@ -660,6 +672,7 @@ mod tests {
                 mark("/w/review-other", 4),
                 mark("/w/mine-no-pr", 5),
             ],
+            new_prs: Vec::new(),
         };
 
         let board = build(
@@ -976,7 +989,48 @@ mod tests {
                 branches: HashSet::from(["a".to_string(), "alice/f".to_string()]),
                 terminals: 2,
                 version: Some("v1.2.0".to_string()),
+                new_prs: HashSet::new(),
             }]
+        );
+    }
+
+    #[test]
+    fn a_repo_row_holds_its_new_prs() {
+        let repos = [repo("o", "a", vec![]), repo("o", "b", vec![])];
+        let marks = Marks {
+            new_prs: vec![
+                NewPrs {
+                    repo: main("o", "a"),
+                    numbers: vec![2, 5],
+                },
+                NewPrs {
+                    repo: main("o", "gone"),
+                    numbers: vec![9],
+                },
+            ],
+            ..Marks::default()
+        };
+
+        let board = build(
+            &repos,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &marks,
+            &HashSet::new(),
+            &HashMap::new(),
+            USER,
+        );
+
+        let new_prs: Vec<(&str, &HashSet<u64>)> = board
+            .repos
+            .iter()
+            .map(|repo| (repo.repo.as_str(), &repo.new_prs))
+            .collect();
+
+        assert_eq!(
+            new_prs,
+            vec![("a", &HashSet::from([2, 5])), ("b", &HashSet::new())]
         );
     }
 

@@ -533,6 +533,34 @@ mod tests {
     }
 
     #[test]
+    fn a_github_listing_leaves_the_new_prs_unchanged() {
+        let main = PathBuf::from("/s/o/r/main");
+        let path = main.to_string_lossy().into_owned();
+        let repos = FixedRepos(vec![main.clone()]);
+        let repo = configured_main(&repos, &github_target(&main)).unwrap();
+        let alice = json!({ "login": "alice" });
+        let first = json!([listed(1, alice.clone(), 1)]);
+        let second = json!([listed(1, alice.clone(), 1), listed(2, alice, 2)]);
+        let runner = StubRunner::new(vec![
+            Ok(first.to_string()),
+            Ok(REMOTE.to_string()),
+            Ok(RELEASE.to_string()),
+            Ok(second.to_string()),
+        ]);
+        let prs = PrCache::default();
+        let cache = GithubCache::default();
+
+        prs::check_prs(&repo, Some("me"), &runner, &prs).unwrap();
+        let checked_at = prs.listed_at(&path);
+
+        let response = get_with(&repos, &github_target(&main), &runner, &prs, &cache, &now);
+
+        assert_eq!(body(&response)["prs"], 2);
+        assert_eq!(prs.new_prs(), vec![]);
+        assert_eq!(prs.listed_at(&path), checked_at);
+    }
+
+    #[test]
     fn a_failed_call_keeps_the_last_values() {
         let main = PathBuf::from("/s/o/r/main");
         let repos = FixedRepos(vec![main.clone()]);

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The filter of the Worktrees pane and the PRs modal, and the matchers it uses.
+//! The filter of the Worktrees pane and the PRs pane, and the matchers it uses.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 

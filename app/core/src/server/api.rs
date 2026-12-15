@@ -90,6 +90,7 @@ pub fn post(
             archive(store, request, [org, repo, branch, id])
         }
         ["", "api", "open", ..] => open::post(store, repos, request),
+        ["", "api", "prs", "seen"] => prs::seen(repos, request, &prs::CACHE),
         ["", "api", "prs", ..] => prs::post(repos, request),
         ["", "api", "submit", ..] => submit::post(store, repos, watches, request),
         ["", "api", "terminals", ..] => terminals::post(terminals, request),

@@ -689,12 +689,18 @@ impl Watches {
     }
 }
 
-/// Answers `GET /api/notifications` with the notifications of `watches`.
+/// Answers `GET /api/notifications` with the notifications of `watches` and the new pull requests of `prs::CACHE`.
 pub fn get(watches: &Watches) -> Response {
+    get_with(watches, &prs::CACHE)
+}
+
+/// Answers `GET /api/notifications` with the notifications of `watches` and the new pull requests of `cache`.
+pub fn get_with(watches: &Watches, cache: &PrCache) -> Response {
     json_response(&json!({
         "notifications": watches.notifications(),
         "reviewed": watches.reviewed(),
         "own": watches.own_notifications(),
+        "newPrs": cache.new_prs(),
     }))
 }
 
@@ -1051,7 +1057,7 @@ fn write(path: &Path, watches: &[Watch]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
+    use std::collections::{BTreeMap, VecDeque};
     use std::fs;
     use std::process::{Command, Stdio};
 
@@ -1060,7 +1066,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::server::prs::LIST_FIELDS;
+    use crate::server::prs::{LIST_FIELDS, check_prs};
     use crate::server::repos::FixedRepos;
 
     /// A runner call: the folder, the program and its arguments.
@@ -2461,8 +2467,64 @@ mod tests {
         assert_eq!(response.status, 200);
         assert_eq!(
             serde_json::from_slice::<Value>(&response.body).unwrap(),
-            json!({ "notifications": [{ "repo": "/m", "number": 42, "worktree": "/m-fix", "head": "bbb" }], "reviewed": [], "own": [] })
+            json!({ "notifications": [{ "repo": "/m", "number": 42, "worktree": "/m-fix", "head": "bbb" }], "reviewed": [], "own": [], "newPrs": [] })
         );
+    }
+
+    #[test]
+    fn notifications_carry_new_prs() {
+        let repos = FixedRepos(vec![PathBuf::from("/m")]);
+        let main = repos::find_main(&repos, Path::new("/m")).unwrap();
+        let runner = StubRunner::new(vec![
+            ok(&json!([listed(1, "aaa")]).to_string()),
+            ok(&json!([listed(1, "aaa"), listed(2, "bbb")]).to_string()),
+        ]);
+        let cache = PrCache::default();
+
+        check_prs(&main, Some("me"), &runner, &cache).unwrap();
+        check_prs(&main, Some("me"), &runner, &cache).unwrap();
+
+        let response = get_with(&Watches::load(None), &cache);
+
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&response.body).unwrap(),
+            json!({ "notifications": [], "reviewed": [], "own": [], "newPrs": [{ "repo": "/m", "numbers": [2] }] })
+        );
+    }
+
+    #[test]
+    fn the_watch_poll_never_marks_new_prs() {
+        /// The main checkout `/m` with background polling off, and the GitHub user `me`.
+        struct UnpolledRepos;
+
+        impl RepoList for UnpolledRepos {
+            fn paths(&self) -> Result<Vec<PathBuf>, String> {
+                Ok(vec![PathBuf::from("/m")])
+            }
+
+            fn github_user(&self) -> Result<Option<String>, String> {
+                Ok(Some("me".to_string()))
+            }
+
+            fn poll_intervals(&self) -> Result<BTreeMap<PathBuf, Option<Duration>>, String> {
+                Ok(BTreeMap::from([(PathBuf::from("/m"), None)]))
+            }
+        }
+
+        let watches = Watches::load(None);
+        let runner = StubRunner::new(vec![
+            ok(&json!([listed(1, "aaa")]).to_string()),
+            ok(&json!([listed(1, "aaa"), listed(2, "bbb")]).to_string()),
+        ]);
+        let cache = PrCache::default();
+
+        watches.poll_github(&UnpolledRepos, &runner, &cache);
+        watches.poll_github(&UnpolledRepos, &runner, &cache);
+
+        assert_eq!(cache.list("/m").map(|prs| prs.len()), Some(2));
+        assert_eq!(cache.new_prs(), vec![]);
+        assert_eq!(cache.listed_at("/m"), None);
     }
 
     #[test]
@@ -2904,7 +2966,7 @@ mod tests {
         assert_eq!(response.status, 200);
         assert_eq!(
             serde_json::from_slice::<Value>(&response.body).unwrap(),
-            json!({ "notifications": [], "reviewed": [], "own": [{ "repo": "/m", "number": 42, "worktree": "/m-fix" }] })
+            json!({ "notifications": [], "reviewed": [], "own": [{ "repo": "/m", "number": 42, "worktree": "/m-fix" }], "newPrs": [] })
         );
     }
 }

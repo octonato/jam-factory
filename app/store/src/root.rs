@@ -138,7 +138,7 @@ pub struct SignInHostsError {
     pub reason: String,
 }
 
-/// One entry of `repos`: a local `org/repo` with its checkout, GitHub name, spec folder, PR setting, display name and optional Rex template.
+/// One entry of `repos`: a local `org/repo` with its checkout, GitHub name, spec folder, PR setting, display name, optional Rex template and optional PR poll minutes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RepoEntry {
     pub key: String,
@@ -148,6 +148,7 @@ pub struct RepoEntry {
     pub pr_enabled: bool,
     pub name: Option<String>,
     pub rex_template: Option<PathBuf>,
+    pub pr_poll_minutes: Option<i64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -171,6 +172,8 @@ struct RepoConfig {
         deserialize_with = "template_reference"
     )]
     rex_template: Option<String>,
+    #[serde(rename = "prPollMinutes", default, deserialize_with = "poll_minutes")]
+    pr_poll_minutes: Option<i64>,
 }
 
 /// Reads a configured template path, rejecting explicit null and other non-string values.
@@ -180,6 +183,15 @@ fn template_reference<'de, D: serde::Deserializer<'de>>(
     String::deserialize(deserializer)
         .map(Some)
         .map_err(|error| serde::de::Error::custom(format!("rexTemplate: {error}")))
+}
+
+/// Reads the minutes between two PR polls, rejecting explicit null and other non-integer values.
+fn poll_minutes<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i64>, D::Error> {
+    i64::deserialize(deserializer)
+        .map(Some)
+        .map_err(|error| serde::de::Error::custom(format!("prPollMinutes: {error}")))
 }
 
 #[derive(Default, Deserialize)]
@@ -398,6 +410,7 @@ fn repo_entry(home: &Path, key: String, value: Value) -> Result<RepoEntry, Strin
         pr_enabled: config.pr_enabled.unwrap_or(true),
         name: config.name,
         rex_template,
+        pr_poll_minutes: config.pr_poll_minutes,
     })
 }
 
@@ -804,6 +817,7 @@ mod tests {
                 pr_enabled: true,
                 name: None,
                 rex_template: None,
+                pr_poll_minutes: None,
             }]
         );
     }
@@ -828,6 +842,7 @@ mod tests {
                 pr_enabled: false,
                 name: Some("Bar".to_string()),
                 rex_template: None,
+                pr_poll_minutes: None,
             }]
         );
     }
@@ -935,6 +950,62 @@ mod tests {
             err.to_string().contains(&config.display().to_string()),
             "{err}"
         );
+    }
+
+    #[test]
+    fn pr_poll_minutes_reads_an_integer() {
+        let home = tempfile::tempdir().unwrap();
+        write_config(
+            home.path(),
+            r#"{ "repos": { "a/b": { "prPollMinutes": 10 } } }"#,
+        );
+
+        let entries = resolve_repo_entries(home.path()).unwrap();
+
+        assert_eq!(entries[0].pr_poll_minutes, Some(10));
+    }
+
+    #[test]
+    fn pr_poll_minutes_defaults_to_none() {
+        let home = tempfile::tempdir().unwrap();
+        write_config(home.path(), r#"{ "repos": { "a/b": {} } }"#);
+
+        let entries = resolve_repo_entries(home.path()).unwrap();
+
+        assert_eq!(entries[0].pr_poll_minutes, None);
+    }
+
+    #[test]
+    fn pr_poll_minutes_reads_zero_and_negatives() {
+        let home = tempfile::tempdir().unwrap();
+
+        for minutes in [0, -1] {
+            let text = format!(r#"{{ "repos": {{ "a/b": {{ "prPollMinutes": {minutes} }} }} }}"#);
+            write_config(home.path(), &text);
+
+            let entries = resolve_repo_entries(home.path()).unwrap();
+
+            assert_eq!(entries[0].pr_poll_minutes, Some(minutes), "{text}");
+        }
+    }
+
+    #[test]
+    fn pr_poll_minutes_of_another_type_is_an_error() {
+        let home = tempfile::tempdir().unwrap();
+
+        for value in [r#""10""#, "2.5"] {
+            let text = format!(r#"{{ "repos": {{ "a/b": {{ "prPollMinutes": {value} }} }} }}"#);
+            let config = write_config(home.path(), &text);
+
+            let err = resolve_repo_entries(home.path()).unwrap_err();
+
+            assert!(
+                err.to_string().contains(&config.display().to_string()),
+                "{value}: {err}"
+            );
+            assert!(err.reason.contains("prPollMinutes"), "{value}: {err}");
+            assert!(err.reason.contains("a/b"), "{value}: {err}");
+        }
     }
 
     #[test]

@@ -313,6 +313,8 @@ fn spawn_action(
         let changes_board = matches!(
             action,
             Action::Dismiss { .. }
+                | Action::Seen { .. }
+                | Action::ListPrs { .. }
                 | Action::Delete { .. }
                 | Action::ResetBranch(_)
                 | Action::Checkout { .. }
@@ -479,6 +481,9 @@ mod tests {
             unreachable!()
         }
         fn dismiss(&self, _: &str, _: u64) -> Result<(), String> {
+            unreachable!()
+        }
+        fn seen(&self, _: &str) -> Result<(), String> {
             unreachable!()
         }
         fn remove(&self, _: &str, _: bool) -> Result<(), String> {

@@ -61,6 +61,9 @@ pub trait Api: Send + Sync {
     /// Dismisses the action mark of the PR `number` in `worktree`.
     fn dismiss(&self, worktree: &str, number: u64) -> Result<(), String>;
 
+    /// Marks the new PRs of the main checkout `main` as seen.
+    fn seen(&self, main: &str) -> Result<(), String>;
+
     /// Removes the linked `worktree` and its branch. Without `force`, the server refuses an unmerged worktree.
     fn remove(&self, worktree: &str, force: bool) -> Result<(), String>;
 
@@ -191,6 +194,12 @@ impl Api for Client {
         let target = format!("/api/notifications/dismiss?path={path}&number={number}");
 
         self.post(&target, TIMEOUT)
+    }
+
+    fn seen(&self, main: &str) -> Result<(), String> {
+        let path = encode(main);
+
+        self.post(&format!("/api/prs/seen?path={path}"), TIMEOUT)
     }
 
     fn remove(&self, worktree: &str, force: bool) -> Result<(), String> {
@@ -502,6 +511,7 @@ mod tests {
             Ok(Marks {
                 notifications: vec![mark(42, "/m-fix")],
                 own: vec![mark(7, "/m-own")],
+                new_prs: Vec::new(),
             })
         );
     }
@@ -540,6 +550,22 @@ mod tests {
             assert_eq!(header(head, "Origin"), None, "{head}");
             assert_eq!(query_field(target(head), "path").as_deref(), Some(path));
         }
+    }
+
+    #[test]
+    fn seen_posts_the_encoded_main() {
+        let stub = Stub::serve(vec![reply("204 No Content", "")]);
+
+        assert_eq!(stub.client().seen("/m"), Ok(()));
+
+        let head = stub.request();
+
+        assert!(
+            head.starts_with("POST /api/prs/seen?path=%2Fm HTTP/1.1\r\n"),
+            "{head}"
+        );
+        assert_eq!(header(&head, "Content-Length"), Some("0"), "{head}");
+        assert_eq!(header(&head, "Origin"), None, "{head}");
     }
 
     #[test]

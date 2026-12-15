@@ -48,6 +48,8 @@ fn run_with_env(
     match action {
         Action::Open { tool, worktree } => api.open(tool, worktree).map(done),
         Action::Dismiss { worktree, number } => api.dismiss(worktree, *number).map(done),
+        Action::Seen { main } => api.seen(main).map(done),
+        Action::ListPrs { main } => list_prs(api, main).map(done),
         Action::Delete { worktree, force } => api
             .remove(worktree, *force)
             .map(|()| Outcome::Deleted(worktree.clone())),
@@ -145,6 +147,14 @@ fn done(_: ()) -> Outcome {
     Outcome::Done
 }
 
+/// Lists the PRs of the main checkout `main` with `gh`. A reply error comes back with the path of `main`.
+fn list_prs(api: &dyn Api, main: &str) -> Result<(), String> {
+    match api.prs(main, false)?.error {
+        Some(error) => Err(format!("{main}: {error}")),
+        None => Ok(()),
+    }
+}
+
 /// The label of the Rex session of `row` by `author`, and the label of its first window.
 fn session<'a>(author: &str, row: &'a Row) -> (String, &'a str) {
     let label = rex::label(author, &row.org, &row.repo, &row.branch);
@@ -205,12 +215,16 @@ mod tests {
         }
     }
 
-    /// An `Api` that records the open and dismiss calls.
+    /// An `Api` that records its calls.
     #[derive(Default)]
     struct StubApi {
         calls: Mutex<Vec<String>>,
         /// The path a checkout gives, or `/s/o/r/feat` when `None`.
         checked_out: Option<&'static str>,
+        /// The error of the PR listing reply.
+        prs_error: Option<&'static str>,
+        /// The transport error of the PR listing.
+        prs_failure: Option<&'static str>,
     }
 
     impl Api for StubApi {
@@ -218,8 +232,18 @@ mod tests {
             unreachable!("actions never read the repos")
         }
 
-        fn prs(&self, _main: &str, _cached: bool) -> Result<PrsReply, String> {
-            unreachable!("actions never read the PRs")
+        fn prs(&self, main: &str, cached: bool) -> Result<PrsReply, String> {
+            assert!(!cached, "actions never read the cached PRs");
+            self.calls.lock().unwrap().push(format!("list {main}"));
+
+            if let Some(failure) = self.prs_failure {
+                return Err(failure.to_string());
+            }
+
+            Ok(PrsReply {
+                error: self.prs_error.map(str::to_string),
+                prs: Some(Vec::new()),
+            })
         }
 
         fn marks(&self) -> Result<Marks, String> {
@@ -263,6 +287,11 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("dismiss {worktree} {number}"));
+            Ok(())
+        }
+
+        fn seen(&self, main: &str) -> Result<(), String> {
+            self.calls.lock().unwrap().push(format!("seen {main}"));
             Ok(())
         }
 
@@ -380,6 +409,54 @@ mod tests {
         assert_eq!(
             *api.calls.lock().unwrap(),
             vec!["open zed /w/a b", "dismiss /w/a b 7", "remove /w/a b true"]
+        );
+        assert!(runner.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn seen_calls_the_api() {
+        let api = StubApi::default();
+        let runner = StubRunner::default();
+        let action = Action::Seen {
+            main: "/s/o/r/main".to_string(),
+        };
+
+        assert_eq!(run(&action, &api, &runner), Ok(Outcome::Done));
+
+        assert_eq!(*api.calls.lock().unwrap(), vec!["seen /s/o/r/main"]);
+        assert!(runner.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn list_prs_lists_fresh_and_reports_errors() {
+        let runner = StubRunner::default();
+        let action = Action::ListPrs {
+            main: "/s/o/r/main".to_string(),
+        };
+
+        let api = StubApi::default();
+
+        assert_eq!(run(&action, &api, &runner), Ok(Outcome::Done));
+        assert_eq!(*api.calls.lock().unwrap(), vec!["list /s/o/r/main"]);
+
+        let reply_error = StubApi {
+            prs_error: Some("not logged in"),
+            ..StubApi::default()
+        };
+
+        assert_eq!(
+            run(&action, &reply_error, &runner),
+            Err("/s/o/r/main: not logged in".to_string())
+        );
+
+        let transport_error = StubApi {
+            prs_failure: Some("jam-factory-server not reachable on port 9"),
+            ..StubApi::default()
+        };
+
+        assert_eq!(
+            run(&action, &transport_error, &runner),
+            Err("jam-factory-server not reachable on port 9".to_string())
         );
         assert!(runner.calls.lock().unwrap().is_empty());
     }

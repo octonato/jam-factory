@@ -14,8 +14,8 @@
 
 //! Lists, caches, refreshes, checks out and opens the pull requests of a configured main checkout with `gh` and `git`.
 //! Routes: `GET /api/prs?path=<main checkout>`, `GET /api/prs/cached?path=<main checkout>`,
-//! `GET /api/prs/view?path=<main checkout>&number=<N>`, `POST /api/prs/checkout?path=<main checkout>&number=<N>`
-//! and `POST /api/prs/open?path=<main checkout>&number=<N>`.
+//! `GET /api/prs/view?path=<main checkout>&number=<N>`, `POST /api/prs/checkout?path=<main checkout>&number=<N>`,
+//! `POST /api/prs/open?path=<main checkout>&number=<N>` and `POST /api/prs/seen?path=<main checkout>`.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -23,6 +23,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use jam_factory_store::git::{GitMode, path_with_brew};
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,7 @@ use serde_json::json;
 use super::api::{json_response, query_field, same_origin, segments};
 use super::http::{Request, Response};
 use super::notes::{PR_NOTE, write_note};
+use super::pr_news::{NewPrs, PrNews};
 use super::repos::{Repo, RepoList, find_main};
 
 /// The fields that `gh pr list` prints for each pull request.
@@ -422,10 +424,12 @@ pub fn configured_main(repos: &dyn RepoList, target: &str) -> Option<Repo> {
     find_main(repos, Path::new(&path))
 }
 
-/// The last listed pull requests of each main checkout, by its path.
+/// The last listed pull requests and listing time of each main checkout, by its path, and the record of new pull requests.
 #[derive(Default)]
 pub struct PrCache {
     lists: Mutex<HashMap<String, Vec<Pr>>>,
+    times: Mutex<HashMap<String, Instant>>,
+    news: Mutex<PrNews>,
 }
 
 impl PrCache {
@@ -459,8 +463,38 @@ impl PrCache {
         }
     }
 
+    /// Replaces the record of new pull requests with the one in `file`, or with an empty one in memory when it is `None`.
+    pub fn set_news_file(&self, file: Option<PathBuf>) {
+        let news = PrNews::load(file);
+
+        *self.news() = news;
+    }
+
+    /// The new pull requests of each main checkout that has any.
+    pub fn new_prs(&self) -> Vec<NewPrs> {
+        self.news().new_prs()
+    }
+
+    /// Empties the new pull requests of the main checkout `main`.
+    pub fn mark_seen(&self, main: &str) {
+        self.news().mark_seen(main);
+    }
+
+    /// The time of the last successful listing of the main checkout `main`, or `None` before it.
+    pub fn listed_at(&self, main: &str) -> Option<Instant> {
+        self.times().get(main).copied()
+    }
+
     fn lists(&self) -> MutexGuard<'_, HashMap<String, Vec<Pr>>> {
         self.lists.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn times(&self) -> MutexGuard<'_, HashMap<String, Instant>> {
+        self.times.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn news(&self) -> MutexGuard<'_, PrNews> {
+        self.news.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -522,9 +556,25 @@ pub fn list_prs(
     Ok(prs)
 }
 
-/// The open pull requests of `main`, listed with `list_prs`.
+/// Lists the open pull requests of `main` with `list_prs`. On success, records them as seen or new and stamps the listing time.
+/// `user` is the GitHub user whose review requests count and whose pull requests are never new.
+pub fn check_prs(
+    main: &Repo,
+    user: Option<&str>,
+    runner: &dyn Runner,
+    cache: &PrCache,
+) -> Result<Vec<Pr>, String> {
+    let prs = list_prs(main, user, runner, cache)?;
+
+    cache.news().record(&main.path, &prs, user);
+    cache.times().insert(main.path.clone(), Instant::now());
+
+    Ok(prs)
+}
+
+/// The open pull requests of `main`, listed with `check_prs`.
 fn list(main: &Repo, user: Option<&str>, runner: &dyn Runner, cache: &PrCache) -> Response {
-    let reply = match list_prs(main, user, runner, cache) {
+    let reply = match check_prs(main, user, runner, cache) {
         Ok(prs) => json!({ "error": null, "prs": prs }),
         Err(error) => json!({ "error": error, "prs": [] }),
     };
@@ -590,6 +640,21 @@ pub fn post_with(repos: &dyn RepoList, request: &Request, runner: &dyn Runner) -
     };
 
     action(&main, number, runner)
+}
+
+/// Answers `POST /api/prs/seen` by emptying the new pull requests in `cache` of the configured main checkout of `repos` in `path`.
+pub fn seen(repos: &dyn RepoList, request: &Request, cache: &PrCache) -> Response {
+    if !same_origin(request) {
+        return Response::error(403);
+    }
+
+    let Some(main) = configured_main(repos, &request.target) else {
+        return Response::error(404);
+    };
+
+    cache.mark_seen(&main.path);
+
+    Response::new(204, TEXT, Vec::new())
 }
 
 /// The folder of a new worktree for `branch`: the sibling of `main` named after the last segment of `branch`.
@@ -1433,6 +1498,74 @@ esac
         assert_eq!(cached_numbers(), Some(vec![7]));
 
         assert_eq!(runner.calls().len(), 3, "the cached route never runs gh");
+    }
+
+    #[test]
+    fn check_prs_records_new_prs_and_the_listing_time() {
+        let main = PathBuf::from("/s/o/r/main");
+        let path = main.to_string_lossy().into_owned();
+        let repo = configured_main(&FixedRepos(vec![main.clone()]), &prs_target(&main)).unwrap();
+        let alice = json!({ "login": "alice" });
+        let first = json!([listed(1, alice.clone(), 1)]);
+        let second = json!([listed(1, alice.clone(), 1), listed(2, alice, 2)]);
+        let runner = StubRunner::new(vec![
+            Ok(first.to_string()),
+            Ok(second.to_string()),
+            Err("offline".to_string()),
+        ]);
+        let cache = PrCache::default();
+
+        assert_eq!(cache.listed_at(&path), None);
+
+        let before = Instant::now();
+        check_prs(&repo, Some("me"), &runner, &cache).unwrap();
+        let first_at = cache.listed_at(&path).unwrap();
+
+        assert!(first_at >= before);
+        assert_eq!(cache.new_prs(), vec![]);
+
+        check_prs(&repo, Some("me"), &runner, &cache).unwrap();
+        let second_at = cache.listed_at(&path).unwrap();
+
+        assert!(second_at >= first_at);
+        assert_eq!(
+            cache.new_prs(),
+            vec![NewPrs {
+                repo: path.clone(),
+                numbers: vec![2],
+            }]
+        );
+
+        assert!(check_prs(&repo, Some("me"), &runner, &cache).is_err());
+        assert_eq!(
+            cache.listed_at(&path),
+            Some(second_at),
+            "a failed listing keeps the time"
+        );
+        assert_eq!(cache.new_prs().len(), 1, "a failed listing keeps the marks");
+
+        cache.mark_seen(&path);
+
+        assert_eq!(cache.new_prs(), vec![]);
+    }
+
+    #[test]
+    fn list_prs_alone_records_nothing() {
+        let main = PathBuf::from("/s/o/r/main");
+        let path = main.to_string_lossy().into_owned();
+        let repo = configured_main(&FixedRepos(vec![main.clone()]), &prs_target(&main)).unwrap();
+        let alice = json!({ "login": "alice" });
+        let first = json!([listed(1, alice.clone(), 1)]);
+        let second = json!([listed(1, alice.clone(), 1), listed(2, alice, 2)]);
+        let runner = StubRunner::new(vec![Ok(first.to_string()), Ok(second.to_string())]);
+        let cache = PrCache::default();
+
+        list_prs(&repo, Some("me"), &runner, &cache).unwrap();
+        list_prs(&repo, Some("me"), &runner, &cache).unwrap();
+
+        assert_eq!(cache.new_prs(), vec![]);
+        assert_eq!(cache.listed_at(&path), None);
+        assert_eq!(cache.list(&path).map(|prs| prs.len()), Some(2));
     }
 
     #[test]

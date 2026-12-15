@@ -39,6 +39,8 @@ pub enum Pane {
     Worktrees,
     /// The Repos pane.
     Repos,
+    /// The PRs pane.
+    Prs,
 }
 
 /// What a key asks the TUI to do.
@@ -65,6 +67,8 @@ pub enum Action {
     Browse { url: String },
     /// Dismisses the mark of the PR `number` in `worktree`.
     Dismiss { worktree: String, number: u64 },
+    /// Marks the new PRs of the main checkout `main` as seen.
+    Seen { main: String },
     /// Removes `worktree` and its branch. With `force`, it removes an unmerged worktree too.
     Delete { worktree: String, force: bool },
     /// Fetches the upstream of `branch` in `worktree` and compares the branch with it.
@@ -83,6 +87,8 @@ pub enum Action {
     NewWorktree(NewWorktree),
     /// Lists the PRs of every repo now.
     RefreshPrs,
+    /// Lists the PRs of the main checkout `main` now.
+    ListPrs { main: String },
     /// Saves the hidden worktrees.
     SaveHidden(Hidden),
     /// Quits the TUI.
@@ -152,25 +158,14 @@ impl Dialog {
     }
 }
 
-/// The PRs modal of the main checkout `main`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PrList {
-    pub main: String,
+/// The state of the PRs pane.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct PrsPane {
+    /// The main checkout of the repo the pane showed last.
+    main: Option<String>,
     /// The index among the shown PRs and the number of the selected PR, or `None` without shown PRs.
     selected: Option<(usize, u64)>,
     filter: Option<Filter>,
-}
-
-impl PrList {
-    /// The index of the selected PR among the shown PRs, or `None` without shown PRs.
-    pub fn selected(&self) -> Option<usize> {
-        self.selected.map(|(index, _)| index)
-    }
-
-    /// The filter of the PRs modal, if any.
-    pub fn filter(&self) -> Option<&Filter> {
-        self.filter.as_ref()
-    }
 }
 
 /// The selected line of a pane: its index and its path.
@@ -190,7 +185,7 @@ pub struct App {
     worktrees: Option<Selection>,
     repos: Option<Selection>,
     dialog: Option<Dialog>,
-    modal: Option<PrList>,
+    prs: PrsPane,
     help: Option<Help>,
     /// The height of the last drawn frame.
     height: u16,
@@ -215,18 +210,8 @@ impl App {
         }
     }
 
-    /// Shows `board`, keeping the selection of each pane on its line and the selection of the PRs modal on its PR.
-    /// The PRs modal closes when its repo is gone.
+    /// Shows `board`, keeping the selection of each pane on its line and the selection of the PRs pane on its PR.
     pub fn set_board(&mut self, board: Board) {
-        self.modal = self.modal.take().and_then(|modal| {
-            let prs = shown_prs(board.repo(&modal.main)?, modal.filter.as_ref());
-
-            Some(PrList {
-                selected: reselect_pr(modal.selected, &prs),
-                ..modal
-            })
-        });
-
         self.board = Some(board);
         self.reselect_panes();
     }
@@ -246,7 +231,25 @@ impl App {
         self.worktree_filter.as_ref()
     }
 
-    /// The lines of `pane`, empty before the first board.
+    /// The filter of the PRs pane, if any.
+    pub fn prs_filter(&self) -> Option<&Filter> {
+        self.prs.filter.as_ref()
+    }
+
+    /// The repo the PRs pane shows: the selected repo of the Repos pane.
+    pub fn selected_repo(&self) -> Option<&RepoRow> {
+        let main = &self.repos.as_ref()?.path;
+
+        self.board.as_ref()?.repo(main)
+    }
+
+    /// The PRs the PRs pane shows: the open PRs of the selected repo that no worktree holds and its filter matches.
+    pub fn shown_prs(&self) -> Vec<&Pr> {
+        self.selected_repo()
+            .map_or_else(Vec::new, |repo| shown_prs(repo, self.prs.filter.as_ref()))
+    }
+
+    /// The lines of `pane`, empty before the first board and for the PRs pane.
     pub fn items(&self, pane: Pane) -> Vec<Item<'_>> {
         self.board.as_ref().map_or_else(Vec::new, |board| {
             items(board, pane, &self.hidden, self.worktree_filter.as_ref())
@@ -260,7 +263,10 @@ impl App {
 
     /// The index of the selected row of `pane`, or `None` when the pane has no row.
     pub fn selected(&self, pane: Pane) -> Option<usize> {
-        self.selection(pane).map(|selection| selection.index)
+        match pane {
+            Pane::Prs => self.prs.selected.map(|(index, _)| index),
+            pane => self.selection(pane).map(|selection| selection.index),
+        }
     }
 
     /// The selected line of the focused pane.
@@ -273,11 +279,6 @@ impl App {
     /// The open dialog, if any.
     pub fn dialog(&self) -> Option<&Dialog> {
         self.dialog.as_ref()
-    }
-
-    /// The open PRs modal, if any.
-    pub fn modal(&self) -> Option<&PrList> {
-        self.modal.as_ref()
     }
 
     /// The open help page, if any.
@@ -296,10 +297,10 @@ impl App {
     }
 
     /// Applies a left click at `column` and `row` made at `now`. It focuses the pane under the click and selects the line.
-    /// A second click on the same line within `DOUBLE_CLICK` gives the action of `Enter`.
-    /// Clicks do nothing while the help page, a dialog, the PRs modal or a filter in typing mode is open.
+    /// A second click on the same line of the Worktrees or Repos pane within `DOUBLE_CLICK` gives the action of `Enter`.
+    /// Clicks do nothing while the help page, a dialog or a filter in typing mode is open.
     pub fn click(&mut self, column: u16, row: u16, now: Instant) -> Option<Action> {
-        if self.help.is_some() || self.dialog.is_some() || self.modal.is_some() || self.typing() {
+        if self.help.is_some() || self.dialog.is_some() || self.typing() {
             return None;
         }
 
@@ -308,7 +309,7 @@ impl App {
         self.notice = None;
 
         let position = Position::new(column, row);
-        let pane = [Pane::Worktrees, Pane::Repos]
+        let pane = [Pane::Worktrees, Pane::Repos, Pane::Prs]
             .into_iter()
             .find(|pane| self.hits.pane(*pane).area.contains(position))?;
 
@@ -319,6 +320,14 @@ impl App {
             .rows
             .contains(position)
             .then(|| hit.offset + usize::from(row - hit.rows.y));
+
+        if pane == Pane::Prs {
+            self.last_click = None;
+            self.select_pr(index);
+
+            return None;
+        }
+
         let board = self.board.as_ref()?;
         let items = items(board, pane, &self.hidden, self.worktree_filter.as_ref());
 
@@ -333,7 +342,10 @@ impl App {
         match pane {
             Pane::Worktrees => self.worktrees = Some(selection),
             Pane::Repos => self.repos = Some(selection),
+            Pane::Prs => {}
         }
+
+        self.reselect_prs_pane();
 
         let double = self.last_click.is_some_and(|(last_pane, last_index, at)| {
             last_pane == pane && last_index == index && now.duration_since(at) <= DOUBLE_CLICK
@@ -373,12 +385,11 @@ impl App {
         }
     }
 
-    /// Whether the Worktrees pane filter or the filter of the open PRs modal is in typing mode.
+    /// Whether the Worktrees pane filter or the PRs pane filter is in typing mode.
     fn typing(&self) -> bool {
         let typing = |filter: Option<&Filter>| filter.is_some_and(|filter| filter.typing);
 
-        typing(self.worktree_filter.as_ref())
-            || typing(self.modal.as_ref().and_then(PrList::filter))
+        typing(self.worktree_filter.as_ref()) || typing(self.prs.filter.as_ref())
     }
 
     /// Sets or clears the error of the last poll cycle.
@@ -413,10 +424,6 @@ impl App {
 
         if let Some(dialog) = self.dialog.take() {
             return self.dialog_key(dialog, key.code);
-        }
-
-        if let Some(modal) = self.modal.take() {
-            return self.modal_key(modal, key);
         }
 
         self.board_key(key)
@@ -475,50 +482,6 @@ impl App {
         None
     }
 
-    /// Moves the selection of `modal`, checks out its selected PR with `c` or `r`, filters its PRs with `/`, opens the help page over it with `?`,
-    /// and removes its filter or closes it with `Esc`.
-    fn modal_key(&mut self, mut modal: PrList, key: KeyEvent) -> Option<Action> {
-        let repo = self.board.as_ref()?.repo(&modal.main)?;
-        let prs = shown_prs(repo, modal.filter.as_ref());
-        let pr = modal.selected().and_then(|index| prs.get(index));
-        let typing = modal.filter.as_ref().is_some_and(|filter| filter.typing);
-
-        let delta = match (key.code, pr) {
-            _ if typing => type_filter(&mut modal.filter, key),
-            (KeyCode::Esc, _) if modal.filter.is_some() => {
-                modal.filter = None;
-                0
-            }
-            (KeyCode::Esc, _) => return None,
-            (KeyCode::Char('/'), _) => {
-                modal.filter.get_or_insert_with(Filter::typing).typing = true;
-                0
-            }
-            (KeyCode::Char('?'), _) => {
-                self.help = Some(Help::default());
-                0
-            }
-            (KeyCode::Char(key @ ('c' | 'r')), Some(pr)) => {
-                return Some(checkout(repo, pr, key == 'r'));
-            }
-            (KeyCode::Char('o'), Some(pr)) => {
-                let action = open_pr(self.board.as_ref()?, repo, pr);
-                self.modal = Some(modal);
-
-                return Some(action);
-            }
-            (KeyCode::Up | KeyCode::Char('k'), _) => -1,
-            (KeyCode::Down | KeyCode::Char('j'), _) => 1,
-            _ => 0,
-        };
-
-        let prs = shown_prs(repo, modal.filter.as_ref());
-        modal.selected = move_pr(reselect_pr(modal.selected, &prs), &prs, delta);
-        self.modal = Some(modal);
-
-        None
-    }
-
     fn board_key(&mut self, key: KeyEvent) -> Option<Action> {
         if self
             .worktree_filter
@@ -528,13 +491,19 @@ impl App {
             return self.worktree_filter_key(key);
         }
 
+        if self.prs.filter.as_ref().is_some_and(|filter| filter.typing) {
+            return self.prs_filter_key(key);
+        }
+
         let command = key.modifiers.contains(KeyModifiers::SUPER);
         let worktrees = self.focus == Pane::Worktrees;
+        let prs = self.focus == Pane::Prs;
 
         match key.code {
             KeyCode::Char('r') if command => return Some(Action::RefreshPrs),
             KeyCode::Char('1') => self.focus = Pane::Worktrees,
             KeyCode::Char('2') => self.focus = Pane::Repos,
+            KeyCode::Char('3') => self.focus = Pane::Prs,
             KeyCode::Char('H') => {
                 self.hidden.toggle_shown();
                 self.reselect_panes();
@@ -545,14 +514,23 @@ impl App {
                     .typing = true;
                 self.reselect_panes();
             }
+            KeyCode::Char('/') if prs => {
+                self.prs.filter.get_or_insert_with(Filter::typing).typing = true;
+                self.reselect_prs_pane();
+            }
             KeyCode::Esc if worktrees && self.worktree_filter.is_some() => {
                 self.worktree_filter = None;
                 self.reselect_panes();
+            }
+            KeyCode::Esc if prs && self.prs.filter.is_some() => {
+                self.prs.filter = None;
+                self.reselect_prs_pane();
             }
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
             KeyCode::Char('q') => self.dialog = Some(Dialog::Quit),
             KeyCode::Char('?') => self.help = Some(Help::default()),
+            code if prs => return self.selected_pr_action(code),
             code => return self.item_action(code, key.modifiers),
         }
 
@@ -577,6 +555,33 @@ impl App {
         None
     }
 
+    /// Applies `key` to the PRs pane filter in typing mode.
+    fn prs_filter_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let delta = type_filter(&mut self.prs.filter, key);
+
+        self.reselect_prs_pane();
+        self.move_selection(delta);
+
+        None
+    }
+
+    /// The action of `code` on the selected PR of the PRs pane: `c` checks it out, `r` checks it out and reviews it,
+    /// and `o` opens it on GitHub.
+    fn selected_pr_action(&self, code: KeyCode) -> Option<Action> {
+        let repo = self.selected_repo()?;
+        let index = self.selected(Pane::Prs)?;
+        let prs = self.shown_prs();
+        let pr = prs.get(index)?;
+
+        match code {
+            KeyCode::Char(key @ ('c' | 'r')) => Some(checkout(repo, pr, key == 'r')),
+            KeyCode::Char('o') => Some(Action::Browse {
+                url: repo.pr_url(pr.number),
+            }),
+            _ => None,
+        }
+    }
+
     /// The action of `code` with `modifiers` on the selected line of the focused pane.
     fn item_action(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Option<Action> {
         match self.selected_item()? {
@@ -593,7 +598,8 @@ impl App {
         }
     }
 
-    /// Applies `code` with `modifiers` on the main line of `repo`: `Enter` opens its PRs modal, `t` asks for the name of a new worktree,
+    /// Applies `code` with `modifiers` on the main line of `repo`: `Enter` selects the repo in the Repos pane, lists its PRs and focuses the PRs pane,
+    /// `Esc` in the Repos pane dismisses its new PR mark, `t` asks for the name of a new worktree,
     /// `f` opens a Rex floating shell in the main checkout, and `o` opens the repo on GitHub.
     fn main_action(
         &mut self,
@@ -607,11 +613,17 @@ impl App {
                     url: repo.github_url(),
                 });
             }
-            KeyCode::Enter => {
-                self.modal = Some(PrList {
+            KeyCode::Enter if modifiers.is_empty() => {
+                self.select_repo(&repo.main);
+                self.focus = Pane::Prs;
+
+                return Some(Action::ListPrs {
                     main: repo.main.clone(),
-                    selected: reselect_pr(None, &shown_prs(repo, None)),
-                    filter: None,
+                });
+            }
+            KeyCode::Esc if self.focus == Pane::Repos && !repo.new_prs.is_empty() => {
+                return Some(Action::Seen {
+                    main: repo.main.clone(),
                 });
             }
             KeyCode::Char('f') => {
@@ -733,6 +745,42 @@ impl App {
             self.repos.take(),
             &items(board, Pane::Repos, &self.hidden, filter),
         );
+
+        self.reselect_prs_pane();
+    }
+
+    /// Keeps the selection of the PRs pane on its PR, else on the PR in its place. On another repo, it selects the first PR.
+    fn reselect_prs_pane(&mut self) {
+        let main = self.repos.as_ref().map(|repos| repos.path.clone());
+        let previous = self.prs.selected.filter(|_| main == self.prs.main);
+        let selected = reselect_pr(previous, &self.shown_prs());
+
+        self.prs.main = main;
+        self.prs.selected = selected;
+    }
+
+    /// Selects the line of the main checkout `main` in the Repos pane.
+    fn select_repo(&mut self, main: &str) {
+        let Some(board) = &self.board else {
+            return;
+        };
+
+        let items = items(board, Pane::Repos, &self.hidden, None);
+
+        if let Some(index) = items.iter().position(|item| item.path() == main) {
+            self.repos = Some(select(&items, index));
+        }
+
+        self.reselect_prs_pane();
+    }
+
+    /// Selects the PR at `index` of the PRs pane. Without a PR there, the selection stays.
+    fn select_pr(&mut self, index: Option<usize>) {
+        let number = index.and_then(|index| self.shown_prs().get(index).map(|pr| pr.number));
+
+        if let Some(selected) = index.zip(number) {
+            self.prs.selected = Some(selected);
+        }
     }
 
     /// Moves the selection of the focused pane by `delta` lines, stopping at the ends.
@@ -744,6 +792,12 @@ impl App {
         let selection = match self.focus {
             Pane::Worktrees => &mut self.worktrees,
             Pane::Repos => &mut self.repos,
+            Pane::Prs => {
+                let selected = move_pr(self.prs.selected, &self.shown_prs(), delta);
+                self.prs.selected = selected;
+
+                return;
+            }
         };
 
         let Some(current) = selection else {
@@ -762,17 +816,20 @@ impl App {
             .min(items.len() - 1);
 
         *selection = Some(select(&items, index));
+
+        self.reselect_prs_pane();
     }
 
     fn selection(&self, pane: Pane) -> Option<&Selection> {
         match pane {
             Pane::Worktrees => self.worktrees.as_ref(),
             Pane::Repos => self.repos.as_ref(),
+            Pane::Prs => None,
         }
     }
 }
 
-/// The lines of `pane` in `board`, without the worktrees `hidden` leaves out or `filter` does not match.
+/// The lines of `pane` in `board`, without the worktrees `hidden` leaves out or `filter` does not match. The PRs pane has none.
 fn items<'a>(
     board: &'a Board,
     pane: Pane,
@@ -786,6 +843,7 @@ fn items<'a>(
     match pane {
         Pane::Worktrees => board.items(&board.worktrees, visible),
         Pane::Repos => board.repos.iter().map(Item::Main).collect(),
+        Pane::Prs => Vec::new(),
     }
 }
 
@@ -794,10 +852,11 @@ pub fn repo_prs(repo: &RepoRow) -> &[Pr] {
     repo.prs.as_deref().unwrap_or_default()
 }
 
-/// The open PRs of `repo` that `filter` matches.
-pub fn shown_prs<'a>(repo: &'a RepoRow, filter: Option<&Filter>) -> Vec<&'a Pr> {
+/// The open PRs of `repo` that no worktree holds and `filter` matches.
+fn shown_prs<'a>(repo: &'a RepoRow, filter: Option<&Filter>) -> Vec<&'a Pr> {
     repo_prs(repo)
         .iter()
+        .filter(|pr| !repo.branches.contains(&pr.branch))
         .filter(|pr| filter.is_none_or(|filter| pr_matches(pr, &filter.query)))
         .collect()
 }
@@ -826,23 +885,6 @@ fn checkout(repo: &RepoRow, pr: &Pr, review: bool) -> Action {
         repo: repo.repo.clone(),
         pr: Box::new(pr.clone()),
         review,
-    }
-}
-
-/// The action that opens `pr` of `repo`: in Jam Board Desktop when a worktree of `board` holds its branch, else on GitHub.
-fn open_pr(board: &Board, repo: &RepoRow, pr: &Pr) -> Action {
-    let checkout = board
-        .worktrees
-        .iter()
-        .find(|row| row.main == repo.main && row.branch == pr.branch);
-
-    match checkout {
-        Some(row) => Action::Board {
-            worktree: row.worktree.clone(),
-        },
-        None => Action::Browse {
-            url: repo.pr_url(pr.number),
-        },
     }
 }
 
@@ -898,15 +940,20 @@ fn move_pr(selected: Option<(usize, u64)>, prs: &[&Pr], delta: isize) -> Option<
 #[cfg(test)]
 mod tests {
     use crossterm::event::KeyCode::{Backspace, Char, Down, Enter, Esc, Up};
+    use ratatui::layout::Rect;
 
     use std::collections::HashSet;
 
     use super::*;
     use crate::model::{Ci, Review, WorktreeStats};
+    use crate::ui::PaneHit;
 
     const USER: &str = "me";
 
     const MAIN: &str = "/s/o/r/main";
+
+    /// The main checkout of `o/q`.
+    const OTHER: &str = "/s/o/q/main";
 
     fn press(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -993,6 +1040,7 @@ mod tests {
             branches: HashSet::new(),
             terminals: 0,
             version: None,
+            new_prs: HashSet::new(),
         }
     }
 
@@ -1032,25 +1080,44 @@ mod tests {
             .collect()
     }
 
-    /// The numbers of the PRs of `o/r` that the filter of the open PRs modal matches.
+    /// The numbers of the PRs the PRs pane shows.
     fn shown(app: &App) -> Vec<u64> {
-        let repo = app.board().and_then(|board| board.repo(MAIN)).unwrap();
-        let filter = app.modal().and_then(PrList::filter);
-
-        shown_prs(repo, filter).iter().map(|pr| pr.number).collect()
+        app.shown_prs().iter().map(|pr| pr.number).collect()
     }
 
     /// The open PRs 7 by alice, 8 by bob and 12 by carol.
-    fn modal_prs() -> Vec<Pr> {
+    fn open_prs() -> Vec<Pr> {
         vec![pr(7, "alice"), pr(8, "bob"), pr(12, "carol")]
     }
 
-    /// An app with the PRs modal of `o/r` open on `modal_prs()`.
-    fn modal_app() -> App {
-        let mut app = app(with_repo(board(&[], &[]), Some(modal_prs())));
-        app.key(press(Char('2')));
-        app.key(press(Enter));
+    /// An app focused on the PRs pane of `o/r`, with `open_prs()`.
+    fn prs_app() -> App {
+        let mut app = app(with_repo(board(&[], &[]), Some(open_prs())));
+        app.key(press(Char('3')));
         app
+    }
+
+    /// A board with the repo rows of `o/r` with `open_prs()` and of `o/q` with `other`, and one worktree in each.
+    fn two_repos(other: Option<Vec<Pr>>) -> Board {
+        let q = Row {
+            main: OTHER.to_string(),
+            repo: "q".to_string(),
+            ..row("b", None)
+        };
+
+        Board {
+            worktrees: vec![row("a", None), q],
+            repos: vec![
+                repo_row(Some(open_prs())),
+                RepoRow {
+                    main: OTHER.to_string(),
+                    repo: "q".to_string(),
+                    github: "gh-o/q".to_string(),
+                    name: "q".to_string(),
+                    ..repo_row(other)
+                },
+            ],
+        }
     }
 
     /// Asserts that the row keys and the arrows give no action.
@@ -1106,24 +1173,23 @@ mod tests {
     }
 
     #[test]
-    fn focus_follows_1_and_2_and_3_does_nothing() {
+    fn three_focuses_the_prs_pane() {
         let mut app = app(with_repo(board(&["a"], &["x"]), None));
 
         assert_eq!(app.focus(), Pane::Worktrees);
+
+        assert_eq!(app.key(press(Char('3'))), None);
+        assert_eq!(app.focus(), Pane::Prs);
 
         assert_eq!(app.key(press(Char('2'))), None);
         assert_eq!(app.focus(), Pane::Repos);
 
         assert_eq!(app.key(press(Char('3'))), None);
-        assert_eq!(app.focus(), Pane::Repos);
+        assert_eq!(app.focus(), Pane::Prs);
 
         assert_eq!(app.key(press(Char('1'))), None);
         assert_eq!(app.focus(), Pane::Worktrees);
-
-        assert_eq!(app.key(press(Char('3'))), None);
-        assert_eq!(app.focus(), Pane::Worktrees);
         assert_eq!(app.dialog(), None);
-        assert_eq!(app.modal(), None);
     }
 
     #[test]
@@ -1171,12 +1237,12 @@ mod tests {
         ] {
             assert_eq!(app.key(press(code)), None, "{code:?}");
             assert_eq!(app.dialog(), None, "{code:?}");
-            assert_eq!(app.modal(), None, "{code:?}");
         }
 
         assert_eq!(app.key(command(Enter)), None);
         assert_eq!(app.key(command(Char('o'))), None);
         assert_eq!(app.key(option(Char('o'))), None);
+        assert_eq!(app.focus(), Pane::Repos);
     }
 
     #[test]
@@ -1197,76 +1263,235 @@ mod tests {
     }
 
     #[test]
-    fn enter_on_a_main_line_opens_the_prs_modal_and_esc_closes_it() {
-        let prs = vec![pr(7, "alice"), pr(8, "bob")];
-        let mut app = app(with_repo(board(&["a"], &[]), Some(prs)));
+    fn enter_on_a_repo_line_lists_its_prs_and_focuses_the_prs_pane() {
+        let mut app = app(with_repo(board(&["a"], &[]), Some(open_prs())));
+        app.key(press(Char('2')));
 
-        for pane in ['1', '2'] {
-            app.key(press(Char(pane)));
-            app.key(press(Up));
+        assert_eq!(
+            app.key(press(Enter)),
+            Some(Action::ListPrs {
+                main: MAIN.to_string(),
+            })
+        );
+        assert_eq!(app.focus(), Pane::Prs);
+        assert_eq!(app.selected(Pane::Prs), Some(0));
+        assert_eq!(shown(&app), vec![7, 8, 12]);
+    }
 
-            assert_eq!(app.key(press(Enter)), None);
-            assert_eq!(app.modal().map(|modal| modal.main.as_str()), Some(MAIN));
-            assert_eq!(app.modal().and_then(PrList::selected), Some(0));
+    #[test]
+    fn enter_on_a_main_line_in_pane_1_selects_the_repo_and_focuses_the_prs_pane() {
+        let mut app = app(two_repos(Some(vec![pr(30, "dora")])));
 
-            assert_eq!(app.key(press(Esc)), None);
-            assert_eq!(app.modal(), None);
+        assert_eq!(selected_worktree(&app, Pane::Repos), Some(MAIN.to_string()));
+
+        app.key(press(Down));
+
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(OTHER.to_string())
+        );
+        assert_eq!(
+            app.key(press(Enter)),
+            Some(Action::ListPrs {
+                main: OTHER.to_string(),
+            })
+        );
+        assert_eq!(app.focus(), Pane::Prs);
+        assert_eq!(
+            selected_worktree(&app, Pane::Repos),
+            Some(OTHER.to_string())
+        );
+        assert_eq!(shown(&app), vec![30]);
+    }
+
+    #[test]
+    fn enter_in_pane_1_on_a_repo_with_an_error_still_focuses_the_prs_pane() {
+        let mut app = app(two_repos(None));
+        app.key(press(Down));
+        app.set_poll_error(Some("o/q: gh pr list failed".to_string()));
+
+        assert_eq!(
+            app.key(press(Enter)),
+            Some(Action::ListPrs {
+                main: OTHER.to_string(),
+            })
+        );
+        assert_eq!(app.focus(), Pane::Prs);
+        assert_eq!(app.selected(Pane::Repos), Some(1));
+        assert_eq!(
+            app.selected_repo().map(|repo| repo.main.as_str()),
+            Some(OTHER)
+        );
+        assert_eq!(app.selected(Pane::Prs), None);
+        assert!(shown(&app).is_empty());
+    }
+
+    #[test]
+    fn esc_on_a_repo_with_new_prs_marks_them_seen() {
+        let mut board = with_repo(board(&["a"], &[]), Some(open_prs()));
+        board.repos[0].new_prs = HashSet::from([8]);
+        let mut app = app(board);
+        app.key(press(Up));
+
+        assert_eq!(app.key(press(Esc)), None);
+
+        app.key(press(Char('2')));
+
+        assert_eq!(
+            app.key(press(Esc)),
+            Some(Action::Seen {
+                main: MAIN.to_string(),
+            })
+        );
+        assert_eq!(app.focus(), Pane::Repos);
+    }
+
+    #[test]
+    fn esc_on_a_repo_without_new_prs_does_nothing() {
+        let mut app = app(with_repo(board(&["a"], &[]), Some(open_prs())));
+        app.key(press(Char('2')));
+
+        assert_eq!(app.key(press(Esc)), None);
+        assert_eq!(app.focus(), Pane::Repos);
+        assert_eq!(app.dialog(), None);
+    }
+
+    #[test]
+    fn the_prs_pane_follows_the_repos_selection() {
+        let mut app = app(two_repos(Some(vec![pr(30, "dora"), pr(31, "eve")])));
+        app.key(press(Char('3')));
+        app.key(press(Down));
+
+        assert_eq!(shown(&app), vec![7, 8, 12]);
+        assert_eq!(app.selected(Pane::Prs), Some(1));
+
+        app.key(press(Char('2')));
+        app.key(press(Down));
+
+        assert_eq!(
+            app.selected_repo().map(|repo| repo.main.as_str()),
+            Some(OTHER)
+        );
+        assert_eq!(shown(&app), vec![30, 31]);
+        assert_eq!(app.selected(Pane::Prs), Some(0));
+
+        app.key(press(Up));
+
+        assert_eq!(shown(&app), vec![7, 8, 12]);
+        assert_eq!(app.selected(Pane::Prs), Some(0));
+    }
+
+    #[test]
+    fn the_prs_pane_hides_checked_out_prs() {
+        let mut board = with_repo(board(&[], &[]), Some(open_prs()));
+        board.repos[0].branches = HashSet::from(["pr-8".to_string(), "other".to_string()]);
+        let mut app = app(board);
+        app.key(press(Char('3')));
+
+        assert_eq!(shown(&app), vec![7, 12]);
+
+        app.key(press(Down));
+
+        assert_eq!(
+            app.key(press(Char('c'))),
+            Some(checkout(
+                &repo_row(Some(open_prs())),
+                &pr(12, "carol"),
+                false
+            ))
+        );
+    }
+
+    #[test]
+    fn c_in_an_empty_prs_pane_does_nothing() {
+        let mut held = with_repo(board(&[], &[]), Some(open_prs()));
+        held.repos[0].branches = ["pr-7", "pr-8", "pr-12"].map(String::from).into();
+        let mut checked_out = app(held);
+        checked_out.key(press(Char('3')));
+
+        let mut filtered = prs_app();
+        filtered.key(press(Char('/')));
+        type_text(&mut filtered, "zzz");
+        filtered.key(press(Enter));
+
+        let mut unlisted = app(with_repo(board(&[], &[]), None));
+        unlisted.key(press(Char('3')));
+
+        for app in [&mut checked_out, &mut filtered, &mut unlisted] {
+            assert!(shown(app).is_empty());
+            assert_eq!(app.selected(Pane::Prs), None);
+
+            for code in [Char('c'), Char('r'), Char('o'), Down, Enter] {
+                assert_eq!(app.key(press(code)), None, "{code:?}");
+            }
+
+            assert_eq!(app.focus(), Pane::Prs);
+            assert_eq!(app.dialog(), None);
         }
     }
 
     #[test]
-    fn the_prs_modal_moves_and_checks_out_with_c_or_r() {
+    fn a_click_in_the_prs_pane_selects_a_pr() {
+        let mut app = app(with_repo(board(&["a"], &[]), Some(open_prs())));
+        let pane = PaneHit {
+            area: Rect::new(40, 20, 60, 10),
+            rows: Rect::new(42, 22, 56, 7),
+            offset: 0,
+        };
+        app.set_hits(Hits {
+            prs: pane,
+            ..Hits::default()
+        });
+
+        let first = Instant::now();
+
+        assert_eq!(app.click(50, 23, first), None);
+        assert_eq!(app.focus(), Pane::Prs);
+        assert_eq!(app.selected(Pane::Prs), Some(1));
+
+        assert_eq!(app.click(50, 23, first + Duration::from_millis(100)), None);
+        assert_eq!(app.selected(Pane::Prs), Some(1));
+
+        assert_eq!(app.click(50, 28, first), None);
+        assert_eq!(app.selected(Pane::Prs), Some(1));
+
+        app.key(press(Char('/')));
+
+        assert_eq!(app.click(50, 22, first), None);
+        assert_eq!(app.selected(Pane::Prs), Some(1));
+    }
+
+    #[test]
+    fn the_prs_pane_moves_and_checks_out_with_c_or_r() {
         let repo = repo_row(Some(vec![pr(7, "alice"), pr(8, "bob")]));
         let mut app = app(with_repo(board(&[], &[]), repo.prs.clone()));
-        app.key(press(Char('2')));
-        app.key(press(Enter));
+        app.key(press(Char('3')));
 
-        for code in [Down, Char('j'), Char('e'), Char('d'), Char('1'), Char('q')] {
+        for code in [Down, Char('j'), Char('e'), Char('d'), Char('t'), Enter] {
             assert_eq!(app.key(press(code)), None, "{code:?}");
         }
 
-        assert_eq!(app.modal().and_then(PrList::selected), Some(1));
-        assert_eq!(app.focus(), Pane::Repos);
+        assert_eq!(app.selected(Pane::Prs), Some(1));
+        assert_eq!(app.focus(), Pane::Prs);
         assert_eq!(app.dialog(), None);
 
         assert_eq!(
             app.key(press(Char('c'))),
             Some(checkout(&repo, &pr(8, "bob"), false))
         );
-        assert_eq!(app.modal(), None);
+        assert_eq!(app.focus(), Pane::Prs);
 
-        app.key(press(Enter));
         app.key(press(Char('k')));
 
         assert_eq!(
             app.key(press(Char('r'))),
             Some(checkout(&repo, &pr(7, "alice"), true))
         );
-        assert_eq!(app.modal(), None);
     }
 
     #[test]
-    fn o_in_the_prs_modal_opens_the_checkout_in_jam_board_else_the_pr_on_github() {
-        let checked_out = Row {
-            branch: "pr-7".to_string(),
-            ..row("seven", None)
-        };
-        let board = Board {
-            worktrees: vec![checked_out],
-            repos: vec![],
-        };
-        let mut app = app(with_repo(board, Some(vec![pr(7, "alice"), pr(8, "bob")])));
-        app.key(press(Char('2')));
-        app.key(press(Enter));
-
-        assert_eq!(
-            app.key(press(Char('o'))),
-            Some(Action::Board {
-                worktree: worktree("seven"),
-            })
-        );
-        assert!(app.modal().is_some());
-
+    fn o_in_the_prs_pane_opens_the_pr_on_github() {
+        let mut app = prs_app();
         app.key(press(Down));
 
         assert_eq!(
@@ -1275,28 +1500,16 @@ mod tests {
                 url: "https://github.com/gh-o/r/pull/8".to_string(),
             })
         );
-        assert!(app.modal().is_some());
+        assert_eq!(app.focus(), Pane::Prs);
     }
 
     #[test]
-    fn the_prs_modal_without_prs_stays_open_on_c() {
-        let mut app = app(with_repo(board(&[], &[]), None));
-        app.key(press(Char('2')));
-        app.key(press(Enter));
-
-        assert_eq!(app.modal().and_then(PrList::selected), None);
-        assert_eq!(app.key(press(Char('c'))), None);
-        assert!(app.modal().is_some());
-    }
-
-    #[test]
-    fn the_prs_modal_keeps_its_pr_across_boards_and_closes_without_its_repo() {
+    fn the_prs_pane_keeps_its_pr_across_boards() {
         let mut app = app(with_repo(
             board(&[], &[]),
             Some(vec![pr(7, "alice"), pr(8, "bob")]),
         ));
-        app.key(press(Char('2')));
-        app.key(press(Enter));
+        app.key(press(Char('3')));
         app.key(press(Down));
 
         app.set_board(with_repo(
@@ -1304,11 +1517,12 @@ mod tests {
             Some(vec![pr(9, "carol"), pr(7, "alice"), pr(8, "bob")]),
         ));
 
-        assert_eq!(app.modal().and_then(PrList::selected), Some(2));
+        assert_eq!(app.selected(Pane::Prs), Some(2));
 
         app.set_board(board(&[], &[]));
 
-        assert_eq!(app.modal(), None);
+        assert_eq!(app.selected(Pane::Prs), None);
+        assert!(shown(&app).is_empty());
     }
 
     #[test]
@@ -1861,8 +2075,8 @@ mod tests {
     }
 
     #[test]
-    fn a_reset_outcome_opens_no_dialog_while_the_prs_modal_filter_takes_keys() {
-        let mut app = modal_app();
+    fn a_reset_outcome_opens_no_dialog_while_the_prs_filter_takes_keys() {
+        let mut app = prs_app();
         app.key(press(Char('/')));
 
         app.set_outcome(Outcome::ConfirmReset(reset()));
@@ -1870,9 +2084,7 @@ mod tests {
         assert_eq!(app.dialog(), None);
         assert_eq!(app.key(press(Char('y'))), None);
         assert_eq!(
-            app.modal()
-                .and_then(PrList::filter)
-                .map(|filter| filter.query.as_str()),
+            app.prs_filter().map(|filter| filter.query.as_str()),
             Some("y")
         );
     }
@@ -1997,10 +2209,9 @@ mod tests {
     }
 
     #[test]
-    fn the_help_opens_over_the_prs_modal_and_esc_returns_to_it() {
-        let mut app = app(with_repo(board(&[], &[]), Some(vec![pr(7, "alice")])));
-        app.key(press(Char('2')));
-        app.key(press(Enter));
+    fn the_help_opens_over_the_prs_pane_and_esc_returns_to_it() {
+        let mut app = prs_app();
+        app.key(press(Down));
 
         assert_eq!(app.key(press(Char('?'))), None);
         assert!(app.help().is_some());
@@ -2009,7 +2220,8 @@ mod tests {
         app.key(press(Esc));
 
         assert_eq!(app.help(), None);
-        assert_eq!(app.modal().and_then(PrList::selected), Some(0));
+        assert_eq!(app.focus(), Pane::Prs);
+        assert_eq!(app.selected(Pane::Prs), Some(1));
     }
 
     #[test]
@@ -2416,8 +2628,8 @@ mod tests {
     }
 
     #[test]
-    fn slash_narrows_the_prs_modal_by_number_title_and_author() {
-        let mut app = modal_app();
+    fn slash_narrows_the_prs_pane_by_number_title_and_author() {
+        let mut app = prs_app();
 
         for (query, expected) in [
             ("8", vec![8]),
@@ -2431,7 +2643,7 @@ mod tests {
             type_text(&mut app, query);
 
             assert_eq!(shown(&app), expected, "{query}");
-            assert!(app.modal().is_some(), "{query}");
+            assert_eq!(app.focus(), Pane::Prs, "{query}");
 
             app.key(press(Esc));
         }
@@ -2441,24 +2653,22 @@ mod tests {
 
     #[test]
     fn c_checks_out_the_selected_narrowed_pr() {
-        let mut app = modal_app();
+        let mut app = prs_app();
         app.key(press(Char('/')));
         type_text(&mut app, "carol");
 
         assert_eq!(
-            app.modal()
-                .and_then(PrList::filter)
-                .map(|filter| filter.query.as_str()),
+            app.prs_filter().map(|filter| filter.query.as_str()),
             Some("carol")
         );
-        assert_eq!(app.modal().and_then(PrList::selected), Some(0));
+        assert_eq!(app.selected(Pane::Prs), Some(0));
 
         app.key(press(Enter));
 
         assert_eq!(
             app.key(press(Char('c'))),
             Some(checkout(
-                &repo_row(Some(modal_prs())),
+                &repo_row(Some(open_prs())),
                 &pr(12, "carol"),
                 false
             ))
@@ -2467,96 +2677,110 @@ mod tests {
 
     #[test]
     fn typing_keeps_the_selected_pr_as_the_prs_narrow() {
-        let mut app = modal_app();
+        let mut app = prs_app();
         app.key(press(Down));
         app.key(press(Char('/')));
         type_text(&mut app, "o");
 
         assert_eq!(shown(&app), vec![8, 12]);
-        assert_eq!(app.modal().and_then(PrList::selected), Some(0));
+        assert_eq!(app.selected(Pane::Prs), Some(0));
 
         app.key(press(Enter));
 
         assert_eq!(
             app.key(press(Char('c'))),
-            Some(checkout(&repo_row(Some(modal_prs())), &pr(8, "bob"), false))
+            Some(checkout(&repo_row(Some(open_prs())), &pr(8, "bob"), false))
         );
     }
 
     #[test]
-    fn esc_in_the_prs_modal_removes_the_filter_then_closes() {
-        let mut app = modal_app();
+    fn typing_in_the_prs_filter_takes_action_keys_into_the_query() {
+        let mut app = prs_app();
         app.key(press(Char('/')));
-        type_text(&mut app, "bob");
-        app.key(press(Esc));
-        assert!(app.modal().is_some_and(|modal| modal.filter().is_none()));
 
-        app.key(press(Char('/')));
-        type_text(&mut app, "bob");
-        app.key(press(Enter));
-        app.key(press(Esc));
-        assert!(app.modal().is_some_and(|modal| modal.filter().is_none()));
+        for code in [
+            Char('c'),
+            Char('r'),
+            Char('o'),
+            Char('q'),
+            Char('1'),
+            Char('2'),
+            Char('?'),
+        ] {
+            assert_eq!(app.key(press(code)), None, "{code:?}");
+        }
 
-        app.key(press(Esc));
-        assert_eq!(app.modal(), None);
+        assert_eq!(
+            app.prs_filter().map(|filter| filter.query.as_str()),
+            Some("croq12?")
+        );
+        assert_eq!(app.dialog(), None);
+        assert_eq!(app.help(), None);
+        assert_eq!(app.focus(), Pane::Prs);
     }
 
     #[test]
-    fn closing_the_prs_modal_drops_its_filter() {
-        let mut app = modal_app();
+    fn esc_in_the_prs_pane_removes_the_filter() {
+        let mut app = prs_app();
+        app.key(press(Char('/')));
+        type_text(&mut app, "bob");
+        app.key(press(Esc));
+        assert_eq!(app.prs_filter(), None);
+
         app.key(press(Char('/')));
         type_text(&mut app, "bob");
         app.key(press(Enter));
-        app.key(press(Esc));
-        app.key(press(Esc));
+        assert_eq!(shown(&app), vec![8]);
 
-        app.key(press(Enter));
-
-        assert_eq!(app.modal().and_then(PrList::filter), None);
+        assert_eq!(app.key(press(Esc)), None);
+        assert_eq!(app.prs_filter(), None);
         assert_eq!(shown(&app), vec![7, 8, 12]);
+
+        assert_eq!(app.key(press(Esc)), None);
+        assert_eq!(app.focus(), Pane::Prs);
     }
 
     #[test]
-    fn a_new_board_keeps_the_prs_modal_filter_and_its_pr() {
-        let mut app = modal_app();
+    fn a_new_board_keeps_the_prs_filter_and_its_pr() {
+        let mut app = prs_app();
         app.key(press(Char('/')));
         type_text(&mut app, "o");
         app.key(press(Enter));
         app.key(press(Down));
-        assert_eq!(app.modal().and_then(PrList::selected), Some(1));
+        assert_eq!(app.selected(Pane::Prs), Some(1));
 
         app.set_board(with_repo(
             board(&[], &[]),
             Some(vec![pr(9, "dora"), pr(12, "carol"), pr(8, "bob")]),
         ));
         assert_eq!(shown(&app), vec![9, 12, 8]);
-        assert_eq!(app.modal().and_then(PrList::selected), Some(1));
+        assert_eq!(app.selected(Pane::Prs), Some(1));
 
         app.set_board(with_repo(board(&[], &[]), Some(vec![pr(8, "bob")])));
         assert_eq!(shown(&app), vec![8]);
-        assert_eq!(app.modal().and_then(PrList::selected), Some(0));
+        assert_eq!(app.selected(Pane::Prs), Some(0));
     }
 
     #[test]
     fn a_new_board_keeps_the_selected_pr_among_the_narrowed_prs() {
-        let mut app = modal_app();
+        let mut app = prs_app();
         app.key(press(Down));
         app.key(press(Char('/')));
         type_text(&mut app, "o");
         app.key(press(Enter));
 
-        app.set_board(with_repo(board(&[], &[]), Some(modal_prs())));
+        app.set_board(with_repo(board(&[], &[]), Some(open_prs())));
 
         assert_eq!(shown(&app), vec![8, 12]);
-        assert_eq!(app.modal().and_then(PrList::selected), Some(0));
+        assert_eq!(app.selected(Pane::Prs), Some(0));
         assert_eq!(
             app.key(press(Char('c'))),
-            Some(checkout(&repo_row(Some(modal_prs())), &pr(8, "bob"), false))
+            Some(checkout(&repo_row(Some(open_prs())), &pr(8, "bob"), false))
         );
     }
 
     #[test]
-    fn the_prs_modal_filter_leaves_the_worktree_filter_alone() {
+    fn the_prs_filter_leaves_the_worktree_filter_alone() {
         let mut app = app(with_repo(
             board(&["a"], &[]),
             Some(vec![pr(7, "alice"), pr(8, "bob")]),
@@ -2567,7 +2791,7 @@ mod tests {
 
         app.key(press(Char('2')));
         app.key(press(Enter));
-        assert_eq!(app.modal().and_then(PrList::filter), None);
+        assert_eq!(app.prs_filter(), None);
 
         app.key(press(Char('/')));
         type_text(&mut app, "bob");

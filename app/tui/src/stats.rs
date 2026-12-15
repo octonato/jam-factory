@@ -448,6 +448,10 @@ mod tests {
             unreachable!()
         }
 
+        fn seen(&self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+
         fn remove(&self, _: &str, _: bool) -> Result<(), String> {
             unreachable!()
         }

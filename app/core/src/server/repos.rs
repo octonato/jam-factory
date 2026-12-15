@@ -16,6 +16,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use jam_factory_store::git::GitMode;
 use jam_factory_store::root::{
@@ -26,6 +27,9 @@ use serde_json::{Value, json};
 
 /// The length of a short sha.
 const SHORT_SHA: usize = 7;
+
+/// The interval between two background PR polls of a repo without `prPollMinutes`.
+pub const DEFAULT_POLL: Duration = Duration::from_secs(5 * 60);
 
 /// A source of the configured main checkout paths.
 pub trait RepoList: Send + Sync {
@@ -59,6 +63,21 @@ pub trait RepoList: Send + Sync {
 
     /// The file that keeps the watches, or `None` to keep them in memory only.
     fn watches_file(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// The PR poll interval of each main checkout, `None` when polling is off, or the reason they cannot be read.
+    fn poll_intervals(&self) -> Result<BTreeMap<PathBuf, Option<Duration>>, String> {
+        let paths = self.paths()?;
+
+        Ok(paths
+            .into_iter()
+            .map(|path| (path, Some(DEFAULT_POLL)))
+            .collect())
+    }
+
+    /// The file that keeps the seen and new PRs, or `None` to keep them in memory only.
+    fn pr_news_file(&self) -> Option<PathBuf> {
         None
     }
 }
@@ -120,6 +139,31 @@ impl RepoList for ConfigRepos {
     fn watches_file(&self) -> Option<PathBuf> {
         Some(self.home.join(CONFIG_DIR).join("watches.json"))
     }
+
+    fn poll_intervals(&self) -> Result<BTreeMap<PathBuf, Option<Duration>>, String> {
+        let entries = self.entries()?;
+
+        Ok(entries
+            .into_iter()
+            .map(|entry| (entry.location, poll_interval(entry.pr_poll_minutes)))
+            .collect())
+    }
+
+    fn pr_news_file(&self) -> Option<PathBuf> {
+        Some(self.home.join(CONFIG_DIR).join("pr-news.json"))
+    }
+}
+
+/// The interval of `minutes` between two PR polls: `DEFAULT_POLL` without `minutes`, `None` for zero or less.
+fn poll_interval(minutes: Option<i64>) -> Option<Duration> {
+    let Some(minutes) = minutes else {
+        return Some(DEFAULT_POLL);
+    };
+
+    u64::try_from(minutes)
+        .ok()
+        .filter(|&minutes| minutes > 0)
+        .map(|minutes| Duration::from_secs(minutes.saturating_mul(60)))
 }
 
 /// A fixed list of main checkout paths.
@@ -639,6 +683,62 @@ mod tests {
             Some(home.join(".jam-factory").join("watches.json"))
         );
         assert_eq!(FixedRepos(vec![]).watches_file(), None);
+    }
+
+    #[test]
+    fn config_repos_keeps_the_pr_news_in_the_config_dir() {
+        let home = PathBuf::from("/h");
+        let repos = ConfigRepos { home: home.clone() };
+
+        assert_eq!(
+            repos.pr_news_file(),
+            Some(home.join(".jam-factory").join("pr-news.json"))
+        );
+        assert_eq!(FixedRepos(vec![]).pr_news_file(), None);
+    }
+
+    #[test]
+    fn poll_intervals_map_minutes_to_durations() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".jam-factory").join("config.json");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(
+            &config,
+            r#"{"repos": {
+                "a/b": {"location": "/q/a/b/main", "prPollMinutes": 10},
+                "c/d": {"location": "/q/c/d/main"},
+                "e/f": {"location": "/q/e/f/main", "prPollMinutes": 0},
+                "g/h": {"location": "/q/g/h/main", "prPollMinutes": -3}
+            }}"#,
+        )
+        .unwrap();
+
+        let repos = ConfigRepos {
+            home: home.path().to_path_buf(),
+        };
+
+        assert_eq!(
+            repos.poll_intervals(),
+            Ok(BTreeMap::from([
+                (PathBuf::from("/q/a/b/main"), Some(Duration::from_secs(600))),
+                (PathBuf::from("/q/c/d/main"), Some(DEFAULT_POLL)),
+                (PathBuf::from("/q/e/f/main"), None),
+                (PathBuf::from("/q/g/h/main"), None),
+            ]))
+        );
+    }
+
+    #[test]
+    fn fixed_repos_poll_every_path_at_the_default() {
+        let repos = FixedRepos(vec![PathBuf::from("/x/y/main")]);
+
+        assert_eq!(
+            repos.poll_intervals(),
+            Ok(BTreeMap::from([(
+                PathBuf::from("/x/y/main"),
+                Some(DEFAULT_POLL)
+            )]))
+        );
     }
 
     #[test]
