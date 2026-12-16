@@ -148,7 +148,7 @@ fn event_loop(
     });
 
     loop {
-        apply(
+        let listing = apply(
             &mut app,
             &mut feed,
             &user,
@@ -156,12 +156,21 @@ fn event_loop(
             results.try_iter(),
         );
 
+        if let Some(listing) = listing {
+            spawn_action(
+                listing,
+                Arc::clone(&api),
+                cache.clone(),
+                result_sender.clone(),
+            );
+        }
+
         let mut hits = Hits::default();
         let frame = terminal
             .draw(|frame| hits = ui::draw(frame, &app, ui::blink_on(start.elapsed())))
             .map_err(failed)?;
 
-        app.set_height(frame.area.height);
+        app.set_area(frame.area);
         app.set_hits(hits);
 
         if let Some(action) = next_action(&mut app)? {
@@ -231,13 +240,14 @@ fn save_hidden(app: &mut App, hidden_file: &Path, hidden: &Hidden) {
 }
 
 /// Applies worker updates and action results, and rebuilds the board when it changes.
+/// Gives the first issue listing the app asks for after a new board, if any.
 fn apply(
     app: &mut App,
     feed: &mut Feed,
     user: &str,
     updates: impl IntoIterator<Item = Update>,
     results: impl IntoIterator<Item = Result<Outcome, String>>,
-) {
+) -> Option<Action> {
     let mut changed = false;
 
     for update in updates {
@@ -262,7 +272,11 @@ fn apply(
 
     if changed && let Some(board) = feed.board(user) {
         app.set_board(board);
+
+        return app.first_issues_listing();
     }
+
+    None
 }
 
 fn start_refresh(
@@ -319,6 +333,7 @@ fn spawn_action(
                 | Action::ResetBranch(_)
                 | Action::Checkout { .. }
                 | Action::NewWorktree(_)
+                | Action::NewIssueWorktree { .. }
         );
 
         let refresh = result.is_ok() && changes_board;
@@ -333,7 +348,10 @@ fn spawn_action(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Marks, PrsReply, Repo, RepoGithub, ReposReply, Worktree, WorktreeStats};
+    use crate::model::{
+        Issue, Marks, PrsReply, Repo, RepoGithub, ReposReply, Worktree, WorktreeStats,
+    };
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::sync::Mutex;
     use std::sync::mpsc::{Receiver, SyncSender};
 
@@ -428,6 +446,29 @@ mod tests {
     }
 
     #[test]
+    fn a_board_after_the_issues_tab_opens_starts_its_first_listing_once() {
+        let mut app = App::new(USER.to_string(), Hidden::default());
+        let mut feed = Feed::default();
+        app.key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE));
+        app.key(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::NONE));
+
+        assert_eq!(
+            apply(&mut app, &mut feed, USER, [repos()], []),
+            Some(Action::ListIssues {
+                main: "/m".to_string(),
+            })
+        );
+        assert_eq!(apply(&mut app, &mut feed, USER, [repos()], []), None);
+
+        let mut prs = App::new(USER.to_string(), Hidden::default());
+
+        assert_eq!(
+            apply(&mut prs, &mut Feed::default(), USER, [repos()], []),
+            None
+        );
+    }
+
+    #[test]
     fn action_outcomes_still_reach_the_app() {
         let mut app = App::default();
         apply(
@@ -474,7 +515,10 @@ mod tests {
         fn checkout(&self, _: &str, _: u64) -> Result<String, String> {
             unreachable!()
         }
-        fn add_worktree(&self, _: &str, _: &str) -> Result<String, String> {
+        fn issues(&self, _: &str) -> Result<Vec<Issue>, String> {
+            unreachable!()
+        }
+        fn add_worktree(&self, _: &str, _: &str, _: Option<u64>) -> Result<String, String> {
             unreachable!()
         }
         fn open(&self, _: &str, _: &str) -> Result<(), String> {

@@ -44,7 +44,7 @@ const HEAD_FIELDS: &str = "title,url,headRefName,headRepositoryOwner,isCrossRepo
 const TEXT: &str = "text/plain; charset=utf-8";
 
 /// The login of a deleted account.
-const GHOST: &str = "ghost";
+pub(super) const GHOST: &str = "ghost";
 
 /// The pull requests the server listed since it started.
 pub static CACHE: LazyLock<PrCache> = LazyLock::new(PrCache::default);

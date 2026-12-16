@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The drawing of the TUI: the Worktrees, Repos and PRs panes, the footer, the dialogs and the help page.
+//! The drawing of the TUI: the Worktrees and Repos panes, pane 3 with its tabs, the footer, the issue modal, the dialogs and the help page.
 
+use std::mem;
 use std::time::Duration;
 
 use jam_board_core::version::BUILD_VERSION;
@@ -26,11 +27,11 @@ use ratatui::widgets::{
 };
 
 use crate::agents::AgentState;
-use crate::app::{App, Dialog, Pane};
+use crate::app::{App, Dialog, IssueModal, Pane, TABS, Tab};
 use crate::board::{Item, RepoRow, Row, Status, pr_status};
 use crate::filter::Filter;
 use crate::help::{self, Help};
-use crate::model::{Ci, Pr};
+use crate::model::{Ci, Issue, Pr};
 
 /// The keys the footer lists on a worktree row, with their labels.
 const KEYS: [(&str, &str); 15] = [
@@ -63,7 +64,7 @@ const MAIN_KEYS: [(&str, &str); 8] = [
     ("q", "quit"),
 ];
 
-/// The keys the footer lists in the PRs pane, with their labels.
+/// The keys the footer lists in the PRs tab, with their labels.
 const PR_KEYS: [(&str, &str); 7] = [
     ("c", "checkout"),
     ("r", "review"),
@@ -74,8 +75,20 @@ const PR_KEYS: [(&str, &str); 7] = [
     ("q", "quit"),
 ];
 
+/// The keys the footer lists in the Issues tab, with their labels.
+const ISSUE_KEYS: [(&str, &str); 5] = [
+    ("t", "worktree"),
+    ("o", "github"),
+    ("/", "filter"),
+    ("?", "help"),
+    ("q", "quit"),
+];
+
 /// The keys the footer lists while the help page is open, with their labels.
 const HELP_KEYS: [(&str, &str); 2] = [("↑↓", "scroll"), ("esc", "close")];
+
+/// The keys the footer lists while the issue modal is open, with their labels.
+const ISSUE_MODAL_KEYS: [(&str, &str); 3] = [("↑↓", "scroll"), ("o", "github"), ("esc", "close")];
 
 /// The keys the footer lists while a filter is in typing mode, with their labels.
 const FILTER_KEYS: [(&str, &str); 2] = [("enter", "apply"), ("esc", "clear")];
@@ -129,14 +142,26 @@ const COUNT_COLUMN: usize = 1;
 /// The index of the version column of the Repos pane.
 const VERSION_COLUMN: usize = 4;
 
-/// The header texts of the table columns of the PRs pane.
+/// The header texts of the table columns of the PRs tab.
 const PR_HEADER: [&str; 7] = ["PR", "Title", "CI", "Author", "Status", "+", "−"];
 
-/// The index of the title column of the PRs pane.
+/// The index of the title column of the PRs tab.
 const PR_TITLE_COLUMN: usize = 1;
 
-/// The index of the added lines column of the PRs pane. The deleted lines column follows it.
+/// The index of the added lines column of the PRs tab. The deleted lines column follows it.
 const PR_ADDED_COLUMN: usize = 5;
+
+/// The header texts of the table columns of the Issues tab.
+const ISSUE_HEADER: [&str; 4] = ["Issue", "Title", "Author", "Assignees"];
+
+/// The index of the title column of the Issues tab.
+const ISSUE_TITLE_COLUMN: usize = 1;
+
+/// The widest the issue modal gets, borders included.
+const ISSUE_WIDTH: u16 = 100;
+
+/// The spaces that replace a tab character in the body of the issue modal.
+const TAB_SPACES: &str = "    ";
 
 /// The cells between two table columns.
 const COLUMN_SPACING: u16 = 2;
@@ -195,6 +220,10 @@ pub fn draw(frame: &mut Frame, app: &App, blink: bool) -> Hits {
 
     draw_footer(frame, app, footer);
 
+    if let Some(modal) = app.issue_modal() {
+        draw_issue(frame, modal);
+    }
+
     if let Some(dialog) = app.dialog() {
         draw_dialog(frame, dialog);
     }
@@ -237,10 +266,7 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect, blink: bool) 
     let focused = app.focus() == pane;
 
     let block = frame_block(focused)
-        .title(Span::styled(
-            format!(" {} ", title(app, pane)),
-            title_style(focused),
-        ))
+        .title(title(app, pane, focused))
         .padding(Padding::horizontal(1));
 
     let block = match pane {
@@ -254,17 +280,19 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect, blink: bool) 
         return none;
     }
 
-    let filter = match pane {
-        Pane::Worktrees => app.worktree_filter(),
-        Pane::Repos => None,
-        Pane::Prs => app.prs_filter(),
+    let filter = match (pane, app.tab()) {
+        (Pane::Worktrees, _) => app.worktree_filter(),
+        (Pane::Repos, _) => None,
+        (Pane::Prs, Tab::Prs) => app.prs_filter(),
+        (Pane::Prs, Tab::Issues) => app.issues_filter(),
     };
     let (block, area) = draw_filter(frame, block, filter, area);
 
-    let table = match pane {
-        Pane::Worktrees => worktree_lines(app, blink),
-        Pane::Repos => repo_lines(&app.items(Pane::Repos)),
-        Pane::Prs => pr_lines(app),
+    let table = match (pane, app.tab()) {
+        (Pane::Worktrees, _) => worktree_lines(app, blink),
+        (Pane::Repos, _) => repo_lines(&app.items(Pane::Repos)),
+        (Pane::Prs, Tab::Prs) => pr_lines(app),
+        (Pane::Prs, Tab::Issues) => issue_lines(app),
     };
 
     if table.cells.is_empty() {
@@ -313,7 +341,7 @@ fn repo_lines(items: &[Item]) -> Lines {
     }
 }
 
-/// The table of the PRs pane: the PRs it shows, each new one with the action mark.
+/// The table of the PRs tab: the PRs it shows, each new one with the action mark.
 fn pr_lines(app: &App) -> Lines {
     let new = |pr: &Pr| {
         app.selected_repo()
@@ -328,6 +356,15 @@ fn pr_lines(app: &App) -> Lines {
             .map(|pr| pr_cells(pr, new(pr)))
             .collect(),
         fill: Some(PR_TITLE_COLUMN),
+    }
+}
+
+/// The table of the Issues tab: the issues it shows.
+fn issue_lines(app: &App) -> Lines {
+    Lines {
+        header: header(&ISSUE_HEADER, |_| false),
+        cells: app.shown_issues().into_iter().map(issue_cells).collect(),
+        fill: Some(ISSUE_TITLE_COLUMN),
     }
 }
 
@@ -412,29 +449,68 @@ fn draw_filter<'a>(
     (Block::new(), lines)
 }
 
-/// The title of `pane`. The title of the PRs pane names the repo it shows.
-fn title(app: &App, pane: Pane) -> String {
+/// The title of `pane`, in the title style of `focused`.
+fn title(app: &App, pane: Pane, focused: bool) -> Line<'static> {
+    let style = title_style(focused);
+
     match pane {
-        Pane::Worktrees => "[1]-Worktrees".to_string(),
-        Pane::Repos => "[2]-Repos".to_string(),
-        Pane::Prs => match app.selected_repo() {
-            Some(repo) => format!("[3]-PRs · {}", repo.name),
-            None => "[3]-PRs".to_string(),
-        },
+        Pane::Worktrees => Line::styled(" [1]-Worktrees ", style),
+        Pane::Repos => Line::styled(" [2]-Repos ", style),
+        Pane::Prs => tabs_title(app, style),
+    }
+}
+
+/// The title of pane 3 in `style`: its tabs joined by ` - `, the active one in the focused title style, then the repo it shows.
+fn tabs_title(app: &App, style: Style) -> Line<'static> {
+    let mut spans = vec![Span::styled(" [3]-", style)];
+
+    for (index, tab) in TABS.into_iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(" - ", style));
+        }
+
+        let active = tab == app.tab();
+        spans.push(Span::styled(tab_label(tab), title_style(active)));
+    }
+
+    if let Some(repo) = app.selected_repo() {
+        spans.push(Span::styled(format!(" · {}", repo.name), style));
+    }
+
+    spans.push(Span::styled(" ", style));
+
+    Line::from(spans)
+}
+
+/// The label of `tab` in the title of pane 3.
+fn tab_label(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Prs => "PRs",
+        Tab::Issues => "Issues",
     }
 }
 
 /// The text of `pane` without lines. `filtered` is whether a filter exists.
-fn empty(app: &App, pane: Pane, filtered: bool) -> &'static str {
-    let unlisted = app.selected_repo().is_some_and(|repo| repo.prs.is_none());
+fn empty(app: &App, pane: Pane, filtered: bool) -> &str {
+    let unlisted = app.selected_repo().is_some_and(|repo| match app.tab() {
+        Tab::Prs => repo.prs.is_none(),
+        Tab::Issues => app.issues(&repo.main).is_none(),
+    });
 
-    match (pane, filtered) {
-        (Pane::Worktrees, true) => "No matching worktrees",
-        (Pane::Worktrees, false) => "No worktrees",
-        (Pane::Repos, _) => "No repos",
-        (Pane::Prs, _) if unlisted => "Loading…",
-        (Pane::Prs, true) => "No matching PRs",
-        (Pane::Prs, false) => "No PRs",
+    let failed = app
+        .selected_repo()
+        .filter(|_| app.tab() == Tab::Issues)
+        .and_then(|repo| app.issues_error(&repo.main));
+
+    match (pane, app.tab(), filtered) {
+        (Pane::Worktrees, _, true) => "No matching worktrees",
+        (Pane::Worktrees, _, false) => "No worktrees",
+        (Pane::Repos, _, _) => "No repos",
+        (Pane::Prs, _, _) if unlisted => failed.unwrap_or("Loading…"),
+        (Pane::Prs, Tab::Prs, true) => "No matching PRs",
+        (Pane::Prs, Tab::Prs, false) => "No PRs",
+        (Pane::Prs, Tab::Issues, true) => "No matching issues",
+        (Pane::Prs, Tab::Issues, false) => "No issues",
     }
 }
 
@@ -563,6 +639,16 @@ fn pr_cells(pr: &Pr, new: bool) -> Vec<Line<'static>> {
     .collect()
 }
 
+/// The cells of `issue` in the Issues tab, in the order of `ISSUE_HEADER`.
+fn issue_cells(issue: &Issue) -> Vec<Line<'static>> {
+    vec![
+        yellow_number(issue.number).into(),
+        Span::raw(issue.title.clone()).into(),
+        author(&issue.author).into(),
+        author(&issue.assignees.join(", ")).into(),
+    ]
+}
+
 /// `line` aligned to the right when `right`, else unchanged.
 fn align(line: Line<'static>, right: bool) -> Line<'static> {
     if right { line.right_aligned() } else { line }
@@ -646,9 +732,14 @@ fn branch(row: &Row) -> Line<'static> {
 /// The number of `pr`, or a blank.
 fn number(pr: Option<&Pr>) -> Span<'static> {
     match pr {
-        Some(pr) => Span::styled(format!("#{}", pr.number), Style::new().fg(Color::Yellow)),
+        Some(pr) => yellow_number(pr.number),
         None => Span::raw(""),
     }
+}
+
+/// `#{number}` in yellow.
+fn yellow_number(number: u64) -> Span<'static> {
+    Span::styled(format!("#{number}"), Style::new().fg(Color::Yellow))
 }
 
 /// The PR number of `row`, followed by one space and the action mark when `row.marked`.
@@ -741,19 +832,24 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(version), right);
 }
 
-/// The keys of the help page while it is open, else of a filter in typing mode, else of the PRs pane while it has the focus, else of the selected line.
+/// The keys of the help page while it is open, else of the issue modal while it is open, else of a filter in typing mode,
+/// else of the active tab of pane 3 while it has the focus, else of the selected line.
 fn key_list(app: &App) -> &'static [(&'static str, &'static str)] {
-    let typing = [app.worktree_filter(), app.prs_filter()]
+    let typing = [app.worktree_filter(), app.prs_filter(), app.issues_filter()]
         .into_iter()
         .flatten()
         .any(|filter| filter.typing);
 
     if app.help().is_some() {
         &HELP_KEYS
+    } else if app.issue_modal().is_some() {
+        &ISSUE_MODAL_KEYS
     } else if typing {
         &FILTER_KEYS
-    } else if app.focus() == Pane::Prs {
+    } else if app.focus() == Pane::Prs && app.tab() == Tab::Prs {
         &PR_KEYS
+    } else if app.focus() == Pane::Prs {
+        &ISSUE_KEYS
     } else if matches!(app.selected_item(), Some(Item::Main(_))) {
         &MAIN_KEYS
     } else {
@@ -836,7 +932,13 @@ fn dialog_lines(dialog: &Dialog) -> Vec<Line<'static>> {
         ],
         Dialog::NewWorktree(new) => vec![
             Line::styled(
-                format!(" New worktree in {}/{}: {}█ ", new.org, new.repo, new.name),
+                match new.issue {
+                    Some(number) => format!(
+                        " New worktree for #{number} in {}/{}: {}█ ",
+                        new.org, new.repo, new.name
+                    ),
+                    None => format!(" New worktree in {}/{}: {}█ ", new.org, new.repo, new.name),
+                },
                 text,
             ),
             Line::styled(" Create (Enter), Cancel (Esc) ", text),
@@ -901,6 +1003,131 @@ fn help_lines() -> Vec<Line<'static>> {
     }
 
     lines
+}
+
+/// Where the issue modal sits, its body lines and the number of body lines it shows.
+struct IssueLayout {
+    area: Rect,
+    lines: Vec<String>,
+    shown: usize,
+}
+
+impl IssueLayout {
+    /// The first body line the modal shows when its last body line shows.
+    fn end(&self) -> usize {
+        self.lines.len().saturating_sub(self.shown)
+    }
+}
+
+/// The layout of the issue modal of `issue` on the frame `area`: in the center of the panes, as wide as the panes up to `ISSUE_WIDTH`,
+/// and as high as its body up to the height of the panes. Its body lines wrap to its inner width.
+fn issue_layout(issue: &Issue, area: Rect) -> IssueLayout {
+    let [panes, _footer] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
+
+    let width = panes.width.min(ISSUE_WIDTH);
+    let lines = wrap(&issue.body, usize::from(width).saturating_sub(PANE_FRAME));
+    let shown = lines
+        .len()
+        .max(1)
+        .min(usize::from(panes.height.saturating_sub(2)));
+
+    let [modal] = Layout::horizontal([Constraint::Length(width)])
+        .flex(Flex::Center)
+        .areas(panes);
+    let [modal] = Layout::vertical([Constraint::Length(length(shown) + 2)])
+        .flex(Flex::Center)
+        .areas(modal);
+
+    IssueLayout {
+        area: modal,
+        lines,
+        shown,
+    }
+}
+
+/// The first body line the issue modal of `issue` shows when its last body line shows on the frame `area`.
+pub fn issue_end(issue: &Issue, area: Rect) -> usize {
+    issue_layout(issue, area).end()
+}
+
+/// Draws `modal` in the center of the panes: `#{number} {title}` of its issue as its title, and its body from its line `top`.
+fn draw_issue(frame: &mut Frame, modal: &IssueModal) {
+    let issue = modal.issue();
+    let layout = issue_layout(issue, frame.area());
+    let top = modal.top().min(layout.end());
+
+    let title = format!(" #{} {} ", issue.number, issue.title);
+    let block = frame_block(true)
+        .title(Span::styled(title, title_style(true)))
+        .padding(Padding::horizontal(1));
+
+    let lines: Vec<Line> = layout.lines.into_iter().map(Line::raw).collect();
+    let body = Paragraph::new(lines).block(block).scroll((length(top), 0));
+
+    frame.render_widget(Clear, layout.area);
+    frame.render_widget(body, layout.area);
+}
+
+/// The lines of `text` wrapped at spaces to `width` cells, with `TAB_SPACES` for each tab and without control characters.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+
+    text.lines()
+        .flat_map(|line| {
+            let line: String = line
+                .replace('\t', TAB_SPACES)
+                .chars()
+                .filter(|char| !char.is_control())
+                .collect();
+
+            wrap_line(&line, width)
+        })
+        .collect()
+}
+
+/// The line `line` wrapped at spaces to `width` cells. A word wider than `width` breaks over several lines.
+fn wrap_line(line: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+
+    for (index, word) in line.split(' ').enumerate() {
+        let wrapped = current.is_empty() && !lines.is_empty();
+        let gap = if index == 0 || wrapped { "" } else { " " };
+
+        if cells(&current) + gap.len() + cells(word) <= width {
+            current.push_str(gap);
+            current.push_str(word);
+
+            continue;
+        }
+
+        if !current.is_empty() {
+            lines.push(mem::take(&mut current));
+        }
+
+        for char in word.chars() {
+            let mut buffer = [0; 4];
+            let full = cells(&current) + cells(char.encode_utf8(&mut buffer)) > width;
+
+            if full && !current.is_empty() {
+                lines.push(mem::take(&mut current));
+            }
+
+            current.push(char);
+        }
+    }
+
+    if !current.is_empty() || lines.is_empty() {
+        lines.push(current);
+    }
+
+    lines
+}
+
+/// The cells `text` takes on the screen.
+fn cells(text: &str) -> usize {
+    Span::raw(text).width()
 }
 
 fn length(width: usize) -> u16 {
@@ -1776,7 +2003,11 @@ mod tests {
         let screen = render(&app);
         let pane = prs_pane(&screen);
 
-        assert!(pane[0].contains("[3]-PRs · Jam Factory"), "{}", pane[0]);
+        assert!(
+            pane[0].contains("[3]-PRs - Issues · Jam Factory"),
+            "{}",
+            pane[0]
+        );
 
         let header = &pane[1];
         let columns: Vec<Option<usize>> =
@@ -1819,7 +2050,7 @@ mod tests {
 
         let pane = prs_pane(&render(&app));
 
-        assert!(pane[0].contains("[3]-PRs · foo"), "{}", pane[0]);
+        assert!(pane[0].contains("[3]-PRs - Issues · foo"), "{}", pane[0]);
         assert_eq!(lines_with(&pane, "Loading…").len(), 1);
 
         let mut listed = board();
@@ -1840,6 +2071,263 @@ mod tests {
 
         assert!(lines_with(&pane, "#90").is_empty());
         assert_eq!(lines_with(&pane, "No PRs").len(), 1);
+    }
+
+    /// The open issue `number` titled `title` by `author`, assigned to `assignees`.
+    fn issue(number: u64, title: &str, author: &str, assignees: &[&str]) -> Issue {
+        Issue {
+            number,
+            title: title.to_string(),
+            author: author.to_string(),
+            assignees: assignees.iter().map(ToString::to_string).collect(),
+            body: String::new(),
+            url: format!("https://github.com/octonato/jam-factory/issues/{number}"),
+            slug: format!("issue-{number}"),
+        }
+    }
+
+    /// The outcome of a listing of `issues` in the main checkout of `octonato/jam-factory`.
+    fn jam_factory_issues(issues: Vec<Issue>) -> Outcome {
+        Outcome::Issues {
+            main: main("octonato", "jam-factory"),
+            issues,
+        }
+    }
+
+    #[test]
+    fn pane_3_highlights_its_active_tab() {
+        let mut app = app(Some(board()));
+
+        let buffer = self::buffer(&app);
+
+        assert_eq!(cell_of(&buffer, "[3]-").fg, Color::Reset);
+        assert_eq!(cell_of(&buffer, "PRs - Issues").fg, Color::Green);
+        assert!(
+            cell_of(&buffer, "PRs - Issues")
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        assert_eq!(cell_of(&buffer, "Issues · Jam").fg, Color::Reset);
+
+        app.key(press(KeyCode::Char('3')));
+        app.key(press(KeyCode::Char(']')));
+
+        let buffer = self::buffer(&app);
+
+        assert_eq!(cell_of(&buffer, "[3]-").fg, Color::Green);
+        assert_eq!(cell_of(&buffer, "PRs - Issues").fg, Color::Reset);
+        assert_eq!(cell_of(&buffer, "Issues · Jam").fg, Color::Green);
+        assert!(
+            cell_of(&buffer, "Issues · Jam")
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+    }
+
+    #[test]
+    fn the_issues_tab_shows_the_issues_of_the_selected_repo() {
+        let mut app = app(Some(board()));
+        app.set_outcome(jam_factory_issues(vec![
+            issue(41, "Add an Issues tab", "alice", &["bob", "carol"]),
+            issue(42, "Fix the footer", "dora", &[]),
+        ]));
+        app.key(press(KeyCode::Char('3')));
+        app.key(press(KeyCode::Char(']')));
+
+        let buffer = self::buffer(&app);
+        let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
+        let pane = prs_pane(&screen);
+
+        assert!(
+            pane[0].contains("[3]-PRs - Issues · Jam Factory"),
+            "{}",
+            pane[0]
+        );
+
+        let header = &pane[1];
+        let columns: Vec<Option<usize>> = ISSUE_HEADER
+            .iter()
+            .map(|text| column(header, text))
+            .collect();
+        assert!(columns.iter().all(Option::is_some), "{header}");
+        assert!(columns.is_sorted(), "{header}");
+
+        let assigned = line_with(&pane, "#41");
+        for text in ["Add an Issues tab", "alice", "bob, carol"] {
+            assert!(assigned.contains(text), "{text} in {assigned}");
+        }
+        assert_eq!(
+            column(assigned, "bob, carol"),
+            column(header, "Assignees"),
+            "{assigned}"
+        );
+
+        let unassigned = line_with(&pane, "#42");
+        for text in ["Fix the footer", "dora"] {
+            assert!(unassigned.contains(text), "{text} in {unassigned}");
+        }
+        assert!(lines_with(&pane, "#305").is_empty());
+
+        assert_eq!(cell_of(&buffer, "#42").fg, Color::Yellow);
+
+        let selected = selected_lines(&app);
+        assert_eq!(selected.len(), 1, "{selected:#?}");
+        assert!(selected[0].contains("#41"), "{}", selected[0]);
+
+        let footer = screen.last().unwrap();
+        assert!(
+            footer.contains("worktree: t | github: o | filter: / | help: ? | quit: q"),
+            "{footer}"
+        );
+    }
+
+    #[test]
+    fn the_issues_tab_shows_the_error_of_a_failed_listing() {
+        let mut app = app(Some(board()));
+        app.key(press(KeyCode::Char('3')));
+        app.key(press(KeyCode::Char(']')));
+        app.set_outcome(Outcome::IssuesFailed {
+            main: main("octonato", "jam-factory"),
+            error: "gh: not logged in".to_string(),
+        });
+        app.key(press(KeyCode::Down));
+
+        let pane = prs_pane(&render(&app));
+
+        assert_eq!(lines_with(&pane, "gh: not logged in").len(), 1);
+        assert!(lines_with(&pane, "Loading…").is_empty());
+        assert_eq!(app.error(), None);
+    }
+
+    #[test]
+    fn the_issues_tab_shows_loading_then_empty_texts() {
+        let mut app = app(Some(board()));
+        app.key(press(KeyCode::Char('3')));
+        app.key(press(KeyCode::Char(']')));
+
+        let pane = prs_pane(&render(&app));
+
+        assert_eq!(lines_with(&pane, "Loading…").len(), 1);
+        assert!(lines_with(&pane, "#305").is_empty());
+
+        app.set_outcome(jam_factory_issues(Vec::new()));
+
+        let pane = prs_pane(&render(&app));
+
+        assert!(lines_with(&pane, "Loading…").is_empty());
+        assert_eq!(lines_with(&pane, "No issues").len(), 1);
+
+        app.set_outcome(jam_factory_issues(vec![issue(
+            41,
+            "Add an Issues tab",
+            "alice",
+            &[],
+        )]));
+        app.key(press(KeyCode::Char('/')));
+        for char in "zzz".chars() {
+            app.key(press(KeyCode::Char(char)));
+        }
+
+        let screen = render(&app);
+        let pane = prs_pane(&screen);
+
+        assert_eq!(lines_with(&pane, "No matching issues").len(), 1);
+        assert_eq!(lines_with(&pane, "/zzz█").len(), 1);
+        assert!(screen.last().unwrap().contains("apply: enter | clear: esc"));
+    }
+
+    /// An app focused on the Issues tab of `octonato/jam-factory`, with the issue 41 of body `body` and the issue 42.
+    fn issues_app(body: &str) -> App {
+        let mut app = app(Some(board()));
+        app.set_outcome(jam_factory_issues(vec![
+            Issue {
+                body: body.to_string(),
+                ..issue(41, "Add an Issues tab", "alice", &[])
+            },
+            issue(42, "Fix the footer", "dora", &[]),
+        ]));
+        app.key(press(KeyCode::Char('3')));
+        app.key(press(KeyCode::Char(']')));
+        app
+    }
+
+    #[test]
+    fn the_issue_modal_shows_the_title_and_the_wrapped_body() {
+        let long = ["lorem"; 30].join(" ");
+        let mut app = issues_app(&format!("The board needs a tab.\n\n{long}"));
+        app.key(press(KeyCode::Enter));
+
+        let buffer = buffer(&app);
+        let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
+
+        assert_eq!(lines_with(&screen, " #41 Add an Issues tab ").len(), 1);
+        assert_popup_frame(&buffer, "#41 Add an Issues tab", 0);
+
+        let first = index_of(&screen, "The board needs a tab.");
+        let wrapped = index_of(&screen, &["lorem"; 16].join(" "));
+
+        assert_eq!(wrapped, first + 2);
+        assert!(lines_with(&screen, &["lorem"; 17].join(" ")).is_empty());
+        assert!(screen[wrapped + 1].contains(&["lorem"; 14].join(" ")));
+
+        let footer = screen.last().unwrap();
+        assert!(
+            footer.contains("scroll: ↑↓ | github: o | close: esc"),
+            "{footer}"
+        );
+
+        app.key(press(KeyCode::Esc));
+
+        assert!(lines_with(&render(&app), "The board needs a tab.").is_empty());
+    }
+
+    #[test]
+    fn a_short_screen_scrolls_the_issue_modal() {
+        let body: Vec<String> = (1..=30).map(|line| format!("Body line {line}")).collect();
+        let mut app = issues_app(&body.join("\n"));
+        app.set_area(Rect::new(0, 0, 140, 12));
+        app.key(press(KeyCode::Enter));
+
+        let screen = render_sized(&app, 140, 12);
+
+        assert_eq!(lines_with(&screen, "Body line 1 ").len(), 1);
+        assert_eq!(lines_with(&screen, "Body line 9 ").len(), 1);
+        assert!(lines_with(&screen, "Body line 10 ").is_empty());
+
+        for _ in 0..30 {
+            app.key(press(KeyCode::Down));
+        }
+
+        let screen = render_sized(&app, 140, 12);
+
+        assert!(lines_with(&screen, "Body line 21 ").is_empty());
+        assert_eq!(lines_with(&screen, "Body line 22 ").len(), 1);
+        assert_eq!(lines_with(&screen, "Body line 30 ").len(), 1);
+    }
+
+    #[test]
+    fn a_double_click_on_an_issue_opens_the_issue_modal() {
+        let mut app = issues_app("");
+        let first = Instant::now();
+
+        assert_eq!(click_on(&mut app, "#42", first), None);
+        assert!(app.issue_modal().is_none());
+
+        assert_eq!(
+            click_on(&mut app, "#42", first + Duration::from_millis(100)),
+            None
+        );
+        assert_eq!(lines_with(&render(&app), " #42 Fix the footer ").len(), 1);
+    }
+
+    #[test]
+    fn wrap_breaks_lines_at_spaces_and_long_words_over_lines() {
+        assert_eq!(wrap("one two three", 7), ["one two", "three"]);
+        assert_eq!(wrap("abcdefghij kl", 4), ["abcd", "efgh", "ij", "kl"]);
+        assert_eq!(wrap("one  two", 3), ["one", "two"]);
+        assert_eq!(wrap("日本語", 4), ["日本", "語"]);
+        assert_eq!(wrap("a\r\n\n  b\tc", 10), ["a", "", "  b    c"]);
+        assert!(wrap("", 10).is_empty());
     }
 
     #[test]
@@ -2295,7 +2783,7 @@ mod tests {
         let mut app = app(Some(board()));
         app.key(press(KeyCode::Char('?')));
 
-        let screen = render_sized(&app, 140, 50);
+        let screen = render_sized(&app, 140, 70);
 
         assert_eq!(lines_with(&screen, " Help ").len(), 1);
 
@@ -2359,13 +2847,13 @@ mod tests {
     #[test]
     fn a_short_screen_scrolls_the_help() {
         let mut app = app(Some(board()));
-        app.set_height(12);
+        app.set_area(Rect::new(0, 0, 140, 12));
         app.key(press(KeyCode::Char('?')));
 
         let screen = render_sized(&app, 140, 12);
 
         assert_eq!(lines_with(&screen, "│ Board ").len(), 1);
-        assert!(lines_with(&screen, "│ PRs pane ").is_empty());
+        assert!(lines_with(&screen, "│ PRs tab ").is_empty());
         assert!(screen.last().unwrap().contains("close: esc"));
 
         for _ in 0..help::line_count() {

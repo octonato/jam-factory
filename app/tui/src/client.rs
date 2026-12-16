@@ -21,7 +21,7 @@ use std::time::Duration;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::de::DeserializeOwned;
 
-use crate::model::{Marks, PathReply, PrsReply, RepoGithub, ReposReply, WorktreeStats};
+use crate::model::{Issue, Marks, PathReply, PrsReply, RepoGithub, ReposReply, WorktreeStats};
 
 /// The read timeout of every call but the ones that run `gh` or change worktrees.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -40,6 +40,9 @@ pub trait Api: Send + Sync {
     /// The open PRs of the main checkout `main`. Reads the server's cache when `cached`, else lists with `gh`.
     fn prs(&self, main: &str, cached: bool) -> Result<PrsReply, String>;
 
+    /// The newest open issues of the main checkout `main`, listed with `gh`.
+    fn issues(&self, main: &str) -> Result<Vec<Issue>, String>;
+
     /// The action marks of the worktrees.
     fn marks(&self) -> Result<Marks, String>;
 
@@ -52,8 +55,8 @@ pub trait Api: Send + Sync {
     /// Checks out the PR `number` of the main checkout `main` into a worktree, and gives its path.
     fn checkout(&self, main: &str, number: u64) -> Result<String, String>;
 
-    /// Creates the worktree `name` of the main checkout `main` on a new branch, and gives its path.
-    fn add_worktree(&self, main: &str, name: &str) -> Result<String, String>;
+    /// Creates the worktree `name` of the main checkout `main` on a new branch, with the note of the issue `issue` if any, and gives its path.
+    fn add_worktree(&self, main: &str, name: &str, issue: Option<u64>) -> Result<String, String>;
 
     /// Opens `worktree` in `tool`.
     fn open(&self, tool: &str, worktree: &str) -> Result<(), String>;
@@ -145,6 +148,12 @@ impl Api for Client {
         }
     }
 
+    fn issues(&self, main: &str) -> Result<Vec<Issue>, String> {
+        let path = encode(main);
+
+        self.get(&format!("/api/issues?path={path}"), LIST_TIMEOUT)
+    }
+
     fn marks(&self) -> Result<Marks, String> {
         self.get("/api/notifications", TIMEOUT)
     }
@@ -176,8 +185,13 @@ impl Api for Client {
             .map(|reply| reply.path)
     }
 
-    fn add_worktree(&self, main: &str, name: &str) -> Result<String, String> {
-        let target = format!("/api/worktrees?path={}&name={}", encode(main), encode(name));
+    fn add_worktree(&self, main: &str, name: &str, issue: Option<u64>) -> Result<String, String> {
+        let issue = issue.map_or_else(String::new, |number| format!("&issue={number}"));
+        let target = format!(
+            "/api/worktrees?path={}&name={}{issue}",
+            encode(main),
+            encode(name)
+        );
 
         self.post_json::<PathReply>(&target, LIST_TIMEOUT)
             .map(|reply| reply.path)
@@ -631,6 +645,7 @@ mod tests {
         let stub = Stub::serve(vec![
             ok(r#"{"path":"/s/o/r/feat"}"#),
             ok(r#"{"path":"/s/o/r/new one"}"#),
+            ok(r#"{"path":"/s/o/r/add-issues-12"}"#),
             reply("409 Conflict", "Branch me/x already exists"),
         ]);
         let client = stub.client();
@@ -639,23 +654,62 @@ mod tests {
         let checkout = stub.request();
 
         assert_eq!(
-            client.add_worktree("/m", "new one"),
+            client.add_worktree("/m", "new one", None),
             Ok("/s/o/r/new one".to_string())
         );
         let add = stub.request();
 
+        assert_eq!(
+            client.add_worktree("/m", "add-issues-12", Some(12)),
+            Ok("/s/o/r/add-issues-12".to_string())
+        );
+        let add_issue = stub.request();
+
         assert_eq!(target(&checkout), "/api/prs/checkout?path=%2Fm&number=7");
         assert_eq!(target(&add), "/api/worktrees?path=%2Fm&name=new%20one");
+        assert_eq!(
+            target(&add_issue),
+            "/api/worktrees?path=%2Fm&name=add%2Dissues%2D12&issue=12"
+        );
 
-        for head in [&checkout, &add] {
+        for head in [&checkout, &add, &add_issue] {
             assert!(head.starts_with("POST "), "{head}");
             assert_eq!(header(head, "Content-Length"), Some("0"), "{head}");
         }
 
         assert_eq!(
-            client.add_worktree("/m", "x"),
+            client.add_worktree("/m", "x", None),
             Err("Branch me/x already exists".to_string())
         );
+    }
+
+    #[test]
+    fn issues_list_with_gh_and_parse_the_reply() {
+        let body = r#"[{"number":12,"title":"feat(tui): add issues","author":"alice","assignees":["bob","carol"],"body":"Add an Issues tab.","url":"https://github.com/o/r/issues/12","slug":"add-issues-12"}]"#;
+        let stub = Stub::serve(vec![
+            ok(body),
+            reply("500 Internal Server Error", "gh: not logged in"),
+        ]);
+        let client = stub.client();
+
+        assert_eq!(
+            client.issues("/m"),
+            Ok(vec![Issue {
+                number: 12,
+                title: "feat(tui): add issues".to_string(),
+                author: "alice".to_string(),
+                assignees: vec!["bob".to_string(), "carol".to_string()],
+                body: "Add an Issues tab.".to_string(),
+                url: "https://github.com/o/r/issues/12".to_string(),
+                slug: "add-issues-12".to_string(),
+            }])
+        );
+        assert!(
+            stub.request()
+                .starts_with("GET /api/issues?path=%2Fm HTTP/1.1\r\n")
+        );
+
+        assert_eq!(client.issues("/m"), Err("gh: not logged in".to_string()));
     }
 
     #[test]

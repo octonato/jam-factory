@@ -249,7 +249,7 @@ mod tests {
     use super::*;
     use crate::client::Api;
     use crate::feed::Update;
-    use crate::model::{Marks, PrsReply, RepoGithub, ReposReply, WorktreeStats};
+    use crate::model::{Issue, Marks, PrsReply, RepoGithub, ReposReply, WorktreeStats};
 
     const WAIT: Duration = Duration::from_secs(5);
 
@@ -424,6 +424,10 @@ mod tests {
             unreachable!()
         }
 
+        fn issues(&self, _: &str) -> Result<Vec<Issue>, String> {
+            unreachable!()
+        }
+
         fn marks(&self) -> Result<Marks, String> {
             unreachable!()
         }
@@ -436,7 +440,7 @@ mod tests {
             unreachable!()
         }
 
-        fn add_worktree(&self, _: &str, _: &str) -> Result<String, String> {
+        fn add_worktree(&self, _: &str, _: &str, _: Option<u64>) -> Result<String, String> {
             unreachable!()
         }
 

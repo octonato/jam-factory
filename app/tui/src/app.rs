@@ -14,19 +14,20 @@
 
 //! The state of the TUI.
 
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::Position;
+use ratatui::layout::{Position, Rect};
 
 use crate::board::{Board, Item, RepoRow, Row};
 use crate::branch::Reset;
-use crate::filter::{Filter, Typed, pr_matches, row_matches};
+use crate::filter::{Filter, Typed, issue_matches, pr_matches, row_matches};
 use crate::help::Help;
 use crate::hidden::Hidden;
-use crate::model::Pr;
+use crate::model::{Issue, Pr};
 use crate::rex;
-use crate::ui::Hits;
+use crate::ui::{self, Hits};
 
 /// The longest time between two clicks on the same line that make a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -39,8 +40,30 @@ pub enum Pane {
     Worktrees,
     /// The Repos pane.
     Repos,
-    /// The PRs pane.
+    /// Pane 3, with the PRs tab and the Issues tab.
     Prs,
+}
+
+/// A tab of pane 3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    /// The open PRs of the selected repo.
+    #[default]
+    Prs,
+    /// The open issues of the selected repo.
+    Issues,
+}
+
+/// The tabs of pane 3, in the order of its title.
+pub const TABS: [Tab; 2] = [Tab::Prs, Tab::Issues];
+
+impl Tab {
+    /// The tab `steps` places after this one in `TABS`, wrapping around.
+    fn after(self, steps: usize) -> Tab {
+        let index = TABS.iter().position(|tab| *tab == self).unwrap_or(0);
+
+        TABS[(index + steps) % TABS.len()]
+    }
 }
 
 /// What a key asks the TUI to do.
@@ -85,23 +108,46 @@ pub enum Action {
     },
     /// Creates a worktree.
     NewWorktree(NewWorktree),
+    /// Creates the worktree `name` of the main checkout `main` with the note of the issue `number`.
+    NewIssueWorktree {
+        main: String,
+        number: u64,
+        name: String,
+    },
     /// Lists the PRs of every repo now.
     RefreshPrs,
     /// Lists the PRs of the main checkout `main` now.
     ListPrs { main: String },
+    /// Lists the open issues of the main checkout `main` now.
+    ListIssues { main: String },
     /// Saves the hidden worktrees.
     SaveHidden(Hidden),
     /// Quits the TUI.
     Quit,
 }
 
-/// The worktree `name` to create in the main checkout `main` of `org/repo`.
+/// The worktree `name` to create in the main checkout `main` of `org/repo`, for the issue `issue` if any.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewWorktree {
     pub main: String,
     pub org: String,
     pub repo: String,
     pub name: String,
+    pub issue: Option<u64>,
+}
+
+impl NewWorktree {
+    /// The action that creates the worktree: `NewIssueWorktree` for an issue, and `NewWorktree` otherwise.
+    fn action(self) -> Action {
+        match self.issue {
+            Some(number) => Action::NewIssueWorktree {
+                main: self.main,
+                number,
+                name: self.name,
+            },
+            None => Action::NewWorktree(self),
+        }
+    }
 }
 
 /// What a finished action asks the TUI to show.
@@ -115,6 +161,10 @@ pub enum Outcome {
     Notice(String),
     /// The dialog that confirms a branch reset.
     ConfirmReset(Reset),
+    /// The open issues of the main checkout `main`.
+    Issues { main: String, issues: Vec<Issue> },
+    /// The error of a failed issue listing of the main checkout `main`.
+    IssuesFailed { main: String, error: String },
 }
 
 /// A dialog that asks to confirm an action.
@@ -153,19 +203,45 @@ impl Dialog {
                 worktree, force, ..
             } => Action::Delete { worktree, force },
             Dialog::Reset(reset) => Action::ResetBranch(reset),
-            Dialog::NewWorktree(new) => Action::NewWorktree(new),
+            Dialog::NewWorktree(new) => new.action(),
         }
     }
 }
 
-/// The state of the PRs pane.
+/// The open issue modal: the issue it shows, scrolled to its body line `top`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IssueModal {
+    issue: Issue,
+    top: usize,
+}
+
+impl IssueModal {
+    /// The issue the modal shows.
+    pub fn issue(&self) -> &Issue {
+        &self.issue
+    }
+
+    /// The first body line the modal shows.
+    pub fn top(&self) -> usize {
+        self.top
+    }
+}
+
+/// The state of a tab of pane 3.
 #[derive(Debug, Clone, PartialEq, Default)]
-struct PrsPane {
-    /// The main checkout of the repo the pane showed last.
+struct TabState {
+    /// The main checkout of the repo the tab showed last.
     main: Option<String>,
-    /// The index among the shown PRs and the number of the selected PR, or `None` without shown PRs.
+    /// The index among the shown lines and the number of the selected PR or issue, or `None` without shown lines.
     selected: Option<(usize, u64)>,
     filter: Option<Filter>,
+}
+
+impl TabState {
+    /// Whether the filter of the tab is in typing mode.
+    fn typing(&self) -> bool {
+        self.filter.as_ref().is_some_and(|filter| filter.typing)
+    }
 }
 
 /// The selected line of a pane: its index and its path.
@@ -185,10 +261,22 @@ pub struct App {
     worktrees: Option<Selection>,
     repos: Option<Selection>,
     dialog: Option<Dialog>,
-    prs: PrsPane,
+    /// The active tab of pane 3.
+    tab: Tab,
+    prs: TabState,
+    issues_tab: TabState,
+    /// The last listed open issues of each main checkout.
+    issues: HashMap<String, Vec<Issue>>,
+    /// The main checkouts whose issue listing runs.
+    issue_requests: HashSet<String>,
+    /// The error of the last failed issue listing of each main checkout.
+    issue_errors: HashMap<String, String>,
+    /// The main checkout the Issues tab showed at the last listing check.
+    issues_shown: Option<String>,
     help: Option<Help>,
-    /// The height of the last drawn frame.
-    height: u16,
+    issue_modal: Option<IssueModal>,
+    /// The area of the last drawn frame.
+    area: Rect,
     poll_error: Option<String>,
     action_error: Option<String>,
     notice: Option<String>,
@@ -210,7 +298,7 @@ impl App {
         }
     }
 
-    /// Shows `board`, keeping the selection of each pane on its line and the selection of the PRs pane on its PR.
+    /// Shows `board`, keeping the selection of each pane on its line and the selection of each tab of pane 3 on its PR or issue.
     pub fn set_board(&mut self, board: Board) {
         self.board = Some(board);
         self.reselect_panes();
@@ -231,25 +319,60 @@ impl App {
         self.worktree_filter.as_ref()
     }
 
-    /// The filter of the PRs pane, if any.
+    /// The filter of the PRs tab, if any.
     pub fn prs_filter(&self) -> Option<&Filter> {
         self.prs.filter.as_ref()
     }
 
-    /// The repo the PRs pane shows: the selected repo of the Repos pane.
+    /// The filter of the Issues tab, if any.
+    pub fn issues_filter(&self) -> Option<&Filter> {
+        self.issues_tab.filter.as_ref()
+    }
+
+    /// The active tab of pane 3.
+    pub fn tab(&self) -> Tab {
+        self.tab
+    }
+
+    /// The repo pane 3 shows: the selected repo of the Repos pane.
     pub fn selected_repo(&self) -> Option<&RepoRow> {
         let main = &self.repos.as_ref()?.path;
 
         self.board.as_ref()?.repo(main)
     }
 
-    /// The PRs the PRs pane shows: the open PRs of the selected repo that no worktree holds and its filter matches.
+    /// The last listed open issues of the main checkout `main`, or `None` before its first listing.
+    pub fn issues(&self, main: &str) -> Option<&[Issue]> {
+        self.issues.get(main).map(Vec::as_slice)
+    }
+
+    /// The error of the last failed issue listing of the main checkout `main`, if any.
+    pub fn issues_error(&self, main: &str) -> Option<&str> {
+        self.issue_errors.get(main).map(String::as_str)
+    }
+
+    /// The PRs the PRs tab shows: the open PRs of the selected repo that no worktree holds and its filter matches.
     pub fn shown_prs(&self) -> Vec<&Pr> {
         self.selected_repo()
             .map_or_else(Vec::new, |repo| shown_prs(repo, self.prs.filter.as_ref()))
     }
 
-    /// The lines of `pane`, empty before the first board and for the PRs pane.
+    /// The issues the Issues tab shows: the last listed open issues of the selected repo that its filter matches.
+    pub fn shown_issues(&self) -> Vec<&Issue> {
+        let Some(repo) = self.selected_repo() else {
+            return Vec::new();
+        };
+
+        let filter = self.issues_tab.filter.as_ref();
+
+        self.issues(&repo.main)
+            .unwrap_or_default()
+            .iter()
+            .filter(|issue| filter.is_none_or(|filter| issue_matches(issue, &filter.query)))
+            .collect()
+    }
+
+    /// The lines of `pane`, empty before the first board and for pane 3.
     pub fn items(&self, pane: Pane) -> Vec<Item<'_>> {
         self.board.as_ref().map_or_else(Vec::new, |board| {
             items(board, pane, &self.hidden, self.worktree_filter.as_ref())
@@ -264,7 +387,7 @@ impl App {
     /// The index of the selected row of `pane`, or `None` when the pane has no row.
     pub fn selected(&self, pane: Pane) -> Option<usize> {
         match pane {
-            Pane::Prs => self.prs.selected.map(|(index, _)| index),
+            Pane::Prs => self.tab_state(self.tab).selected.map(|(index, _)| index),
             pane => self.selection(pane).map(|selection| selection.index),
         }
     }
@@ -286,9 +409,14 @@ impl App {
         self.help
     }
 
-    /// Sets the height of the last drawn frame.
-    pub fn set_height(&mut self, height: u16) {
-        self.height = height;
+    /// The open issue modal, if any.
+    pub fn issue_modal(&self) -> Option<&IssueModal> {
+        self.issue_modal.as_ref()
+    }
+
+    /// Sets the area of the last drawn frame.
+    pub fn set_area(&mut self, area: Rect) {
+        self.area = area;
     }
 
     /// Sets where the panes sat in the last drawn frame.
@@ -297,10 +425,15 @@ impl App {
     }
 
     /// Applies a left click at `column` and `row` made at `now`. It focuses the pane under the click and selects the line.
-    /// A second click on the same line of the Worktrees or Repos pane within `DOUBLE_CLICK` gives the action of `Enter`.
-    /// Clicks do nothing while the help page, a dialog or a filter in typing mode is open.
+    /// A second click on the same line of the Worktrees or Repos pane within `DOUBLE_CLICK` gives the action of `Enter`,
+    /// and on the same issue it opens the issue modal.
+    /// Clicks do nothing while the help page, the issue modal, a dialog or a filter in typing mode is open.
     pub fn click(&mut self, column: u16, row: u16, now: Instant) -> Option<Action> {
-        if self.help.is_some() || self.dialog.is_some() || self.typing() {
+        if self.help.is_some()
+            || self.issue_modal.is_some()
+            || self.dialog.is_some()
+            || self.typing()
+        {
             return None;
         }
 
@@ -308,7 +441,12 @@ impl App {
         self.action_error = None;
         self.notice = None;
 
-        let position = Position::new(column, row);
+        self.click_line(Position::new(column, row), now)
+            .or_else(|| self.first_issues_listing())
+    }
+
+    /// Focuses the pane under `position` and selects the line there. A double click on a line of the Worktrees or Repos pane gives the action of `Enter`.
+    fn click_line(&mut self, position: Position, now: Instant) -> Option<Action> {
         let pane = [Pane::Worktrees, Pane::Repos, Pane::Prs]
             .into_iter()
             .find(|pane| self.hits.pane(*pane).area.contains(position))?;
@@ -319,11 +457,10 @@ impl App {
         let index = hit
             .rows
             .contains(position)
-            .then(|| hit.offset + usize::from(row - hit.rows.y));
+            .then(|| hit.offset + usize::from(position.y - hit.rows.y));
 
         if pane == Pane::Prs {
-            self.last_click = None;
-            self.select_pr(index);
+            self.click_tab(index, now);
 
             return None;
         }
@@ -345,21 +482,43 @@ impl App {
             Pane::Prs => {}
         }
 
-        self.reselect_prs_pane();
+        self.reselect_tabs();
 
+        if !self.double_click(pane, index, now) {
+            return None;
+        }
+
+        self.item_action(KeyCode::Enter, KeyModifiers::NONE)
+    }
+
+    /// Selects the line at `index` of the active tab of pane 3. Without a line there, the selection stays.
+    /// A double click on an issue opens the issue modal.
+    fn click_tab(&mut self, index: Option<usize>, now: Instant) {
+        let numbers = self.shown_numbers(self.tab);
+        let line = index.and_then(|index| Some((index, *numbers.get(index)?)));
+
+        let Some((index, number)) = line else {
+            self.last_click = None;
+
+            return;
+        };
+
+        self.tab_state_mut(self.tab).selected = Some((index, number));
+
+        if self.double_click(Pane::Prs, index, now) && self.tab == Tab::Issues {
+            self.open_issue();
+        }
+    }
+
+    /// Whether a click on the line `index` of `pane` at `now` makes a double click. It keeps the click to match the next one.
+    fn double_click(&mut self, pane: Pane, index: usize, now: Instant) -> bool {
         let double = self.last_click.is_some_and(|(last_pane, last_index, at)| {
             last_pane == pane && last_index == index && now.duration_since(at) <= DOUBLE_CLICK
         });
 
-        if !double {
-            self.last_click = Some((pane, index, now));
+        self.last_click = (!double).then_some((pane, index, now));
 
-            return None;
-        }
-
-        self.last_click = None;
-
-        self.item_action(KeyCode::Enter, KeyModifiers::NONE)
+        double
     }
 
     /// The error the footer shows.
@@ -382,14 +541,28 @@ impl App {
                     self.dialog = Some(Dialog::Reset(reset));
                 }
             }
+            Outcome::Issues { main, issues } => {
+                self.issue_requests.remove(&main);
+                self.issue_errors.remove(&main);
+                self.issues.insert(main, issues);
+                self.reselect_tab(Tab::Issues);
+            }
+            Outcome::IssuesFailed { main, error } => {
+                self.issue_requests.remove(&main);
+                self.issue_errors.insert(main, error.clone());
+                self.action_error = Some(error);
+            }
         }
     }
 
-    /// Whether the Worktrees pane filter or the PRs pane filter is in typing mode.
+    /// Whether the Worktrees pane filter or the filter of a tab of pane 3 is in typing mode.
     fn typing(&self) -> bool {
-        let typing = |filter: Option<&Filter>| filter.is_some_and(|filter| filter.typing);
+        let worktrees = self
+            .worktree_filter
+            .as_ref()
+            .is_some_and(|filter| filter.typing);
 
-        typing(self.worktree_filter.as_ref()) || typing(self.prs.filter.as_ref())
+        worktrees || TABS.iter().any(|tab| self.tab_state(*tab).typing())
     }
 
     /// Sets or clears the error of the last poll cycle.
@@ -426,7 +599,11 @@ impl App {
             return self.dialog_key(dialog, key.code);
         }
 
-        self.board_key(key)
+        if let Some(modal) = self.issue_modal.take() {
+            return self.issue_key(modal, key.code);
+        }
+
+        self.board_key(key).or_else(|| self.first_issues_listing())
     }
 
     /// Scrolls `help` with the arrows, `j` and `k`, closes it with `Esc`, and keeps it open on any other key.
@@ -438,8 +615,30 @@ impl App {
             _ => 0,
         };
 
-        help.scroll(delta, self.height);
+        help.scroll(delta, self.area.height);
         self.help = Some(help);
+    }
+
+    /// Scrolls `modal` with the arrows, `j` and `k`, stopping when its last body line shows. `Esc` closes it,
+    /// `o` opens its issue on GitHub, and any other key keeps it open.
+    fn issue_key(&mut self, mut modal: IssueModal, code: KeyCode) -> Option<Action> {
+        let delta = match code {
+            KeyCode::Esc => return None,
+            KeyCode::Up | KeyCode::Char('k') => -1,
+            KeyCode::Down | KeyCode::Char('j') => 1,
+            _ => 0,
+        };
+
+        let end = ui::issue_end(&modal.issue, self.area);
+        modal.top = modal.top.saturating_add_signed(delta).min(end);
+
+        let action = (code == KeyCode::Char('o')).then(|| Action::Browse {
+            url: modal.issue.url.clone(),
+        });
+
+        self.issue_modal = Some(modal);
+
+        action
     }
 
     /// Confirms `dialog` with its confirm key, closes it with `n` or `Esc`, and keeps it open on any other key.
@@ -467,7 +666,7 @@ impl App {
             KeyCode::Enter if !new.name.trim().is_empty() => {
                 new.name = new.name.trim().to_string();
 
-                return Some(Action::NewWorktree(new));
+                return Some(new.action());
             }
             KeyCode::Esc => return None,
             KeyCode::Backspace => {
@@ -491,19 +690,22 @@ impl App {
             return self.worktree_filter_key(key);
         }
 
-        if self.prs.filter.as_ref().is_some_and(|filter| filter.typing) {
-            return self.prs_filter_key(key);
+        if let Some(tab) = TABS.into_iter().find(|tab| self.tab_state(*tab).typing()) {
+            return self.tab_filter_key(tab, key);
         }
 
         let command = key.modifiers.contains(KeyModifiers::SUPER);
         let worktrees = self.focus == Pane::Worktrees;
         let prs = self.focus == Pane::Prs;
+        let issues = prs && self.tab == Tab::Issues;
 
         match key.code {
-            KeyCode::Char('r') if command => return Some(Action::RefreshPrs),
+            KeyCode::Char('r') if command => return self.reload(),
             KeyCode::Char('1') => self.focus = Pane::Worktrees,
             KeyCode::Char('2') => self.focus = Pane::Repos,
             KeyCode::Char('3') => self.focus = Pane::Prs,
+            KeyCode::Char('[') if prs => self.tab = self.tab.after(TABS.len() - 1),
+            KeyCode::Char(']') if prs => self.tab = self.tab.after(1),
             KeyCode::Char('H') => {
                 self.hidden.toggle_shown();
                 self.reselect_panes();
@@ -515,26 +717,42 @@ impl App {
                 self.reselect_panes();
             }
             KeyCode::Char('/') if prs => {
-                self.prs.filter.get_or_insert_with(Filter::typing).typing = true;
-                self.reselect_prs_pane();
+                self.tab_state_mut(self.tab)
+                    .filter
+                    .get_or_insert_with(Filter::typing)
+                    .typing = true;
+                self.reselect_tab(self.tab);
             }
             KeyCode::Esc if worktrees && self.worktree_filter.is_some() => {
                 self.worktree_filter = None;
                 self.reselect_panes();
             }
-            KeyCode::Esc if prs && self.prs.filter.is_some() => {
-                self.prs.filter = None;
-                self.reselect_prs_pane();
+            KeyCode::Esc if prs && self.tab_state(self.tab).filter.is_some() => {
+                self.tab_state_mut(self.tab).filter = None;
+                self.reselect_tab(self.tab);
             }
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
             KeyCode::Char('q') => self.dialog = Some(Dialog::Quit),
             KeyCode::Char('?') => self.help = Some(Help::default()),
-            code if prs => return self.selected_pr_action(code),
+            KeyCode::Enter if issues => self.open_issue(),
+            code if prs => return self.tab_action(code),
             code => return self.item_action(code, key.modifiers),
         }
 
         None
+    }
+
+    /// The action of `⌘r`: lists the issues of the shown repo on the Issues tab, and the PRs of every repo on the PRs tab.
+    fn reload(&mut self) -> Option<Action> {
+        match self.tab {
+            Tab::Prs => Some(Action::RefreshPrs),
+            Tab::Issues => {
+                let main = self.selected_repo()?.main.clone();
+
+                Some(self.list_issues(main))
+            }
+        }
     }
 
     /// Applies `key` to the Worktrees pane filter in typing mode.
@@ -555,17 +773,25 @@ impl App {
         None
     }
 
-    /// Applies `key` to the PRs pane filter in typing mode.
-    fn prs_filter_key(&mut self, key: KeyEvent) -> Option<Action> {
-        let delta = type_filter(&mut self.prs.filter, key);
+    /// Applies `key` to the filter of `tab` in typing mode.
+    fn tab_filter_key(&mut self, tab: Tab, key: KeyEvent) -> Option<Action> {
+        let delta = type_filter(&mut self.tab_state_mut(tab).filter, key);
 
-        self.reselect_prs_pane();
+        self.reselect_tab(tab);
         self.move_selection(delta);
 
         None
     }
 
-    /// The action of `code` on the selected PR of the PRs pane: `c` checks it out, `r` checks it out and reviews it,
+    /// The action of `code` on the selected line of the active tab of pane 3.
+    fn tab_action(&mut self, code: KeyCode) -> Option<Action> {
+        match self.tab {
+            Tab::Prs => self.selected_pr_action(code),
+            Tab::Issues => self.selected_issue_action(code),
+        }
+    }
+
+    /// The action of `code` on the selected PR of the PRs tab: `c` checks it out, `r` checks it out and reviews it,
     /// and `o` opens it on GitHub.
     fn selected_pr_action(&self, code: KeyCode) -> Option<Action> {
         let repo = self.selected_repo()?;
@@ -580,6 +806,81 @@ impl App {
             }),
             _ => None,
         }
+    }
+
+    /// The action of `code` on the selected issue of the Issues tab: `o` opens it on GitHub,
+    /// and `t` asks for the name of its worktree, with its slug filled in.
+    fn selected_issue_action(&mut self, code: KeyCode) -> Option<Action> {
+        let repo = self.selected_repo()?;
+        let issue = self.selected_issue()?;
+
+        match code {
+            KeyCode::Char('o') => Some(Action::Browse {
+                url: issue.url.clone(),
+            }),
+            KeyCode::Char('t') => {
+                let new = NewWorktree {
+                    main: repo.main.clone(),
+                    org: repo.org.clone(),
+                    repo: repo.repo.clone(),
+                    name: issue.slug.clone(),
+                    issue: Some(issue.number),
+                };
+
+                self.dialog = Some(Dialog::NewWorktree(new));
+
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// The selected issue of the Issues tab.
+    fn selected_issue(&self) -> Option<&Issue> {
+        let (index, _) = self.issues_tab.selected?;
+
+        self.shown_issues().get(index).copied()
+    }
+
+    /// Opens the issue modal on the selected issue of the Issues tab, if any.
+    fn open_issue(&mut self) {
+        self.issue_modal = self
+            .selected_issue()
+            .cloned()
+            .map(|issue| IssueModal { issue, top: 0 });
+    }
+
+    /// The action that lists the issues of the repo the Issues tab shows, when that repo has no listing and none runs.
+    /// After a failed listing, it lists again only when the tab shows the repo again.
+    pub fn first_issues_listing(&mut self) -> Option<Action> {
+        let shown = self
+            .selected_repo()
+            .filter(|_| self.tab == Tab::Issues)
+            .map(|repo| repo.main.clone());
+
+        let again = shown != self.issues_shown;
+        self.issues_shown.clone_from(&shown);
+
+        let main = shown?;
+
+        if self.issues.contains_key(&main) || self.issue_requests.contains(&main) {
+            return None;
+        }
+
+        if self.issue_errors.contains_key(&main) && !again {
+            return None;
+        }
+
+        Some(self.list_issues(main))
+    }
+
+    /// Lists the issues of the main checkout `main` now.
+    fn list_issues(&mut self, main: String) -> Action {
+        self.issue_errors.remove(&main);
+        self.issue_requests.insert(main.clone());
+        self.issues_shown = Some(main.clone());
+
+        Action::ListIssues { main }
     }
 
     /// The action of `code` with `modifiers` on the selected line of the focused pane.
@@ -598,8 +899,8 @@ impl App {
         }
     }
 
-    /// Applies `code` with `modifiers` on the main line of `repo`: `Enter` selects the repo in the Repos pane, lists its PRs and focuses the PRs pane,
-    /// `Esc` in the Repos pane dismisses its new PR mark, `t` asks for the name of a new worktree,
+    /// Applies `code` with `modifiers` on the main line of `repo`: `Enter` selects the repo in the Repos pane, lists the content of the active tab
+    /// and focuses pane 3, `Esc` in the Repos pane dismisses its new PR mark, `t` asks for the name of a new worktree,
     /// `f` opens a Rex floating shell in the main checkout, and `o` opens the repo on GitHub.
     fn main_action(
         &mut self,
@@ -617,8 +918,11 @@ impl App {
                 self.select_repo(&repo.main);
                 self.focus = Pane::Prs;
 
-                return Some(Action::ListPrs {
-                    main: repo.main.clone(),
+                let main = repo.main.clone();
+
+                return Some(match self.tab {
+                    Tab::Prs => Action::ListPrs { main },
+                    Tab::Issues => self.list_issues(main),
                 });
             }
             KeyCode::Esc if self.focus == Pane::Repos && !repo.new_prs.is_empty() => {
@@ -638,6 +942,7 @@ impl App {
                     org: repo.org.clone(),
                     repo: repo.repo.clone(),
                     name: String::new(),
+                    issue: None,
                 }));
             }
             _ => {}
@@ -746,17 +1051,25 @@ impl App {
             &items(board, Pane::Repos, &self.hidden, filter),
         );
 
-        self.reselect_prs_pane();
+        self.reselect_tabs();
     }
 
-    /// Keeps the selection of the PRs pane on its PR, else on the PR in its place. On another repo, it selects the first PR.
-    fn reselect_prs_pane(&mut self) {
-        let main = self.repos.as_ref().map(|repos| repos.path.clone());
-        let previous = self.prs.selected.filter(|_| main == self.prs.main);
-        let selected = reselect_pr(previous, &self.shown_prs());
+    /// Keeps the selection of each tab of pane 3 on its line, else on the line in its place.
+    fn reselect_tabs(&mut self) {
+        for tab in TABS {
+            self.reselect_tab(tab);
+        }
+    }
 
-        self.prs.main = main;
-        self.prs.selected = selected;
+    /// Keeps the selection of `tab` on its PR or issue, else on the line in its place. On another repo, it selects the first line.
+    fn reselect_tab(&mut self, tab: Tab) {
+        let main = self.repos.as_ref().map(|repos| repos.path.clone());
+        let numbers = self.shown_numbers(tab);
+        let state = self.tab_state_mut(tab);
+        let previous = state.selected.filter(|_| main == state.main);
+
+        state.selected = reselect_number(previous, &numbers);
+        state.main = main;
     }
 
     /// Selects the line of the main checkout `main` in the Repos pane.
@@ -771,16 +1084,7 @@ impl App {
             self.repos = Some(select(&items, index));
         }
 
-        self.reselect_prs_pane();
-    }
-
-    /// Selects the PR at `index` of the PRs pane. Without a PR there, the selection stays.
-    fn select_pr(&mut self, index: Option<usize>) {
-        let number = index.and_then(|index| self.shown_prs().get(index).map(|pr| pr.number));
-
-        if let Some(selected) = index.zip(number) {
-            self.prs.selected = Some(selected);
-        }
+        self.reselect_tabs();
     }
 
     /// Moves the selection of the focused pane by `delta` lines, stopping at the ends.
@@ -793,8 +1097,10 @@ impl App {
             Pane::Worktrees => &mut self.worktrees,
             Pane::Repos => &mut self.repos,
             Pane::Prs => {
-                let selected = move_pr(self.prs.selected, &self.shown_prs(), delta);
-                self.prs.selected = selected;
+                let numbers = self.shown_numbers(self.tab);
+                let state = self.tab_state_mut(self.tab);
+
+                state.selected = move_number(state.selected, &numbers, delta);
 
                 return;
             }
@@ -817,7 +1123,7 @@ impl App {
 
         *selection = Some(select(&items, index));
 
-        self.reselect_prs_pane();
+        self.reselect_tabs();
     }
 
     fn selection(&self, pane: Pane) -> Option<&Selection> {
@@ -827,9 +1133,35 @@ impl App {
             Pane::Prs => None,
         }
     }
+
+    fn tab_state(&self, tab: Tab) -> &TabState {
+        match tab {
+            Tab::Prs => &self.prs,
+            Tab::Issues => &self.issues_tab,
+        }
+    }
+
+    fn tab_state_mut(&mut self, tab: Tab) -> &mut TabState {
+        match tab {
+            Tab::Prs => &mut self.prs,
+            Tab::Issues => &mut self.issues_tab,
+        }
+    }
+
+    /// The numbers of the PRs or the issues `tab` shows.
+    fn shown_numbers(&self, tab: Tab) -> Vec<u64> {
+        match tab {
+            Tab::Prs => self.shown_prs().iter().map(|pr| pr.number).collect(),
+            Tab::Issues => self
+                .shown_issues()
+                .iter()
+                .map(|issue| issue.number)
+                .collect(),
+        }
+    }
 }
 
-/// The lines of `pane` in `board`, without the worktrees `hidden` leaves out or `filter` does not match. The PRs pane has none.
+/// The lines of `pane` in `board`, without the worktrees `hidden` leaves out or `filter` does not match. Pane 3 has none.
 fn items<'a>(
     board: &'a Board,
     pane: Pane,
@@ -914,27 +1246,31 @@ fn reselect(previous: Option<Selection>, items: &[Item]) -> Option<Selection> {
     Some(select(items, index))
 }
 
-/// The selection in `prs` after `previous`: the same PR, else the same index, else the first PR.
-fn reselect_pr(previous: Option<(usize, u64)>, prs: &[&Pr]) -> Option<(usize, u64)> {
-    let last = prs.len().checked_sub(1)?;
+/// The selection among the lines numbered `numbers` after `previous`: the same number, else the same index, else the first line.
+fn reselect_number(previous: Option<(usize, u64)>, numbers: &[u64]) -> Option<(usize, u64)> {
+    let last = numbers.len().checked_sub(1)?;
 
     let index = match previous {
-        Some((index, number)) => prs
+        Some((index, number)) => numbers
             .iter()
-            .position(|pr| pr.number == number)
+            .position(|shown| *shown == number)
             .unwrap_or(index.min(last)),
         None => 0,
     };
 
-    Some((index, prs[index].number))
+    Some((index, numbers[index]))
 }
 
-/// The selection in `prs` after moving `selected` by `delta`, stopping at the ends.
-fn move_pr(selected: Option<(usize, u64)>, prs: &[&Pr], delta: isize) -> Option<(usize, u64)> {
-    let last = prs.len().checked_sub(1)?;
+/// The selection among the lines numbered `numbers` after moving `selected` by `delta`, stopping at the ends.
+fn move_number(
+    selected: Option<(usize, u64)>,
+    numbers: &[u64],
+    delta: isize,
+) -> Option<(usize, u64)> {
+    let last = numbers.len().checked_sub(1)?;
     let index = selected.map_or(0, |(index, _)| index.saturating_add_signed(delta).min(last));
 
-    Some((index, prs[index].number))
+    Some((index, numbers[index]))
 }
 
 #[cfg(test)]
@@ -1094,6 +1430,52 @@ mod tests {
     fn prs_app() -> App {
         let mut app = app(with_repo(board(&[], &[]), Some(open_prs())));
         app.key(press(Char('3')));
+        app
+    }
+
+    /// The open issue `number` by `author`, assigned to `assignees`.
+    fn issue(number: u64, author: &str, assignees: &[&str]) -> Issue {
+        Issue {
+            number,
+            title: format!("Issue {number}"),
+            author: author.to_string(),
+            assignees: assignees.iter().map(ToString::to_string).collect(),
+            body: String::new(),
+            url: format!("https://github.com/o/r/issues/{number}"),
+            slug: format!("issue-{number}"),
+        }
+    }
+
+    /// The open issues 3 by alice, 4 by bob assigned to carol and dora, and 9 by erin.
+    fn open_issues() -> Vec<Issue> {
+        vec![
+            issue(3, "alice", &[]),
+            issue(4, "bob", &["carol", "dora"]),
+            issue(9, "erin", &[]),
+        ]
+    }
+
+    /// The outcome of a listing of `issues` in the main checkout `main`.
+    fn listed(main: &str, issues: Vec<Issue>) -> Outcome {
+        Outcome::Issues {
+            main: main.to_string(),
+            issues,
+        }
+    }
+
+    /// The numbers of the issues the Issues tab shows.
+    fn shown_issues(app: &App) -> Vec<u64> {
+        app.shown_issues()
+            .iter()
+            .map(|issue| issue.number)
+            .collect()
+    }
+
+    /// An app focused on the Issues tab of `o/r`, with `open_prs()` and `open_issues()`.
+    fn issues_app() -> App {
+        let mut app = prs_app();
+        app.set_outcome(listed(MAIN, open_issues()));
+        app.key(press(Char(']')));
         app
     }
 
@@ -1551,6 +1933,7 @@ mod tests {
             org: "o".to_string(),
             repo: "r".to_string(),
             name: name.to_string(),
+            issue: None,
         };
 
         assert_eq!(app.dialog(), Some(&Dialog::NewWorktree(new(""))));
@@ -1840,6 +2223,37 @@ mod tests {
     }
 
     #[test]
+    fn command_r_lists_the_issues_of_the_shown_repo_on_the_issues_tab() {
+        let mut app = app(two_repos(None));
+        app.set_outcome(listed(MAIN, open_issues()));
+        app.key(press(Char('3')));
+
+        assert_eq!(app.key(press(Char(']'))), None);
+        assert_eq!(
+            app.key(command(Char('r'))),
+            Some(Action::ListIssues {
+                main: MAIN.to_string(),
+            })
+        );
+
+        app.key(press(Char('2')));
+        app.key(press(Down));
+        app.set_outcome(listed(OTHER, open_issues()));
+
+        assert_eq!(
+            app.key(command(Char('r'))),
+            Some(Action::ListIssues {
+                main: OTHER.to_string(),
+            })
+        );
+
+        app.key(press(Char('3')));
+        app.key(press(Char('[')));
+
+        assert_eq!(app.key(command(Char('r'))), Some(Action::RefreshPrs));
+    }
+
+    #[test]
     fn h_hides_the_row_saves_and_selects_the_row_in_its_place() {
         let mut app = app(board(&["a", "b", "c"], &[]));
         app.key(press(Down));
@@ -2104,6 +2518,41 @@ mod tests {
     }
 
     #[test]
+    fn an_issues_outcome_keeps_the_issues_of_its_main_checkout() {
+        let issue = |number| Issue {
+            number,
+            title: format!("Issue {number}"),
+            author: "alice".to_string(),
+            assignees: Vec::new(),
+            body: String::new(),
+            url: format!("https://github.com/o/r/issues/{number}"),
+            slug: format!("issue-{number}"),
+        };
+        let mut app = app(board(&["a"], &[]));
+
+        assert_eq!(app.issues(MAIN), None);
+
+        app.set_outcome(Outcome::Issues {
+            main: MAIN.to_string(),
+            issues: vec![issue(1), issue(2)],
+        });
+        app.set_outcome(Outcome::Issues {
+            main: "/s/o/other/main".to_string(),
+            issues: Vec::new(),
+        });
+
+        assert_eq!(app.issues(MAIN), Some(&[issue(1), issue(2)][..]));
+        assert_eq!(app.issues("/s/o/other/main"), Some(&[][..]));
+
+        app.set_outcome(Outcome::Issues {
+            main: MAIN.to_string(),
+            issues: vec![issue(3)],
+        });
+
+        assert_eq!(app.issues(MAIN), Some(&[issue(3)][..]));
+    }
+
+    #[test]
     fn esc_dismisses_only_a_marked_row() {
         let marked = Row {
             marked: true,
@@ -2189,7 +2638,7 @@ mod tests {
     #[test]
     fn the_help_scrolls_within_the_frame() {
         let mut app = app(board(&["a", "b"], &[]));
-        app.set_height(13);
+        app.set_area(Rect::new(0, 0, 140, 13));
         app.key(press(Char('?')));
 
         app.key(press(Down));
@@ -2804,5 +3253,746 @@ mod tests {
             })
         );
         assert_eq!(shown(&app), vec![8]);
+    }
+
+    #[test]
+    fn brackets_switch_the_tab_and_wrap_only_with_pane_3_focused() {
+        let mut app = app(with_repo(board(&["a"], &[]), Some(open_prs())));
+        app.set_outcome(listed(MAIN, open_issues()));
+
+        for pane in ['1', '2'] {
+            app.key(press(Char(pane)));
+
+            for code in [Char('['), Char(']')] {
+                assert_eq!(app.key(press(code)), None, "{pane} {code:?}");
+                assert_eq!(app.tab(), Tab::Prs, "{pane} {code:?}");
+            }
+        }
+
+        app.key(press(Char('3')));
+
+        for (code, tab) in [
+            (Char(']'), Tab::Issues),
+            (Char(']'), Tab::Prs),
+            (Char('['), Tab::Issues),
+            (Char('['), Tab::Prs),
+        ] {
+            assert_eq!(app.key(press(code)), None, "{code:?}");
+            assert_eq!(app.tab(), tab, "{code:?}");
+        }
+
+        assert_eq!(app.focus(), Pane::Prs);
+        assert_eq!(app.dialog(), None);
+    }
+
+    #[test]
+    fn the_tab_and_each_filter_survive_repo_changes() {
+        let mut app = app(two_repos(Some(vec![pr(30, "dora"), pr(31, "bob")])));
+        app.set_outcome(listed(MAIN, open_issues()));
+        app.set_outcome(listed(OTHER, open_issues()));
+        app.key(press(Char('3')));
+        app.key(press(Char('/')));
+        type_text(&mut app, "bob");
+        app.key(press(Enter));
+        app.key(press(Char(']')));
+        app.key(press(Char('/')));
+        type_text(&mut app, "carol");
+        app.key(press(Enter));
+
+        app.key(press(Char('2')));
+        app.key(press(Down));
+
+        assert_eq!(
+            app.selected_repo().map(|repo| repo.main.as_str()),
+            Some(OTHER)
+        );
+        assert_eq!(app.tab(), Tab::Issues);
+        assert_eq!(
+            app.prs_filter().map(|filter| filter.query.as_str()),
+            Some("bob")
+        );
+        assert_eq!(
+            app.issues_filter().map(|filter| filter.query.as_str()),
+            Some("carol")
+        );
+        assert_eq!(shown_issues(&app), vec![4]);
+        assert_eq!(shown(&app), vec![31]);
+    }
+
+    #[test]
+    fn each_tab_keeps_its_own_selection() {
+        let mut app = issues_app();
+        app.key(press(Char('[')));
+        app.key(press(Down));
+        app.key(press(Char(']')));
+
+        assert_eq!(app.selected(Pane::Prs), Some(0));
+
+        app.key(press(Down));
+        app.key(press(Char('j')));
+
+        assert_eq!(app.selected(Pane::Prs), Some(2));
+
+        app.key(press(Char('[')));
+
+        assert_eq!(app.selected(Pane::Prs), Some(1));
+
+        app.key(press(Char(']')));
+        app.key(press(Up));
+        app.key(press(Char('k')));
+        app.key(press(Char('k')));
+
+        assert_eq!(app.selected(Pane::Prs), Some(0));
+    }
+
+    #[test]
+    fn enter_on_a_repo_or_main_line_lists_the_active_tab() {
+        let mut app = app(two_repos(None));
+        app.set_outcome(listed(MAIN, open_issues()));
+        app.key(press(Char('2')));
+
+        assert_eq!(
+            app.key(press(Enter)),
+            Some(Action::ListPrs {
+                main: MAIN.to_string(),
+            })
+        );
+        assert_eq!(app.focus(), Pane::Prs);
+
+        app.key(press(Char(']')));
+        app.key(press(Char('2')));
+
+        assert_eq!(
+            app.key(press(Enter)),
+            Some(Action::ListIssues {
+                main: MAIN.to_string(),
+            })
+        );
+        assert_eq!(app.focus(), Pane::Prs);
+
+        app.key(press(Char('1')));
+        app.key(press(Down));
+
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(OTHER.to_string())
+        );
+        assert_eq!(
+            app.key(press(Enter)),
+            Some(Action::ListIssues {
+                main: OTHER.to_string(),
+            })
+        );
+        assert_eq!(app.focus(), Pane::Prs);
+        assert_eq!(app.tab(), Tab::Issues);
+        assert_eq!(
+            app.selected_repo().map(|repo| repo.main.as_str()),
+            Some(OTHER)
+        );
+        assert_eq!(app.key(press(Down)), None);
+    }
+
+    #[test]
+    fn the_first_show_of_a_repo_lists_its_issues_once() {
+        let mut app = app(two_repos(None));
+        app.key(press(Char('3')));
+
+        assert_eq!(
+            app.key(press(Char(']'))),
+            Some(Action::ListIssues {
+                main: MAIN.to_string(),
+            })
+        );
+
+        for code in [Char('['), Char(']'), Down, Char('2')] {
+            assert_eq!(app.key(press(code)), None, "{code:?}");
+        }
+
+        assert_eq!(
+            app.key(press(Down)),
+            Some(Action::ListIssues {
+                main: OTHER.to_string(),
+            })
+        );
+        assert_eq!(app.key(press(Up)), None);
+        assert_eq!(app.key(press(Down)), None);
+
+        app.set_outcome(listed(OTHER, open_issues()));
+        app.set_outcome(listed(MAIN, Vec::new()));
+        app.key(press(Char('3')));
+
+        for code in [Char('['), Char(']'), Char('2'), Up, Down] {
+            assert_eq!(app.key(press(code)), None, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn the_prs_tab_lists_no_issues() {
+        let mut app = app(two_repos(None));
+        app.key(press(Char('2')));
+
+        for code in [Down, Up, Char('3')] {
+            assert_eq!(app.key(press(code)), None, "{code:?}");
+        }
+
+        assert_eq!(app.issues(MAIN), None);
+    }
+
+    /// The outcome of a failed listing in the main checkout `main`.
+    fn failed(main: &str) -> Outcome {
+        Outcome::IssuesFailed {
+            main: main.to_string(),
+            error: "gh: not logged in".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_failed_listing_keeps_its_error_after_the_next_key() {
+        let mut app = app(two_repos(None));
+        app.key(press(Char('3')));
+        app.key(press(Char(']')));
+        app.set_outcome(failed(MAIN));
+
+        assert_eq!(app.error(), Some("gh: not logged in"));
+        assert_eq!(app.issues_error(MAIN), Some("gh: not logged in"));
+
+        assert_eq!(app.key(press(Down)), None);
+
+        assert_eq!(app.error(), None);
+        assert_eq!(app.issues_error(MAIN), Some("gh: not logged in"));
+        assert_eq!(app.issues(MAIN), None);
+    }
+
+    #[test]
+    fn a_key_that_does_not_show_the_tab_again_lists_no_failed_repo() {
+        let mut app = app(two_repos(None));
+        app.key(press(Char('3')));
+        app.key(press(Char(']')));
+        app.set_outcome(failed(MAIN));
+
+        for code in [Down, Up, Char('j'), Char('/'), Esc, Char('2'), Char('3')] {
+            assert_eq!(app.key(press(code)), None, "{code:?}");
+        }
+
+        assert_eq!(app.first_issues_listing(), None);
+    }
+
+    #[test]
+    fn showing_the_tab_again_lists_a_failed_repo_once() {
+        let mut app = app(two_repos(None));
+        app.key(press(Char('3')));
+        app.key(press(Char(']')));
+        app.set_outcome(failed(MAIN));
+
+        assert_eq!(app.key(press(Char(']'))), None);
+        assert_eq!(
+            app.key(press(Char('['))),
+            Some(Action::ListIssues {
+                main: MAIN.to_string(),
+            })
+        );
+        assert_eq!(app.issues_error(MAIN), None);
+
+        for code in [Char(']'), Char('['), Down] {
+            assert_eq!(app.key(press(code)), None, "{code:?}");
+        }
+
+        app.set_outcome(failed(MAIN));
+        app.key(press(Char('2')));
+
+        assert_eq!(
+            app.key(press(Down)),
+            Some(Action::ListIssues {
+                main: OTHER.to_string(),
+            })
+        );
+
+        app.set_outcome(listed(OTHER, open_issues()));
+
+        assert_eq!(
+            app.key(press(Up)),
+            Some(Action::ListIssues {
+                main: MAIN.to_string(),
+            })
+        );
+        assert_eq!(app.key(press(Up)), None);
+    }
+
+    #[test]
+    fn enter_lists_a_failed_repo_once() {
+        let mut app = app(two_repos(None));
+        app.key(press(Char('3')));
+        app.key(press(Char(']')));
+        app.set_outcome(failed(MAIN));
+        app.key(press(Char('2')));
+
+        assert_eq!(
+            app.key(press(Enter)),
+            Some(Action::ListIssues {
+                main: MAIN.to_string(),
+            })
+        );
+        assert_eq!(app.issues_error(MAIN), None);
+
+        for code in [Down, Up] {
+            assert_eq!(app.key(press(code)), None, "{code:?}");
+        }
+
+        app.set_outcome(failed(MAIN));
+
+        assert_eq!(app.key(press(Down)), None);
+        assert_eq!(app.issues_error(MAIN), Some("gh: not logged in"));
+    }
+
+    #[test]
+    fn a_listing_clears_the_error_of_its_repo() {
+        let mut app = app(two_repos(None));
+        app.set_outcome(failed(MAIN));
+        app.set_outcome(listed(MAIN, open_issues()));
+
+        assert_eq!(app.issues_error(MAIN), None);
+        assert_eq!(app.issues(MAIN), Some(&open_issues()[..]));
+    }
+
+    #[test]
+    fn a_click_on_a_repo_on_the_issues_tab_lists_its_issues_once() {
+        let mut app = app(two_repos(None));
+        app.set_outcome(listed(MAIN, open_issues()));
+        app.key(press(Char('3')));
+        app.key(press(Char(']')));
+        app.set_hits(Hits {
+            repos: PaneHit {
+                area: Rect::new(0, 20, 40, 10),
+                rows: Rect::new(2, 22, 36, 7),
+                offset: 0,
+            },
+            ..Hits::default()
+        });
+
+        let first = Instant::now();
+
+        assert_eq!(
+            app.click(5, 23, first),
+            Some(Action::ListIssues {
+                main: OTHER.to_string(),
+            })
+        );
+        assert_eq!(app.focus(), Pane::Repos);
+        assert_eq!(app.click(5, 23, first + Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn slash_narrows_the_issues_by_number_title_author_and_assignees() {
+        let mut app = issues_app();
+
+        for (query, expected) in [
+            ("#9", vec![9]),
+            ("issue 3", vec![3]),
+            ("BOB", vec![4]),
+            ("carol", vec![4]),
+            ("dora", vec![4]),
+            ("zzz", vec![]),
+        ] {
+            app.key(press(Char('/')));
+            type_text(&mut app, query);
+
+            assert_eq!(shown_issues(&app), expected, "{query}");
+            assert_eq!(app.focus(), Pane::Prs, "{query}");
+
+            app.key(press(Esc));
+        }
+
+        assert_eq!(app.issues_filter(), None);
+        assert_eq!(shown_issues(&app), vec![3, 4, 9]);
+
+        app.key(press(Char('/')));
+        type_text(&mut app, "[o]");
+
+        assert_eq!(app.tab(), Tab::Issues);
+        assert_eq!(
+            app.issues_filter().map(|filter| filter.query.as_str()),
+            Some("[o]")
+        );
+        assert_eq!(app.prs_filter(), None);
+    }
+
+    #[test]
+    fn esc_removes_the_applied_issues_filter() {
+        let mut app = issues_app();
+        app.key(press(Char('/')));
+        type_text(&mut app, "erin");
+        app.key(press(Enter));
+
+        assert_eq!(shown_issues(&app), vec![9]);
+        assert_eq!(app.selected(Pane::Prs), Some(0));
+
+        assert_eq!(app.key(press(Esc)), None);
+        assert_eq!(app.issues_filter(), None);
+        assert_eq!(shown_issues(&app), vec![3, 4, 9]);
+        assert_eq!(app.selected(Pane::Prs), Some(2));
+    }
+
+    #[test]
+    fn o_on_an_issue_opens_it_on_github() {
+        let mut app = issues_app();
+        app.key(press(Down));
+
+        assert_eq!(
+            app.key(press(Char('o'))),
+            Some(Action::Browse {
+                url: "https://github.com/o/r/issues/4".to_string(),
+            })
+        );
+
+        for code in [Char('c'), Char('r'), Char('e'), Char('d')] {
+            assert_eq!(app.key(press(code)), None, "{code:?}");
+        }
+
+        assert_eq!(app.dialog(), None);
+        assert_eq!(app.focus(), Pane::Prs);
+    }
+
+    /// The name dialog of the worktree of issue 4, with `name` typed in.
+    fn issue_worktree(name: &str) -> Dialog {
+        Dialog::NewWorktree(NewWorktree {
+            main: MAIN.to_string(),
+            org: "o".to_string(),
+            repo: "r".to_string(),
+            name: name.to_string(),
+            issue: Some(4),
+        })
+    }
+
+    #[test]
+    fn t_on_an_issue_asks_for_the_worktree_name_with_the_slug_filled_in() {
+        let mut app = issues_app();
+        app.key(press(Down));
+
+        assert_eq!(app.key(press(Char('t'))), None);
+        assert_eq!(app.dialog(), Some(&issue_worktree("issue-4")));
+    }
+
+    #[test]
+    fn enter_in_the_issue_worktree_dialog_creates_the_worktree_with_the_edited_name() {
+        let mut app = issues_app();
+        app.key(press(Down));
+        app.key(press(Char('t')));
+
+        for code in [Backspace, Char('x'), Char(' ')] {
+            assert_eq!(app.key(press(code)), None, "{code:?}");
+        }
+
+        assert_eq!(app.dialog(), Some(&issue_worktree("issue-x ")));
+        assert_eq!(
+            app.key(press(Enter)),
+            Some(Action::NewIssueWorktree {
+                main: MAIN.to_string(),
+                number: 4,
+                name: "issue-x".to_string(),
+            })
+        );
+        assert_eq!(app.dialog(), None);
+    }
+
+    #[test]
+    fn esc_in_the_issue_worktree_dialog_creates_nothing() {
+        let mut app = issues_app();
+        app.key(press(Down));
+        app.key(press(Char('t')));
+
+        assert_eq!(app.key(press(Esc)), None);
+        assert_eq!(app.dialog(), None);
+        assert_eq!(app.focus(), Pane::Prs);
+    }
+
+    #[test]
+    fn o_and_t_in_an_empty_issues_tab_do_nothing() {
+        let mut unlisted = app(with_repo(board(&[], &[]), None));
+        unlisted.key(press(Char('3')));
+        unlisted.key(press(Char(']')));
+
+        let mut empty = prs_app();
+        empty.set_outcome(listed(MAIN, Vec::new()));
+        empty.key(press(Char(']')));
+
+        for app in [&mut unlisted, &mut empty] {
+            assert!(shown_issues(app).is_empty());
+            assert_eq!(app.selected(Pane::Prs), None);
+
+            for code in [Char('o'), Char('t'), Down, Enter] {
+                assert_eq!(app.key(press(code)), None, "{code:?}");
+            }
+
+            assert_eq!(app.dialog(), None);
+            assert_eq!(app.issue_modal(), None);
+        }
+    }
+
+    #[test]
+    fn a_click_in_the_issues_tab_selects_an_issue() {
+        let mut app = issues_app();
+        app.key(press(Char('1')));
+        app.set_hits(Hits {
+            prs: PaneHit {
+                area: Rect::new(40, 20, 60, 10),
+                rows: Rect::new(42, 22, 56, 7),
+                offset: 0,
+            },
+            ..Hits::default()
+        });
+
+        let first = Instant::now();
+
+        assert_eq!(app.click(50, 24, first), None);
+        assert_eq!(app.focus(), Pane::Prs);
+        assert_eq!(app.selected(Pane::Prs), Some(2));
+
+        assert_eq!(app.click(50, 28, first), None);
+        assert_eq!(app.selected(Pane::Prs), Some(2));
+
+        app.key(press(Char('[')));
+
+        assert_eq!(app.selected(Pane::Prs), Some(0));
+    }
+
+    #[test]
+    fn the_selection_stays_on_its_issue_across_listings() {
+        let mut app = issues_app();
+        app.key(press(Down));
+
+        app.set_outcome(listed(
+            MAIN,
+            vec![
+                issue(10, "fred", &[]),
+                issue(3, "alice", &[]),
+                issue(4, "bob", &[]),
+            ],
+        ));
+
+        assert_eq!(app.selected(Pane::Prs), Some(2));
+
+        app.set_outcome(listed(OTHER, Vec::new()));
+
+        assert_eq!(app.selected(Pane::Prs), Some(2));
+
+        app.set_outcome(listed(MAIN, vec![issue(3, "alice", &[])]));
+
+        assert_eq!(app.selected(Pane::Prs), Some(0));
+
+        app.set_outcome(listed(MAIN, Vec::new()));
+
+        assert_eq!(app.selected(Pane::Prs), None);
+    }
+
+    #[test]
+    fn a_board_that_moves_the_repo_selection_asks_for_the_first_listing_once() {
+        let mut app = app(two_repos(None));
+        app.set_outcome(listed(MAIN, open_issues()));
+        app.key(press(Char('3')));
+
+        assert_eq!(app.key(press(Char(']'))), None);
+        assert_eq!(app.first_issues_listing(), None);
+
+        let mut board = two_repos(None);
+        board.repos.remove(0);
+        app.set_board(board);
+
+        assert_eq!(
+            app.selected_repo().map(|repo| repo.main.as_str()),
+            Some(OTHER)
+        );
+        assert_eq!(
+            app.first_issues_listing(),
+            Some(Action::ListIssues {
+                main: OTHER.to_string(),
+            })
+        );
+        assert_eq!(app.first_issues_listing(), None);
+    }
+
+    /// The number of the issue the issue modal of `app` shows, if it is open.
+    fn modal_issue(app: &App) -> Option<u64> {
+        app.issue_modal().map(|modal| modal.issue().number)
+    }
+
+    /// The hits of a frame with the Worktrees pane on rows 0 to 19 and pane 3 on rows 20 to 29, its lines from row 22.
+    fn pane_hits() -> Hits {
+        Hits {
+            worktrees: PaneHit {
+                area: Rect::new(0, 0, 140, 20),
+                rows: Rect::new(2, 2, 136, 17),
+                offset: 0,
+            },
+            prs: PaneHit {
+                area: Rect::new(40, 20, 60, 10),
+                rows: Rect::new(42, 22, 56, 7),
+                offset: 0,
+            },
+            ..Hits::default()
+        }
+    }
+
+    /// An app on a 140×13 frame with the issue modal open on issue 4 of `o/r`, whose body is `body`.
+    fn modal_app(body: &str) -> App {
+        let mut app = prs_app();
+        let issue = Issue {
+            body: body.to_string(),
+            ..issue(4, "bob", &[])
+        };
+        app.set_outcome(listed(MAIN, vec![issue]));
+        app.key(press(Char(']')));
+        app.set_area(Rect::new(0, 0, 140, 13));
+        app.key(press(Enter));
+        app
+    }
+
+    #[test]
+    fn enter_on_an_issue_opens_the_issue_modal() {
+        let mut app = issues_app();
+        app.key(press(Down));
+
+        assert_eq!(app.issue_modal(), None);
+        assert_eq!(app.key(press(Enter)), None);
+        assert_eq!(modal_issue(&app), Some(4));
+        assert_eq!(app.issue_modal().map(IssueModal::top), Some(0));
+        assert_eq!(app.focus(), Pane::Prs);
+    }
+
+    #[test]
+    fn a_double_click_on_an_issue_opens_the_issue_modal() {
+        let mut app = issues_app();
+        app.set_hits(pane_hits());
+
+        let first = Instant::now();
+
+        assert_eq!(app.click(50, 23, first), None);
+        assert_eq!(app.click(50, 23, first + Duration::from_secs(1)), None);
+        assert_eq!(app.click(50, 24, first + Duration::from_millis(1100)), None);
+        assert_eq!(app.issue_modal(), None);
+        assert_eq!(app.selected(Pane::Prs), Some(2));
+
+        assert_eq!(app.click(50, 24, first + Duration::from_millis(1200)), None);
+        assert_eq!(modal_issue(&app), Some(9));
+    }
+
+    #[test]
+    fn a_double_click_on_a_pr_opens_no_modal() {
+        let mut app = prs_app();
+        app.set_hits(pane_hits());
+
+        let first = Instant::now();
+
+        app.click(50, 23, first);
+        app.click(50, 23, first + Duration::from_millis(100));
+
+        assert_eq!(app.selected(Pane::Prs), Some(1));
+        assert_eq!(app.issue_modal(), None);
+    }
+
+    #[test]
+    fn the_issue_modal_scrolls_and_stops_at_the_ends() {
+        let body: Vec<String> = (1..=30).map(|line| format!("line {line}")).collect();
+        let mut app = modal_app(&body.join("\n"));
+        let top = |app: &App| app.issue_modal().map(IssueModal::top);
+
+        app.key(press(Up));
+        app.key(press(Char('k')));
+
+        assert_eq!(top(&app), Some(0));
+
+        app.key(press(Down));
+        app.key(press(Char('j')));
+
+        assert_eq!(top(&app), Some(2));
+
+        for _ in 0..30 {
+            app.key(press(Down));
+        }
+
+        assert_eq!(top(&app), Some(20));
+
+        app.key(press(Up));
+        app.key(press(Char('k')));
+
+        assert_eq!(top(&app), Some(18));
+        assert_eq!(app.selected(Pane::Prs), Some(0));
+    }
+
+    #[test]
+    fn a_short_issue_body_does_not_scroll() {
+        let mut app = modal_app("One line");
+
+        app.key(press(Down));
+        app.key(press(Char('j')));
+
+        assert_eq!(app.issue_modal().map(IssueModal::top), Some(0));
+    }
+
+    #[test]
+    fn esc_closes_the_issue_modal_and_other_keys_do_nothing() {
+        let mut app = issues_app();
+        app.key(press(Enter));
+
+        let modal = app.issue_modal().cloned();
+
+        for code in [
+            Char('q'),
+            Char('?'),
+            Char('t'),
+            Char('c'),
+            Char('/'),
+            Char('['),
+            Char('1'),
+            Enter,
+            Backspace,
+        ] {
+            assert_eq!(app.key(press(code)), None, "{code:?}");
+            assert_eq!(app.issue_modal(), modal.as_ref(), "{code:?}");
+        }
+
+        assert_eq!(app.key(command(Char('r'))), None);
+        assert_eq!(app.dialog(), None);
+        assert_eq!(app.help(), None);
+        assert_eq!(app.issues_filter(), None);
+        assert_eq!(app.tab(), Tab::Issues);
+        assert_eq!(app.focus(), Pane::Prs);
+
+        assert_eq!(app.key(press(Esc)), None);
+        assert_eq!(app.issue_modal(), None);
+        assert_eq!(app.focus(), Pane::Prs);
+        assert_eq!(app.selected(Pane::Prs), Some(0));
+    }
+
+    #[test]
+    fn o_in_the_issue_modal_opens_the_issue_and_ctrl_c_quits() {
+        let mut app = issues_app();
+        app.key(press(Char('j')));
+        app.key(press(Enter));
+
+        assert_eq!(
+            app.key(press(Char('o'))),
+            Some(Action::Browse {
+                url: "https://github.com/o/r/issues/4".to_string(),
+            })
+        );
+        assert_eq!(modal_issue(&app), Some(4));
+        assert_eq!(app.key(ctrl_c()), Some(Action::Quit));
+    }
+
+    #[test]
+    fn clicks_do_nothing_while_the_issue_modal_is_open() {
+        let mut app = issues_app();
+        app.set_hits(pane_hits());
+        app.key(press(Enter));
+
+        let first = Instant::now();
+
+        assert_eq!(app.click(50, 24, first), None);
+        assert_eq!(app.click(50, 24, first + Duration::from_millis(100)), None);
+        assert_eq!(app.click(5, 3, first), None);
+
+        assert_eq!(app.focus(), Pane::Prs);
+        assert_eq!(app.selected(Pane::Prs), Some(0));
+        assert_eq!(modal_issue(&app), Some(3));
     }
 }

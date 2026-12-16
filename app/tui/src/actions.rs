@@ -50,6 +50,7 @@ fn run_with_env(
         Action::Dismiss { worktree, number } => api.dismiss(worktree, *number).map(done),
         Action::Seen { main } => api.seen(main).map(done),
         Action::ListPrs { main } => list_prs(api, main).map(done),
+        Action::ListIssues { main } => Ok(list_issues(api, main)),
         Action::Delete { worktree, force } => api
             .remove(worktree, *force)
             .map(|()| Outcome::Deleted(worktree.clone())),
@@ -135,7 +136,10 @@ fn run_with_env(
             .map(done)
         }
         Action::NewWorktree(new) => api
-            .add_worktree(&new.main, &new.name)
+            .add_worktree(&new.main, &new.name, None)
+            .map(|_| Outcome::Done),
+        Action::NewIssueWorktree { main, number, name } => api
+            .add_worktree(main, name, Some(*number))
             .map(|_| Outcome::Done),
         Action::Lazygit { .. } | Action::RefreshPrs | Action::SaveHidden(_) | Action::Quit => {
             Ok(Outcome::Done)
@@ -152,6 +156,16 @@ fn list_prs(api: &dyn Api, main: &str) -> Result<(), String> {
     match api.prs(main, false)?.error {
         Some(error) => Err(format!("{main}: {error}")),
         None => Ok(()),
+    }
+}
+
+/// Lists the open issues of the main checkout `main`. A failure comes back with `main`.
+fn list_issues(api: &dyn Api, main: &str) -> Outcome {
+    let main = main.to_string();
+
+    match api.issues(&main) {
+        Ok(issues) => Outcome::Issues { main, issues },
+        Err(error) => Outcome::IssuesFailed { main, error },
     }
 }
 
@@ -184,7 +198,9 @@ mod tests {
     use super::*;
     use crate::app::NewWorktree;
     use crate::branch::Reset;
-    use crate::model::{Ci, Marks, Pr, PrsReply, RepoGithub, ReposReply, Review, WorktreeStats};
+    use crate::model::{
+        Ci, Issue, Marks, Pr, PrsReply, RepoGithub, ReposReply, Review, WorktreeStats,
+    };
 
     fn run(action: &Action, api: &dyn Api, runner: &dyn Runner) -> Result<Outcome, String> {
         let home = tempfile::tempdir().unwrap();
@@ -225,6 +241,8 @@ mod tests {
         prs_error: Option<&'static str>,
         /// The transport error of the PR listing.
         prs_failure: Option<&'static str>,
+        /// The error of the issue listing.
+        issues_failure: Option<&'static str>,
     }
 
     impl Api for StubApi {
@@ -244,6 +262,16 @@ mod tests {
                 error: self.prs_error.map(str::to_string),
                 prs: Some(Vec::new()),
             })
+        }
+
+        fn issues(&self, main: &str) -> Result<Vec<Issue>, String> {
+            self.calls.lock().unwrap().push(format!("issues {main}"));
+
+            if let Some(failure) = self.issues_failure {
+                return Err(failure.to_string());
+            }
+
+            Ok(vec![issue()])
         }
 
         fn marks(&self) -> Result<Marks, String> {
@@ -266,11 +294,16 @@ mod tests {
             Ok(self.checked_out.unwrap_or("/s/o/r/feat").to_string())
         }
 
-        fn add_worktree(&self, main: &str, name: &str) -> Result<String, String> {
+        fn add_worktree(
+            &self,
+            main: &str,
+            name: &str,
+            issue: Option<u64>,
+        ) -> Result<String, String> {
             self.calls
                 .lock()
                 .unwrap()
-                .push(format!("add {main} {name}"));
+                .push(format!("add {main} {name} {issue:?}"));
             Ok(format!("/s/o/r/{name}"))
         }
 
@@ -305,6 +338,19 @@ mod tests {
 
         fn page_url(&self, worktree: &str) -> String {
             format!("http://board{worktree}")
+        }
+    }
+
+    /// The open issue 12 of `o/r`, by alice.
+    fn issue() -> Issue {
+        Issue {
+            number: 12,
+            title: "feat(tui): add issues".to_string(),
+            author: "alice".to_string(),
+            assignees: vec!["bob".to_string()],
+            body: "Add an Issues tab.".to_string(),
+            url: "https://github.com/o/r/issues/12".to_string(),
+            slug: "add-issues-12".to_string(),
         }
     }
 
@@ -674,11 +720,64 @@ mod tests {
             org: "o".to_string(),
             repo: "r".to_string(),
             name: "fix".to_string(),
+            issue: None,
         });
 
         assert_eq!(run(&action, &api, &runner), Ok(Outcome::Done));
 
-        assert_eq!(*api.calls.lock().unwrap(), vec!["add /s/o/r/main fix"]);
+        assert_eq!(*api.calls.lock().unwrap(), vec!["add /s/o/r/main fix None"]);
+        assert!(runner.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn new_issue_worktree_creates_the_worktree_with_the_issue_and_without_a_rex_session() {
+        let api = StubApi::default();
+        let runner = StubRunner::default();
+        let action = Action::NewIssueWorktree {
+            main: "/s/o/r/main".to_string(),
+            number: 12,
+            name: "add-issues-12".to_string(),
+        };
+
+        assert_eq!(run(&action, &api, &runner), Ok(Outcome::Done));
+
+        assert_eq!(
+            *api.calls.lock().unwrap(),
+            vec!["add /s/o/r/main add-issues-12 Some(12)"]
+        );
+        assert!(runner.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn list_issues_gives_the_issues_or_the_error() {
+        let runner = StubRunner::default();
+        let action = Action::ListIssues {
+            main: "/s/o/r/main".to_string(),
+        };
+
+        let api = StubApi::default();
+
+        assert_eq!(
+            run(&action, &api, &runner),
+            Ok(Outcome::Issues {
+                main: "/s/o/r/main".to_string(),
+                issues: vec![issue()],
+            })
+        );
+        assert_eq!(*api.calls.lock().unwrap(), vec!["issues /s/o/r/main"]);
+
+        let failing = StubApi {
+            issues_failure: Some("gh: not logged in"),
+            ..StubApi::default()
+        };
+
+        assert_eq!(
+            run(&action, &failing, &runner),
+            Ok(Outcome::IssuesFailed {
+                main: "/s/o/r/main".to_string(),
+                error: "gh: not logged in".to_string(),
+            })
+        );
         assert!(runner.calls.lock().unwrap().is_empty());
     }
 

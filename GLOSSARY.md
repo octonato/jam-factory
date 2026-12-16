@@ -112,19 +112,25 @@ The terms of Jam Board, Jam Board Desktop and the workflow around them. An alias
 
 **Repos pane**: The bottom left pane of Jam Board. It lists the main line of each repo, with its PR, worktree and Rex session counts and its version.
 
-**Main line**: The line of a repo's main branch in a pane of Jam Board. In the Worktrees pane, it heads the rows of its repo. It lists its repo's PRs in the PRs pane and creates worktrees.
+**Main line**: The line of a repo's main branch in a pane of Jam Board. In the Worktrees pane, it heads the rows of its repo. It lists its repo's PRs or issues in pane 3 and creates worktrees.
 
 **Hidden worktree**: A worktree that Jam Board leaves out of the Worktrees pane. A main line whose rows are all hidden is left out too. `~/.jam-factory/tui-hidden.json` keeps the hidden worktrees.
 
-**PRs pane**: The bottom right pane of Jam Board. It lists the open PRs of the repo selected in the Repos pane, without the PRs a worktree holds. It checks out a PR into a worktree and opens it in Rex, and can start a review there.
+**Pane 3**: The bottom right pane of Jam Board. It shows the repo selected in the Repos pane in two tabs, the PRs tab and the Issues tab. Its title names both tabs and highlights the active one.
+
+**PRs tab**: The tab of pane 3 that lists the open PRs of the repo, without the PRs a worktree holds. It checks out a PR into a worktree and opens it in Rex, and can start a review there.
+
+**Issues tab**: The tab of pane 3 that lists the 20 most recent open issues of the repo. It opens an issue in the issue modal or on GitHub, and creates a worktree for it with the issue note.
+
+**Issue modal**: The Jam Board popup that shows one issue of the Issues tab. Its title is the issue's number and title, and its text is the issue's body.
 
 **Help page**: The Jam Board popup that lists every key and what it does, grouped by where the key works.
 
-**Filter**: The query typed after `/` in the Worktrees pane or the PRs pane of Jam Board. It keeps only the lines that match it.
+**Filter**: The query typed after `/` in the Worktrees pane or a tab of pane 3 of Jam Board. It keeps only the lines that match it. Each tab of pane 3 keeps its own filter.
 
 **Action mark**: The orange `▲` right of the PR number on a row of Jam Board that needs action. On my PR, someone else reviewed or commented. On a PR I review, the author pushed commits or someone commented.
 
-**New PR mark**: The orange `▲` right of a repo's PR count in the Repos pane, and right of the PR number in the PRs pane, for a PR opened by someone else since the last dismissal. Jam Board's server finds new PRs by polling GitHub.
+**New PR mark**: The orange `▲` right of a repo's PR count in the Repos pane, and right of the PR number in the PRs tab, for a PR opened by someone else since the last dismissal. Jam Board's server finds new PRs by polling GitHub.
 
 **Rex mark**: The green `▶` on a row of Jam Board whose worktree has a Rex session.
 

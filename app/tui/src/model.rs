@@ -115,6 +115,19 @@ pub enum Review {
     ChangesRequested,
 }
 
+/// An open issue in the reply of `GET /api/issues`.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct Issue {
+    pub number: u64,
+    pub title: String,
+    pub author: String,
+    pub assignees: Vec<String>,
+    pub body: String,
+    pub url: String,
+    /// The worktree name of the issue.
+    pub slug: String,
+}
+
 /// The title and the line counts of a linked worktree since its fork point, and whether its work is merged.
 #[derive(Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct WorktreeStats {

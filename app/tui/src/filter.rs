@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The filter of the Worktrees pane and the PRs pane, and the matchers it uses.
+//! The filter of the Worktrees pane and the tabs of pane 3, and the matchers it uses.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::board::Row;
-use crate::model::Pr;
+use crate::model::{Issue, Pr};
 
 /// The query of a filter, and whether the keys edit it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -83,6 +83,17 @@ pub fn pr_matches(pr: &Pr, query: &str) -> bool {
     contains(&format!("#{}", pr.number), query)
         || contains(&pr.title, query)
         || contains(&pr.author, query)
+}
+
+/// Whether `#{number}`, the title, the author or an assignee of `issue` holds `query`.
+pub fn issue_matches(issue: &Issue, query: &str) -> bool {
+    contains(&format!("#{}", issue.number), query)
+        || contains(&issue.title, query)
+        || contains(&issue.author, query)
+        || issue
+            .assignees
+            .iter()
+            .any(|assignee| contains(assignee, query))
 }
 
 /// Whether the branch, `#{number}` of the PR, the title or the author of `row` holds `query`.
@@ -160,6 +171,27 @@ mod tests {
 
         for query in ["jb-tui", "#3", "2121"] {
             assert!(!pr_matches(&pr, query), "{query}");
+        }
+    }
+
+    #[test]
+    fn an_issue_matches_its_number_title_author_and_assignees() {
+        let issue = Issue {
+            number: 41,
+            title: "Add an Issues tab".to_string(),
+            author: "alice".to_string(),
+            assignees: vec!["bob".to_string(), "carol".to_string()],
+            body: "The body".to_string(),
+            url: "https://github.com/o/r/issues/41".to_string(),
+            slug: "add-an-issues-tab-41".to_string(),
+        };
+
+        for query in ["41", "#4", "issues TAB", "ALICE", "bob", "carol"] {
+            assert!(issue_matches(&issue, query), "{query}");
+        }
+
+        for query in ["body", "github.com", "add-an", "bob, carol", "#5"] {
+            assert!(!issue_matches(&issue, query), "{query}");
         }
     }
 

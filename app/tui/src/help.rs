@@ -21,16 +21,19 @@ pub struct Section {
 }
 
 /// The sections of the help page.
-pub const SECTIONS: [Section; 5] = [
+pub const SECTIONS: [Section; 8] = [
     Section {
         title: "Board",
         keys: &[
             ("?", "Show this help"),
             ("1 2", "Focus the Worktrees or Repos pane"),
-            ("3", "Focus the PRs pane"),
+            ("3", "Focus pane 3"),
             ("↑ ↓ k j", "Move the selection"),
             ("/", "Filter the Worktrees pane"),
-            ("⌘r", "List the PRs of every repo now"),
+            (
+                "⌘r",
+                "List the PRs of every repo now, or the shown repo's issues on the Issues tab",
+            ),
             ("q", "Quit, after a confirmation"),
             ("ctrl+c", "Quit"),
         ],
@@ -57,7 +60,7 @@ pub const SECTIONS: [Section; 5] = [
     Section {
         title: "Main line",
         keys: &[
-            ("enter", "List the PRs in the PRs pane"),
+            ("enter", "Focus pane 3 and list its active tab"),
             ("esc", "Dismiss the new PR mark, in the Repos pane"),
             ("t", "Create a worktree"),
             (
@@ -69,7 +72,11 @@ pub const SECTIONS: [Section; 5] = [
         ],
     },
     Section {
-        title: "PRs pane",
+        title: "Pane 3",
+        keys: &[("[ ]", "Show the previous or next tab")],
+    },
+    Section {
+        title: "PRs tab",
         keys: &[
             ("↑ ↓ k j", "Select a PR"),
             ("c", "Check out the PR and open its Rex session"),
@@ -77,6 +84,25 @@ pub const SECTIONS: [Section; 5] = [
             ("o", "Open the PR on GitHub"),
             ("/", "Filter the PRs"),
             ("esc", "Remove the filter"),
+        ],
+    },
+    Section {
+        title: "Issues tab",
+        keys: &[
+            ("↑ ↓ k j", "Select an issue"),
+            ("enter", "Open the issue in the issue modal"),
+            ("o", "Open the issue on GitHub"),
+            ("t", "Create a worktree for the issue"),
+            ("/", "Filter the issues"),
+            ("esc", "Remove the filter"),
+        ],
+    },
+    Section {
+        title: "Issue modal",
+        keys: &[
+            ("↑ ↓ k j", "Scroll the description"),
+            ("o", "Open the issue on GitHub"),
+            ("esc", "Close the issue modal"),
         ],
     },
     Section {
@@ -131,7 +157,7 @@ mod tests {
 
     #[test]
     fn line_count_holds_titles_keys_and_blank_lines() {
-        assert_eq!(line_count(), 38 + 5 + 4);
+        assert_eq!(line_count(), 48 + 8 + 7);
     }
 
     #[test]
