@@ -1,7 +1,7 @@
 {
   "name": "jam",
   "description": "Claude Code plugins for coding jam sessions: the orchestrator keeps the tempo, the engineer leads.",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "author": {
     "name": "octonato"
   }
