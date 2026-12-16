@@ -20,6 +20,9 @@ use std::process::Command;
 pub trait Runner: Send + Sync {
     /// Runs `program` with `args`, Returns its stdout. On failure, returns the trimmed stderr, the exit status or the start error.
     fn run(&self, program: &str, args: &[String]) -> Result<String, String>;
+
+    /// Runs `program` with `args` in the folder `folder`, like `run`.
+    fn run_in(&self, folder: &str, program: &str, args: &[String]) -> Result<String, String>;
 }
 
 /// Runs programs with `std::process::Command`.
@@ -27,21 +30,32 @@ pub struct SystemRunner;
 
 impl Runner for SystemRunner {
     fn run(&self, program: &str, args: &[String]) -> Result<String, String> {
-        let output = Command::new(program)
-            .args(args)
-            .output()
-            .map_err(|error| format!("Cannot run {program}: {error}"))?;
+        output(program, Command::new(program).args(args))
+    }
 
-        if output.status.success() {
-            return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
-        }
+    fn run_in(&self, folder: &str, program: &str, args: &[String]) -> Result<String, String> {
+        output(
+            program,
+            Command::new(program).args(args).current_dir(folder),
+        )
+    }
+}
 
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        if stderr.is_empty() {
-            Err(format!("{program} failed: {}", output.status))
-        } else {
-            Err(stderr)
-        }
+/// Runs `command`, which starts `program`, and waits for it. Returns its stdout. On failure, returns the trimmed stderr, the exit status or the start error.
+fn output(program: &str, command: &mut Command) -> Result<String, String> {
+    let output = command
+        .output()
+        .map_err(|error| format!("Cannot run {program}: {error}"))?;
+
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if stderr.is_empty() {
+        Err(format!("{program} failed: {}", output.status))
+    } else {
+        Err(stderr)
     }
 }
 
@@ -71,5 +85,16 @@ mod tests {
                 .is_err_and(|error| error.starts_with("Cannot run jam-board-no-such-program: ")),
             "{missing:?}"
         );
+    }
+
+    #[test]
+    fn the_system_runner_runs_in_the_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().canonicalize().unwrap();
+        let path = path.to_str().unwrap();
+
+        let pwd = SystemRunner.run_in(path, "sh", &["-c".to_string(), "pwd -P".to_string()]);
+
+        assert_eq!(pwd, Ok(format!("{path}\n")));
     }
 }

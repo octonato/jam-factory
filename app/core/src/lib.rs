@@ -12,9 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Core logic for Jam Board Desktop.
+//! Core logic for Jam Board.
 
-pub mod link;
 pub mod mcp_client;
 pub mod server;
 pub mod store;

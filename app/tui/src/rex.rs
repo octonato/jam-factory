@@ -623,6 +623,15 @@ mod tests {
 
             Ok(reply.unwrap_or_default())
         }
+
+        fn run_in(
+            &self,
+            _folder: &str,
+            _program: &str,
+            _args: &[String],
+        ) -> Result<String, String> {
+            unreachable!("Rex calls never run in a folder")
+        }
     }
 
     fn words(words: &[&str]) -> Vec<String> {
@@ -1033,6 +1042,15 @@ mod tests {
                 .unwrap()
                 .pop_front()
                 .expect("unexpected Rex invocation")
+        }
+
+        fn run_in(
+            &self,
+            _folder: &str,
+            _program: &str,
+            _args: &[String],
+        ) -> Result<String, String> {
+            unreachable!("Rex calls never run in a folder")
         }
     }
 

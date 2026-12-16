@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Jam Board</title>
 <link rel="icon" href="logo.svg" type="image/svg+xml">
-<link rel="stylesheet" href="xterm.css">
 <link rel="stylesheet" href="highlight-github.min.css">
 <link rel="stylesheet" href="diff2html.min.css">
 <style>
@@ -110,7 +109,6 @@
   header h1 a { color: inherit; text-decoration: none; }
   header h1 a:hover { color: var(--accent); }
   header .logo { width: 1.75rem; height: 1.75rem; align-self: center; margin-right: -4px; }
-  #alert:empty { display: none; }
 
   #status { color: var(--muted); font-size: 0.857rem; }
   #problems { color: var(--critical); padding: 0 16px; }
@@ -173,16 +171,9 @@
   .repo-tile .title { font-family: var(--serif); font-size: 1.1rem; font-weight: 600; overflow-wrap: anywhere; }
   .repo-tile .key { color: var(--muted); font-size: 0.85rem; }
   .repo-tile .version { color: var(--ink-2); font: 0.8rem ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .repo-tile .actions { display: flex; gap: 2px; margin: -4px -4px 0 0; }
   .repo-tile .counts { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--ink-2); font-size: 0.85rem; }
   .repo-tile .count { display: flex; align-items: center; gap: 4px; }
   .repo-tile .empty, .repo-tile .config-error { font-size: 0.85rem; overflow-wrap: anywhere; }
-  .repo-tile .spinner, .repo-tile .spinner:hover { color: var(--ink-2); cursor: default; }
-  .repo-tile .spinner svg { animation: spin 1s linear infinite; }
-
-  @keyframes spin {
-    to { transform: rotate(360deg); }
-  }
 
   .org-title {
     margin: 24px 0 8px;
@@ -241,7 +232,6 @@
   .row.wip { grid-template-columns: minmax(0, 1fr); cursor: pointer; }
   .row .body > .end { justify-self: end; }
   .row .body > .path { grid-column: 1 / -1; }
-  .row.pr.busy .actions { opacity: 0.4; }
 
   .row.pr .foot,
   .row.wip .foot {
@@ -295,9 +285,6 @@
     padding-right: 8px;
   }
 
-  .row .spinner, .row .spinner:hover { color: var(--ink-2); cursor: default; }
-  .row .spinner svg { animation: spin 1s linear infinite; }
-
   .icon {
     display: flex;
     padding: 4px;
@@ -323,7 +310,6 @@
 
   .icon:hover { color: var(--accent); }
   .icon[data-action="archive"]:hover { color: var(--critical); }
-  .icon[data-action="dismiss"], .icon[data-action="dismiss"]:hover { color: var(--warning); }
 
   .row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row .id { font-weight: 600; }
@@ -350,15 +336,19 @@
     height: 100%;
   }
 
-  .session-page.terminal-item {
+  .session-page.no-session {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto auto minmax(0, 1fr);
   }
 
-  .session-page.github-item {
+  .session-page.no-session .empty { margin: 0; padding: 12px 16px; }
+
+  .session-page.pr-page {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
   }
+
+  .session-page.pr-page .pr-link { margin: 0; padding: 12px 16px; }
 
   #timeline-pane {
     overflow: auto;
@@ -382,13 +372,6 @@
     background: var(--bg);
   }
 
-  .session-page.zoomed { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-
-  .session-page.zoomed .session-bar,
-  .session-page.zoomed .worktree-bar {
-    display: none;
-  }
-
   #modal {
     max-width: 480px;
     padding: 16px;
@@ -401,23 +384,6 @@
   #modal::backdrop { background: rgb(0 0 0 / 40%); }
 
   #modal p { margin: 0 0 16px; }
-
-  #modal input {
-    display: block;
-    width: 100%;
-    min-width: 320px;
-    margin-bottom: 16px;
-    padding: 6px 10px;
-    color: var(--ink);
-    font: inherit;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 6px;
-  }
-
-  #modal input[hidden] { display: none; }
-
-  #modal input:focus { border-color: var(--accent); outline: none; }
 
   #modal .buttons { display: flex; justify-content: flex-end; gap: 8px; }
 
@@ -475,72 +441,6 @@
     border-radius: 4px;
   }
 
-  #jump, #github-popup {
-    width: min(640px, calc(100vw - 32px));
-    margin-top: 15vh;
-    padding: 16px 20px;
-    color: var(--ink);
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 6px;
-  }
-
-  #jump::backdrop, #github-popup::backdrop { background: rgb(0 0 0 / 40%); }
-
-  #jump-tabs {
-    display: flex;
-    gap: 16px;
-    margin-bottom: 12px;
-  }
-
-  .jump-tab {
-    padding: 2px 0;
-    color: var(--ink-2);
-    font: inherit;
-    background: none;
-    border: 0;
-    border-bottom: 2px solid transparent;
-    cursor: pointer;
-  }
-
-  .jump-tab:hover { color: var(--accent); }
-  .jump-tab[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
-
-  #jump-input, #github-popup-input {
-    display: block;
-    width: 100%;
-    margin-bottom: 12px;
-    padding: 6px 10px;
-    color: var(--ink);
-    font: inherit;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 6px;
-  }
-
-  #jump-input:focus, #github-popup-input:focus { border-color: var(--accent); outline: none; }
-
-  #jump-list, #github-popup-list {
-    display: block;
-    max-height: 60vh;
-    margin: 0 -5px;
-    padding: 5px;
-    overflow-y: auto;
-  }
-
-  #jump-list .empty, #github-popup-list .empty { margin: 0; }
-
-  .jump-row {
-    display: flex;
-    justify-content: space-between;
-    padding: 6px 10px;
-    border-radius: 4px;
-  }
-
-  .jump-row.selected { background: color-mix(in srgb, var(--accent) 12%, transparent); }
-  .jump-path { color: var(--ink); }
-  .jump-term, .jump-detail { color: var(--ink-2); }
-
   #view {
     flex: 1;
     min-height: 0;
@@ -582,73 +482,6 @@
     resize: none;
   }
 
-  .term-tabs {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .term-tab {
-    display: flex;
-    align-items: center;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-  }
-
-  .term-tab:has(> [aria-pressed="true"]),
-  .term-tab:has(> .term-rename) {
-    border-color: var(--accent);
-  }
-
-  .term-tabs button {
-    padding: 2px 8px;
-    color: var(--ink-2);
-    font: inherit;
-    font-size: 0.857rem;
-    background: none;
-    border: 0;
-    cursor: pointer;
-  }
-
-  .term-tabs button:hover { color: var(--accent); }
-  .term-tabs .term-name[aria-pressed="true"] { color: var(--ink); }
-  .term-tabs .term-close { padding-left: 0; }
-  .term-tabs .term-add { border: 1px solid var(--line); border-radius: 6px; }
-  .term-tab.failed .term-name { color: var(--critical); }
-  .term-attention { color: var(--critical); }
-  .term-idle { color: var(--accent); }
-  .term-busy { color: var(--ink-2); }
-  .term-dot { margin-right: 4px; font-size: 0.7em; }
-
-  .term-tabs .term-rename {
-    width: 12ch;
-    padding: 2px 8px;
-    color: var(--ink);
-    font: inherit;
-    font-size: 0.857rem;
-    background: var(--bg);
-    border: 0;
-    border-radius: 6px;
-    outline: none;
-  }
-
-  .term-view { flex: 1; min-height: 0; overflow: hidden; background: #142b37; }
-  .term-view:empty { background: none; }
-  .term-view .term { height: 100%; }
-  .term-view .xterm { height: 100%; padding: 4px 8px; }
-
-  .github-view {
-    flex: 1;
-    min-height: 0;
-    padding: 12px 16px;
-    color: var(--muted);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-
   .session-bar {
     grid-column: 1 / -1;
     padding: 12px 16px;
@@ -682,7 +515,6 @@
   .bar-item.done { --tone: var(--good); }
   .bar-item:is(.waiting, .blocked, .done) { border-left: 3px solid var(--tone); }
   .bar-item .id { font-weight: 600; }
-  .bar-item svg { width: 1em; height: 1em; }
   .bar-item:hover { color: var(--accent); }
 
   .bar-item[aria-current="page"] {
@@ -1094,7 +926,6 @@
   .diff-bar button[aria-pressed="true"] { color: var(--surface); background: var(--accent); border-color: var(--accent); }
 
   /* Small-caps labels, as in the lesson stylesheet. */
-  .jump-tab,
   .pr-chip,
   .diff-bar button,
   #modal button,
@@ -1132,7 +963,6 @@
 <header id="board-header">
   <img class="logo" src="logo.svg" alt="">
   <h1><a href="#/">Jam Board</a></h1>
-  <span id="alert"></span>
   <span id="status">loading…</span>
   <div class="font-size">
     <button type="button" id="font-down" title="Smaller text">A−</button>
@@ -1143,11 +973,9 @@
 <div id="problems"></div>
 <main id="page"></main>
 <footer id="board-footer"><span id="version"></span></footer>
-<div id="term-store" hidden></div>
 <dialog id="modal">
   <form method="dialog">
     <p id="modal-text"></p>
-    <input id="modal-input" hidden autocomplete="off" spellcheck="false" aria-labelledby="modal-text">
     <div class="buttons">
       <button value="cancel" id="modal-cancel">Cancel</button>
       <button value="ok" id="modal-ok">OK</button>
@@ -1159,23 +987,12 @@
   <h2 id="shortcuts-title">Keyboard shortcuts</h2>
   <div id="shortcuts-list"></div>
 </dialog>
-<dialog id="jump" aria-label="Jump to">
-  <div id="jump-tabs"></div>
-  <input id="jump-input" autocomplete="off" spellcheck="false">
-  <div id="jump-list"></div>
-</dialog>
-<dialog id="github-popup" aria-label="GitHub">
-  <input id="github-popup-input" autocomplete="off" spellcheck="false">
-  <div id="github-popup-list"></div>
-</dialog>
 
 <script src="marked.min.js"></script>
 <script src="purify.min.js"></script>
 <script src="highlight.min.js"></script>
 <script src="highlight-scala.min.js"></script>
 <script src="diff2html-ui-base.min.js"></script>
-<script src="xterm.js"></script>
-<script src="addon-fit.js"></script>
 <script>
 const POLL_MS = 2000
 const FLOWS = {
@@ -1254,39 +1071,9 @@ const FONT_KEY = 'jam-board-font-size'
 const FONT_MIN = 12
 const FONT_MAX = 24
 const FONT_DEFAULT = 18
-const TERMINAL_FONT_KEY = 'jam-board-terminal-font-size'
-const TERMINAL_FONT_MIN = 8
-const TERMINAL_FONT_MAX = 32
 const VIEWER_ZOOM_KEY = 'jam-board-viewer-zoom'
-const GITHUB_ZOOM_KEY = 'jam-board-github-zoom'
-// The zoom factors of the session viewer and the GitHub view.
+// The zoom factors of the session viewer.
 const ZOOM_LEVELS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
-const MONO_FONT = 'ui-monospace, SFMono-Regular, Menlo, monospace'
-// The Octo Aurora Borealis iTerm colors.
-const TERMINAL_THEME = {
-  background: '#142b37',
-  foreground: '#e0e2e3',
-  cursor: '#8dc5e1',
-  cursorAccent: '#142b37',
-  selectionBackground: '#1e3f53',
-  selectionForeground: '#e0e2e3',
-  black: '#142b37',
-  red: '#ce5e5e',
-  green: '#46d27e',
-  yellow: '#cc9d57',
-  blue: '#4693d2',
-  magenta: '#bb719b',
-  cyan: '#049682',
-  white: '#85a2b3',
-  brightBlack: '#3f6579',
-  brightRed: '#cb4848',
-  brightGreen: '#73d379',
-  brightYellow: '#d09136',
-  brightBlue: '#7ac6f5',
-  brightMagenta: '#d193bb',
-  brightCyan: '#08b9a1',
-  brightWhite: '#e0e2e3',
-}
 
 const PIP_ICONS = {
   done: '<path d="M3.5 8.5l3 3 6-7"/>',
@@ -1300,22 +1087,11 @@ const LEFT_MIN = 320
 const RIGHT_MIN = 300
 
 const ACTION_ICONS = {
-  intellij: '<g transform="scale(.6667)" fill="currentColor" stroke="none"><path d="M0 0v24h24V0zm3.723 3.111h5v1.834h-1.39v6.277h1.39v1.834h-5v-1.834h1.444V4.945H3.723zm11.055 0H17v6.5c0 .612-.055 1.111-.222 1.556-.167.444-.39.777-.723 1.11-.277.279-.666.557-1.11.668a3.933 3.933 0 0 1-1.445.278c-.778 0-1.444-.167-1.944-.445a4.81 4.81 0 0 1-1.279-1.056l1.39-1.555c.277.334.555.555.833.722.277.167.611.278.945.278.389 0 .721-.111 1-.389.221-.278.333-.667.333-1.278zM2.222 19.5h9V21h-9z"/></g>',
-  zed: '<g transform="scale(.6667)" fill="currentColor" stroke="none"><path d="M2.25 1.5a.75.75 0 0 0-.75.75v16.5H0V2.25A2.25 2.25 0 0 1 2.25 0h20.095c1.002 0 1.504 1.212.795 1.92L10.764 14.298h3.486V12.75h1.5v1.922a1.125 1.125 0 0 1-1.125 1.125H9.264l-2.578 2.578h11.689V9h1.5v9.375a1.5 1.5 0 0 1-1.5 1.5H5.185L2.562 22.5H21.75a.75.75 0 0 0 .75-.75V5.25H24v16.5A2.25 2.25 0 0 1 21.75 24H1.655C.653 24 .151 22.788.86 22.08L13.19 9.75H9.75v1.5h-1.5V9.375A1.125 1.125 0 0 1 9.375 8.25h5.314l2.625-2.625H5.625V15h-1.5V5.625a1.5 1.5 0 0 1 1.5-1.5h13.19L21.438 1.5z"/></g>',
-  iterm: '<path d="M3 4.5 6.5 8 3 11.5M8.5 11.5H13"/>',
-  lazygit: '<circle cx="5" cy="3.5" r="1.5"/><circle cx="5" cy="12.5" r="1.5"/><circle cx="11" cy="5.5" r="1.5"/><path d="M5 5v6M11 7c0 2.5-6 2-6 4"/>',
   github: '<path fill="currentColor" stroke="none" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/>',
   archive: '<rect x="2" y="2.5" width="12" height="3" rx=".5"/><path d="M3 5.5v8h10v-8M6.5 8h3"/>',
-  worktree: '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M6.5 2.5v11"/>',
-  refresh: '<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2v3h-3"/>',
-  'new-worktree': '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M8 5.5v5M5.5 8h5"/>',
-  detach: '<path d="M7 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V9M9.5 2H14v4.5M14 2 7.5 8.5"/>',
-  review: '<circle cx="7" cy="7" r="4.5"/><path d="M10.25 10.25 14 14"/>',
-  'refresh-branch': '<path d="M8 2v8.5M4.5 7 8 10.5 11.5 7M3 13.5h10"/>',
 }
-// The icons of the terminal mark, the session mark and the notification bell.
+// The icons of the session mark and the notification bell.
 const MARK_ICONS = {
-  terminal: '<rect x="2" y="2" width="12" height="12" rx="1.5"/><rect x="5.5" y="5.5" width="5" height="5" fill="currentColor" stroke="none"/>',
   session: '<path d="M3.5 1.75h6l3 3v9.5h-9zM9.5 1.75v3h3M5.75 8.25h4.5M5.75 11h4.5"/>',
   bell: '<path d="M4 7a4 4 0 0 1 8 0v3.5l1.5 2h-11l1.5-2z"/><path d="M6.5 14.25a1.5 1.5 0 0 0 3 0"/>',
 }
@@ -1325,79 +1101,24 @@ const SESSION_STATES = { ongoing: 'ongoing', waiting: 'needs you', blocked: 'blo
 const STRIP_ACTIONS = [
   { action: 'archive', title: 'Archive (a)', icon: ACTION_ICONS.archive },
 ]
-const WORKTREE_ACTIONS = [
-  { action: 'lazygit', title: 'Open lazygit in a tab (g)', icon: ACTION_ICONS.lazygit },
-  { action: 'iterm', title: 'Open in iTerm', icon: ACTION_ICONS.iterm },
-  { action: 'zed', title: 'Open in Zed (e)', icon: ACTION_ICONS.zed },
-  { action: 'intellij', title: 'Open in IntelliJ (i)', icon: ACTION_ICONS.intellij },
-  { action: 'github', title: 'Open on GitHub (o). ⌘-click: show the GitHub item (⌘G)', icon: ACTION_ICONS.github },
-]
-// The worktree card icon that opens the shown worktree in its own window.
-const DETACH_ACTION = { action: 'detach', title: 'Open in a new window (⌘N)', icon: ACTION_ICONS.detach }
-// The worktree card icon that opens a new review tab.
-const REVIEW_ACTION = { action: 'review', title: 'Start a review (r)', icon: ACTION_ICONS.review }
-// The worktree card icon that refreshes the branch to the head of its open PR.
-const REFRESH_BRANCH_ACTION = { action: 'refresh-branch', title: 'Refresh the branch to the PR head (u)', icon: ACTION_ICONS['refresh-branch'] }
-// The turning icon that replaces the Refresh branch icon of the worktree card while the branch refreshes.
-const BRANCH_REFRESH_SPINNER = `<span class="icon spinner" title="Refreshing the branch"><svg viewBox="0 0 16 16" aria-hidden="true">${ACTION_ICONS['refresh-branch']}</svg></span>`
+// The hover text of the GitHub link.
+const GITHUB_TITLE = 'Open on GitHub (o)'
 // The hover text of the green reviewed chip.
 const REVIEWED_TITLE = 'Review submitted. No new commits or comments.'
 // The hover text of the orange reviewed chip and of the bell mark of a PR.
 const BELL_TITLE = 'New commits or comments since your review'
-const PR_ACTIONS = [
-  { action: 'zed', title: 'Open in Zed (e)', icon: ACTION_ICONS.zed },
-  { action: 'intellij', title: 'Open in IntelliJ (i)', icon: ACTION_ICONS.intellij },
-  { action: 'github', title: 'Open on GitHub (o)', icon: ACTION_ICONS.github },
-  { action: 'refresh', title: 'Refresh PR (u)', icon: ACTION_ICONS.refresh },
-]
-// The card icons of the PR page.
-const PR_PAGE_ACTIONS = [
-  { action: 'checkout', title: 'Check out (c)', icon: ACTION_ICONS.worktree },
-  { action: 'github', title: 'Open on GitHub (o)', icon: ACTION_ICONS.github },
-  { action: 'refresh', title: 'Refresh PR (u)', icon: ACTION_ICONS.refresh },
-]
-const WIP_ACTIONS = [
-  { action: 'zed', title: 'Open in Zed (e)', icon: ACTION_ICONS.zed },
-  { action: 'intellij', title: 'Open in IntelliJ (i)', icon: ACTION_ICONS.intellij },
-  { action: 'refresh', title: 'Refresh line counts (u)', icon: ACTION_ICONS.refresh },
-]
-const PRS_CARD_ACTIONS = [
-  { action: 'new-worktree', title: 'Create a worktree (b)', icon: ACTION_ICONS['new-worktree'] },
-]
 // The help for an empty `repos` list.
 const NO_REPOS = 'Add repos, an object keyed by org/repo, to ~/.jam-factory/config.json'
 // The path prefixes of the temp folders that hold agent worktrees.
 const TEMP_FOLDERS = ['/tmp/', '/private/tmp/', '/var/folders/', '/private/var/folders/']
-// The buttons of a repo tile.
-const TILE_ACTIONS = [
-  { action: 'refresh', title: 'Refresh', icon: ACTION_ICONS.refresh },
-  { action: 'new-worktree', title: 'Create a worktree', icon: ACTION_ICONS['new-worktree'] },
-]
-// The turning icon that replaces the refresh button of a repo tile while the repo refreshes.
-const REFRESH_SPINNER = `<span class="icon spinner" title="Refreshing"><svg viewBox="0 0 16 16" aria-hidden="true">${ACTION_ICONS.refresh}</svg></span>`
 // The age at which the GitHub data of a repo is due for a refresh, in milliseconds.
 const REPO_REFRESH_MS = 5 * 60 * 1000
 // The least time from the end of a refresh to the start of the next scheduled refresh, in milliseconds.
 const REPO_REFRESH_GAP_MS = 3000
-// The key that creates a worktree of a main checkout.
-const NEW_WORKTREE_KEY = 'b'
-// The key that removes a linked worktree.
-const REMOVE_WORKTREE_KEY = 'd'
-// The key that starts a review of a linked worktree with an open PR.
-const REVIEW_KEY = 'r'
-// The key that refreshes the branch of a linked worktree to the head of its open PR.
-const REFRESH_BRANCH_KEY = 'u'
-// The key that dismisses the notification of a linked worktree.
-const DISMISS_KEY = 'x'
+// The key that opens the GitHub link of the shown page or of the selected PR.
+const GITHUB_KEY = 'o'
 // The key that posts the comment of the round the viewer shows on its PR.
 const SUBMIT_KEY = 's'
-// The `item` of the worktree page while the GitHub item shows.
-const GITHUB_ITEM = 'github'
-// The ids of the pop-ups that hide the GitHub view while they show: the jump pop-up, the GitHub pop-up, the modal and the shortcuts help.
-const GITHUB_OVERLAYS = ['jump', 'github-popup', 'modal', 'shortcuts']
-// The page of a PR or an issue on GitHub: its owner, its repo name, `pull` or `issues`, and its number, before any further path, query or fragment.
-const GITHUB_PAGE = /^https:\/\/github\.com\/([^/?#]+)\/([^/?#]+)\/(pull|issues)\/([1-9]\d*)(?:[/?#]|$)/
-// Lists the extensions that a file citation without a folder can have.
 const CITATION_EXTENSIONS = new Set(
   'java scala sbt kt kts rs toml js cjs mjs ts tsx jsx html css json yaml yml xml md sh py go proto conf properties gradle sql lock plist txt'.split(' '),
 )
@@ -1412,52 +1133,15 @@ const REVIEW_LABELS = {
   approved: 'approved',
   'changes-requested': 'changes requested',
 }
-const TOOL_LABELS = { intellij: 'IntelliJ', zed: 'Zed', iterm: 'iTerm', github: 'GitHub' }
-const WORKTREE_KEYS = { o: 'github', i: 'intellij', e: 'zed', g: 'lazygit', t: 'shell' }
-const PR_KEYS = { c: 'worktree', Enter: 'page', r: 'claude', e: 'zed', i: 'intellij', o: 'github', u: 'refresh' }
-const PR_PAGE_KEYS = { c: 'checkout', o: 'github', u: 'refresh' }
-const WIP_KEYS = { c: 'worktree', Enter: 'worktree', r: 'claude', e: 'zed', i: 'intellij', u: 'refresh' }
+const TOOL_LABELS = { intellij: 'IntelliJ', zed: 'Zed' }
 const BACK_KEYS = ['l', 'Escape', 'Meta+[']
-// The pop-up tabs in the order of the tab strip, each with its label.
-const JUMP_TABS = [
-  { tab: 'branches', label: 'Branches' },
-  { tab: 'worktrees', label: 'Worktrees' },
-  { tab: 'terminals', label: 'Terminals' },
-]
-// The pop-up tab each Shift+Cmd key opens.
-const JUMP_SHIFT_KEYS = { b: 'branches', w: 'worktrees', t: 'terminals' }
-// The pop-up tab each item of the app's Go menu opens.
-const GO_TABS = { 'go-branches': 'branches', 'go-worktrees': 'worktrees', 'go-terminals': 'terminals' }
-// The bar step of each item of the app's Go menu.
-const GO_BAR_STEPS = { 'go-previous-bar': -1, 'go-next-bar': 1 }
-// The window action of each item of the app's Go menu.
-const GO_WINDOW_ACTIONS = { 'go-detach': 'detach', 'go-board': 'board' }
-// The bar item each item of the app's Go menu goes to.
-const GO_BAR_ITEMS = { 'go-terminal-item': 'terminal', 'go-github-item': 'github', 'go-session-item': 'session' }
-// The bar item each Cmd key goes to.
-const BAR_ITEM_KEYS = { t: 'terminal', g: 'github', s: 'session' }
 // The sections of the shortcuts dialog, each with its rows of keys and what they do.
 const SHORTCUTS = [
   {
     title: 'Everywhere',
     rows: [
       { keys: ['?'], text: 'Show or hide the shortcuts' },
-      { keys: ['⌘ click'], text: 'Open a repo tile, row or bar item in a new window' },
-      { keys: ['⇧⌘B'], text: 'Open the pop-up on Branches' },
-      { keys: ['⇧⌘W'], text: 'Open the pop-up on Worktrees' },
-      { keys: ['⇧⌘T'], text: 'Open the pop-up on Terminals' },
-      { keys: ['⇧⌘G'], text: 'Open the GitHub pop-up' },
       { keys: ['⌘=', '⌘-'], text: 'Make the text of the shown tab bigger or smaller' },
-    ],
-  },
-  {
-    title: 'Pop-up',
-    rows: [
-      { keys: ['↑', '↓'], text: 'Move the selection' },
-      { keys: ['⇧⌘[', '⇧⌘]'], text: 'Show the previous or next tab' },
-      { keys: ['Enter'], text: 'Open the selected row' },
-      { keys: ['⌘Enter'], text: 'Open the selected row in its own window' },
-      { keys: ['Esc'], text: 'Close the pop-up' },
     ],
   },
   {
@@ -1472,37 +1156,9 @@ const SHORTCUTS = [
     title: 'Worktree page',
     rows: [
       { keys: ['l', 'Esc', '⌘['], text: 'Go back' },
-      { keys: ['d'], text: 'Remove the worktree' },
-      { keys: ['e'], text: 'Open in Zed' },
-      { keys: ['i'], text: 'Open in IntelliJ' },
       { keys: ['o'], text: 'Open on GitHub' },
-      { keys: ['g'], text: 'Open lazygit in a tab' },
-      { keys: ['t'], text: 'Open a shell in a tab' },
-      { keys: ['r'], text: 'Start a review in a new tab' },
-      { keys: ['u'], text: 'Refresh the branch to the PR head' },
-      { keys: ['x'], text: 'Dismiss the new commits or comments notification' },
-      { keys: ['⌘N'], text: 'Open the shown bar item in a new window' },
       { keys: ['⌥⌘[', '⌥⌘]'], text: 'Go to the previous or next bar item' },
-      { keys: ['⌘T'], text: 'Go to the Terminal item' },
-      { keys: ['⌘G'], text: 'Open the GitHub item' },
       { keys: ['⌘S'], text: 'Go to the first session item' },
-    ],
-  },
-  {
-    title: 'Standalone window',
-    rows: [
-      { keys: ['⌘0'], text: 'Open the Jam Board window' },
-    ],
-  },
-  {
-    title: 'Terminal item',
-    rows: [
-      { keys: ['⌘T'], text: 'Open a shell in a new tab' },
-      { keys: ['⌘I'], text: 'Rename the tab' },
-      { keys: ['⇧⌘[', '⇧⌘]'], text: 'Show the previous or next tab' },
-      { keys: ['⌘K'], text: 'Clear the terminal' },
-      { keys: ['⇧⌘K'], text: 'Show the terminal alone' },
-      { keys: ['⇧⌘J'], text: 'Show the whole page again' },
     ],
   },
   {
@@ -1515,15 +1171,7 @@ const SHORTCUTS = [
       { keys: ['Esc'], text: 'Save the edited file and stop editing' },
       { keys: ['s'], text: "Post the round's comment on the PR" },
       { keys: ['a'], text: 'Archive the session' },
-      { keys: ['d'], text: 'Remove the worktree' },
-      { keys: ['e'], text: 'Open in Zed' },
-      { keys: ['i'], text: 'Open in IntelliJ' },
       { keys: ['o'], text: 'Open on GitHub' },
-      { keys: ['g'], text: 'Open lazygit in a tab' },
-      { keys: ['t'], text: 'Open a shell in a tab' },
-      { keys: ['r'], text: 'Start a review in a new tab' },
-      { keys: ['u'], text: 'Refresh the branch to the PR head' },
-      { keys: ['x'], text: 'Dismiss the new commits or comments notification' },
     ],
   },
   {
@@ -1532,33 +1180,18 @@ const SHORTCUTS = [
       { keys: ['l', 'Esc', '⌘['], text: 'Go back' },
       { keys: ['↑', '↓'], text: 'Move the selection' },
       { keys: ['/'], text: 'Filter the worktrees and PRs' },
-      { keys: ['b'], text: 'Create a worktree' },
-      { keys: ['c'], text: 'Check out the PR and open its worktree page' },
       { keys: ['Enter'], text: 'Open the PR page, or the worktree page of a checked-out PR' },
-      { keys: ['⌘ click'], text: 'Open the PR page in a new window, or the worktree page of a checked-out PR' },
-      { keys: ['r'], text: 'Check out the PR and open Claude in a tab' },
-      { keys: ['e'], text: 'Check out the PR and open it in Zed' },
-      { keys: ['i'], text: 'Check out the PR and open it in IntelliJ' },
       { keys: ['o'], text: 'Open the PR on GitHub' },
-      { keys: ['u'], text: 'Refresh the PR, or the line counts of a worktree without a PR' },
     ],
   },
   {
     title: 'PR page',
     rows: [
       { keys: ['l', 'Esc', '⌘['], text: 'Go back' },
-      { keys: ['c'], text: 'Check out the PR and open a shell in a tab' },
       { keys: ['o'], text: 'Open the PR on GitHub' },
-      { keys: ['u'], text: 'Refresh the PR' },
     ],
   },
 ]
-// The label of each terminal state.
-const TERM_STATES = { attention: 'needs you', busy: 'busy', idle: 'idle' }
-// The close code of a terminal socket whose terminal another window took.
-const TAKEN_CODE = 4001
-// The bytes a terminal tab sends for Shift+Enter: Escape then Return.
-const SHIFT_ENTER = '\x1b\r'
 
 const $ = (id) => document.getElementById(id)
 const state = { sessions: [], problems: [], failedChecks: [] }
@@ -1572,6 +1205,9 @@ let worktreeStats = null
 // The PRs of the main checkout of the shown worktree page: `{ path, prs, fresh }`, or null.
 // `prs` is null until the cached or the fresh list lands. `fresh` holds once the fresh list lands.
 let worktreePrs = null
+// The PR of the branch of the shown worktree page in any state: `{ path, url }`, or null.
+// `url` is null until the reply lands, and stays null when the branch has no PR.
+let worktreePrUrl = null
 // The GitHub data of each main checkout path: `{ name, version, prs, error, fetchedAt, refreshing }`.
 const repoGithub = new Map()
 // The time the last refresh of the GitHub data of a repo ended, in milliseconds.
@@ -1580,48 +1216,22 @@ let lastRefreshEnded = 0
 const cachedGithubLoads = new Set()
 // The shown dashboard: its element and the HTML of its tiles.
 let dashboardView = { el: null, tiles: '' }
-// The terminal alert last drawn next to the board title.
-let alertHtml = ''
 // The shown session item. `submit` is the round whose comment the viewer head offers to post, or null.
 // `posted` is the `url` and `posted` fields of the posted round whose comment the viewer shows, or null.
 let sessionView = { dir: null, card: '', timeline: '', head: '', nodes: [], selected: -1, submit: null, posted: null }
-// The shown worktree page, where `item` is the dir of the selected session, `GITHUB_ITEM` for the GitHub item, or null for the Terminal item.
-let worktreeView = { path: null, el: null, item: null, card: '', bar: '', tabs: '' }
-// The GitHub item last entered: its worktree path, its URL or the error that replaced it, whether its fetch runs, and the number of its last fetch.
-let githubTab = { path: null, url: null, error: null, loading: false, seq: 0 }
-// The GitHub view the page last sent: its `view`, its `path` key, `shown` while the page asked it to show, and the `bounds` and zoom last sent.
-let githubView = { view: null, path: null, shown: false, bounds: null }
-// The GitHub view commands sent so far, each run after the one before.
-let githubQueue = Promise.resolve()
-// The worktree paths whose GitHub item this window opened.
-const githubItems = new Set()
-// The worktree path whose next entry shows its Terminal item, or null.
-let terminalEntry = null
+// The shown worktree page, where `item` is the dir of the selected session, or null without a session.
+let worktreeView = { path: null, el: null, item: null, card: '', bar: '' }
 let prsView = { path: null, el: null, card: '', list: '' }
-// The shown PR page: its main checkout path, its PR number, its element, the HTML of its parts, and the error of the last failed show of its GitHub view.
-let prPageView = { path: null, number: null, el: null, card: '', bar: '', view: '', error: null }
+// The shown PR page: its main checkout path, its PR number, its element and the HTML of its parts.
+let prPageView = { path: null, number: null, el: null, card: '', link: '' }
 let lastView = { key: null, path: null, text: null, version: null }
 let editing = null
 // True while the post of a round's comment runs.
 let submitting = false
-// The terminal tabs of each worktree path: `{ tabs, active, shells }`, where `shells` is the highest shell number used.
-const worktreeTerms = new Map()
-// The tab whose name the tab strip edits: `{ path, id }`, or null.
-let renaming = null
-let lastTabId = 0
 let shownHash = ''
-// The hash a standalone window opened on, or null in the main window.
-const rootHash = new URLSearchParams(location.search ?? '').has('standalone') ? location.hash : null
-// The route of `rootHash`, or null in the main window.
-const standaloneRoot = rootHash === null ? null : parseRoute(rootHash)
-// The title last set on the app window, or null.
-let windowTitle = null
 let renderSeq = 0
 let fontSize = FONT_DEFAULT
-// The font size of the worktree terminals, or null to follow the board font size.
-let terminalSize = null
 let viewerZoom = 1
-let githubZoom = 1
 let leftWidth = null
 // The page the shown worktree page was entered from: `{ hash, selectedItem, prFilter }`, or null.
 // `hash` is a PRs hash, or null to go back to the home page.
@@ -1631,24 +1241,6 @@ let selectedItem = null
 let prFilter = ''
 // The filter of the PRs page the shown PR page was entered from.
 let prPageFilter = ''
-// The open pop-up: `{ tab, filter, selected }`, where `selected` is the path of the selected row or null. Null while the pop-up is closed.
-let jump = null
-// The tab strip HTML last drawn in the pop-up.
-let jumpTabsHtml = ''
-// The open GitHub pop-up: `{ url, filter, selected }`, where `url` is the shown GitHub page or null and `selected` is the id of the selected row or null. Null while the pop-up is closed.
-let githubPopup = null
-// The `${path}#${number}` keys of the PRs whose checkout runs.
-const prBusy = new Set()
-// The `prBusy` keys of the PRs whose checkout the PR page runs.
-const prPageCheckouts = new Set()
-// True while the board asks for a worktree name or creates the worktree.
-let creatingWorktree = false
-// True while the board asks to confirm a worktree removal or removes the worktree.
-let removingWorktree = false
-// The `${path}#${number}` keys of the PRs whose refresh runs.
-const prRefreshing = new Set()
-// The worktree paths whose branch refresh runs.
-const branchRefreshes = new Set()
 // The watched PRs with new commits or comments, each as `{ repo, number, worktree, head }`.
 let notifications = []
 // The watched PRs with submitted reviews, including archived sessions, each as `{ repo, number, worktree }`.
@@ -1992,6 +1584,24 @@ async function showWorktreePrs(state, url, fresh) {
   render()
 }
 
+// Fetches the PR of the branch of the worktree at `path` in any state into `worktreePrUrl`, then renders.
+// Drops the reply when the fetch fails or the shown page changed meanwhile.
+async function loadWorktreePrUrl(path) {
+  const state = { path, url: null }
+  worktreePrUrl = state
+
+  let url
+  try {
+    url = stringOrNull(JSON.parse(await fetchText(`api/worktrees/pr?path=${encodeURIComponent(path)}`)).url)
+  } catch {
+    return
+  }
+  if (worktreePrUrl !== state || url === null) return
+
+  state.url = url
+  render()
+}
+
 // Returns the GitHub data of the `api/repos/github` reply `reply`, with null for each field of the wrong type.
 function githubData(reply) {
   return {
@@ -2079,16 +1689,6 @@ function decode(segment) {
   }
 }
 
-// Returns the running worktree terminals from `api/terminals`, or null when the fetch fails.
-async function loadTerminals() {
-  try {
-    const { terminals } = JSON.parse(await fetchText('api/terminals'))
-    return Array.isArray(terminals) ? terminals : null
-  } catch {
-    return null
-  }
-}
-
 // Returns whether `entry` names a watched PR in the notification API.
 function validWatchedPr(entry) {
   return typeof entry?.repo === 'string' && entry.repo.length > 0
@@ -2127,13 +1727,12 @@ function repoNotificationCount(path) {
   return notifications.filter((entry) => entry?.repo === path).length
 }
 
-// Returns the page of `hash`: the dashboard, a worktree with its path, the GitHub item of a worktree with its path, the PRs of a main checkout with its path,
+// Returns the page of `hash`: the dashboard, a worktree with its path, the PRs of a main checkout with its path,
 // a PR page with the path of its main checkout and its PR number, or a session with its file path.
 function parseRoute(hash) {
   const segments = hash.replace(/^#\/?/, '').split('/').filter((s) => s !== '').map(decode)
   if (segments.length === 0) return { kind: 'dashboard' }
   if (segments.length === 2 && segments[0] === 'worktree') return { kind: 'worktree', path: segments[1] }
-  if (segments.length === 2 && segments[0] === 'github') return { kind: 'github', path: segments[1] }
   if (segments.length === 2 && segments[0] === 'prs') return { kind: 'prs', path: segments[1] }
   if (segments.length === 3 && segments[0] === 'pr' && /^[1-9]\d*$/.test(segments[2])) return { kind: 'pr', path: segments[1], number: Number(segments[2]) }
 
@@ -2149,10 +1748,6 @@ function prsHash(path) {
   return `#/prs/${encodeURIComponent(path)}`
 }
 
-function githubHash(path) {
-  return `#/github/${encodeURIComponent(path)}`
-}
-
 function prHash(path, number) {
   return `#/pr/${encodeURIComponent(path)}/${number}`
 }
@@ -2164,10 +1759,6 @@ function sessionPath(session) {
 
 function sessionName(session) {
   return `${session.org}/${session.repo}/${session.branch}/${session.id}`
-}
-
-function branchName(session) {
-  return `${session.org}/${session.repo}/${session.branch}`
 }
 
 function sessionHref(session) {
@@ -2265,12 +1856,25 @@ function lessonProgress(session) {
   return `${done}/${planned}`
 }
 
-// Returns one icon button per entry of `actions`, each with the extra attributes `attributes`.
-function actionButtons(actions, attributes = '') {
+// Returns one icon button per entry of `actions`.
+function actionButtons(actions) {
   return actions.map(({ action, title, icon }) => `
-    <button type="button" class="icon" data-action="${action}" title="${title}"${attributes}>
+    <button type="button" class="icon" data-action="${action}" title="${title}">
       <svg viewBox="0 0 16 16" aria-hidden="true">${icon}</svg>
     </button>`).join('')
+}
+
+// Returns the GitHub icon link to `url`, which opens in a new tab.
+function githubLinkHtml(url) {
+  return `
+    <a class="icon" href="${escape(url)}" target="_blank" rel="noopener" title="${GITHUB_TITLE}">
+      <svg viewBox="0 0 16 16" aria-hidden="true">${ACTION_ICONS.github}</svg>
+    </a>`
+}
+
+// Opens `url` in a new tab.
+function openGithub(url) {
+  window.open(url, '_blank', 'noopener')
 }
 
 function onCardAction(event) {
@@ -2293,54 +1897,6 @@ function filterWords(query) {
 function holdsWords(text, words) {
   const lower = text.toLowerCase()
   return words.every((word) => lower.includes(word))
-}
-
-// Opens a clicked bar item in a new app window on Cmd+click. Does nothing in a browser.
-function onBarItemClick(event) {
-  if (!event.metaKey || window.__TAURI__ === undefined) return
-
-  const link = event.target.closest('a.bar-item')
-  if (!link) return
-
-  event.preventDefault()
-  openWindow(link.getAttribute('href'))
-}
-
-// Asks the app to open the page at `hash` in a new window.
-function openWindow(hash) {
-  window.__TAURI__.core
-    .invoke('open_window', { hash })
-    .catch((err) => tell(`Could not open a window: ${err}`))
-}
-
-// Asks the app to open or focus the main Jam Board window.
-function openMainWindow() {
-  window.__TAURI__?.core
-    .invoke('open_main_window')
-    .catch((err) => tell(`Could not open Jam Board: ${err}`))
-}
-
-// Returns true when the main app window shows a tab of a worktree page at `hash`: its GitHub, Terminal or session tab.
-function canDetach(hash) {
-  return standaloneRoot === null && routePage(parseRoute(hash)) !== null && window.__TAURI__ !== undefined
-}
-
-// Opens the shown tab of a worktree page in its own window, then returns this window to the home page if it still shows that tab.
-async function detachWorktree() {
-  const hash = location.hash
-  if (!canDetach(hash)) return
-
-  try {
-    await window.__TAURI__.core.invoke('open_window', { hash })
-    if (location.hash === hash) location.hash = '#/'
-  } catch (err) {
-    tell(`Could not open a window: ${err}`)
-  }
-}
-
-// Returns the tabs of every worktree, each as `{ path, tab }`.
-function terminalRows() {
-  return [...worktreeTerms].flatMap(([path, terms]) => terms.tabs.map((tab) => ({ path, tab })))
 }
 
 // Returns the configured checkout and worktree at `path`, or null when no checkout lists it.
@@ -2369,14 +1925,14 @@ function sessionWorktree(session) {
 
 // Returns the key of the worktree page that `route` shows: its worktree path, or the href of a session with no worktree. Returns null when it shows none.
 function routePage(route) {
-  if (route.kind === 'worktree' || route.kind === 'github') return route.path
+  if (route.kind === 'worktree') return route.path
   if (route.kind !== 'session') return null
 
   const session = state.sessions.find((s) => sessionHref(s) === sessionHref(route))
   return session === undefined ? null : sessionWorktree(session) ?? sessionHref(session)
 }
 
-// Returns the worktree card: the row of the open PR on its branch, or the checkout's name, the worktree's short path and branch, and its actions.
+// Returns the worktree card: the row of the open PR on its branch, or the checkout's name, the worktree's short path and branch, and its GitHub link.
 function worktreeCardHtml(repo, worktree) {
   const pr = worktreePr(repo, worktree)
   if (pr !== undefined) return worktreePrHtml(repo, worktree, pr)
@@ -2388,13 +1944,23 @@ function worktreeCardHtml(repo, worktree) {
         <div class="path">${escape(shortPath(worktree.path))}</div>
       </div>
       <div class="facts"><span class="pill">${escape(worktree.branch ?? worktree.head ?? '')}</span></div>
-      <div class="actions">${actionButtons(worktreeActions())}</div>
+      <div class="actions">${githubLinkHtml(worktreeGithubUrl(repo, worktree))}</div>
     </div>`
 }
 
-// Returns the worktree card icons, with the new-window icon when the shown page can open in its own window.
-function worktreeActions() {
-  return canDetach(location.hash) ? [...WORKTREE_ACTIONS, DETACH_ACTION] : WORKTREE_ACTIONS
+// Returns the GitHub `owner/name` of `repo`, or its local `org/repo` when the reply has none.
+function githubOwnerName(repo) {
+  return stringOrNull(repo.github) ?? `${repo.org}/${repo.repo}`
+}
+
+// Returns the GitHub page of `worktree` of `repo`: the PR of its branch in any state, else its open PR, else the repo.
+function worktreeGithubUrl(repo, worktree) {
+  if (worktreePrUrl?.path === worktree.path && worktreePrUrl.url !== null) return worktreePrUrl.url
+
+  const pr = worktreePr(repo, worktree)
+  if (pr !== undefined) return pr.url
+
+  return `https://github.com/${encodePath(githubOwnerName(repo))}`
 }
 
 // Returns the open PR of `repo` on the branch of `worktree`, or undefined.
@@ -2403,25 +1969,13 @@ function worktreePr(repo, worktree) {
   return worktreePrs.prs?.find((pr) => pr.branch === worktree.branch)
 }
 
-// Returns the worktree card bell icon that dismisses `notification`.
-function dismissAction(notification) {
-  return { action: 'dismiss', title: `New commits or comments on PR #${notification.number}. Dismiss (x)`, icon: MARK_ICONS.bell }
-}
-
-// Returns the row of `pr` as the PRs page shows it, with its chips, the review and branch refresh actions and the worktree actions.
-// The dismiss action comes first while `worktree` has a notification.
-// A spinner replaces the branch refresh action while the branch of `worktree` refreshes.
+// Returns the row of `pr` as the PRs page shows it, with its chips and its GitHub link.
 function worktreePrHtml(repo, worktree, pr) {
-  const notification = worktreeNotification(worktree.path)
-  const dismiss = notification === undefined ? '' : actionButtons([dismissAction(notification)])
-  const refresh = branchRefreshes.has(worktree.path) ? BRANCH_REFRESH_SPINNER : actionButtons([REFRESH_BRANCH_ACTION])
-  const buttons = `${dismiss}${actionButtons([REVIEW_ACTION])}${refresh}${actionButtons(worktreeActions())}`
-
   return `
-    <div class="row pr">${prBodyHtml(pr, prMarker(repo, pr, worktree))}
+    <div class="row pr">${prBodyHtml(pr, prMarker(worktree))}
       <div class="foot">
         <div class="pr-chips">${prChips(repo, pr, worktree)}</div>
-        <div class="actions">${buttons}</div>
+        <div class="actions">${githubLinkHtml(pr.url)}</div>
       </div>
     </div>`
 }
@@ -2463,41 +2017,15 @@ function pageCardHtml(path, found) {
   return missingWorktreeCardHtml(path ?? '')
 }
 
-// Returns true when the worktree at `path` can show the GitHub item: in the app, on a configured main or linked checkout.
-function hasGithubItem(path) {
-  return window.__TAURI__ !== undefined && (findWorktree(path) !== null || findRepo(path) !== undefined)
-}
-
-// Returns true when the bar of the worktree at `path` shows the GitHub item: it has one and this window opened it.
-function showsGithubItem(path) {
-  return hasGithubItem(path) && githubItems.has(path)
-}
-
-// Returns true when the worktree at `path` has a terminal tab.
-function hasTerminalTabs(path) {
-  return (worktreeTerms.get(path)?.tabs.length ?? 0) > 0
-}
-
-// Returns the hash of the first session item of the worktree that `route` enters from another page, or null.
-// Returns null when `terminalEntry` names the worktree.
+// Returns the hash of the first session item of the worktree that `route` shows, or null when it has no session.
 function sessionEntry(route) {
-  if (route.kind !== 'worktree' || route.path === terminalEntry) return null
-  if (routePage(parseRoute(shownHash)) === route.path) return null
+  if (route.kind !== 'worktree') return null
 
   const first = sessionsOf(route.path)[0]
   return first === undefined ? null : sessionHref(first)
 }
 
-// Goes to the Terminal item of the worktree at `path`, unless the route shows it.
-function enterTerminalItem(path) {
-  const route = parseRoute(location.hash)
-  if (route.kind === 'worktree' && route.path === path) return
-
-  terminalEntry = path
-  location.hash = worktreeHash(path)
-}
-
-// Returns the items of the bar of the worktree at `path`: the GitHub item when it shows, the Terminal item when `path` has terminal tabs, then one item per session of `path`, then `selected` when `path` lacks it.
+// Returns the items of the bar of the worktree at `path`: one item per session of `path`, then `selected` when `path` lacks it.
 // Returns only the item of `selected` when `path` is null.
 function barItems(path, selected) {
   if (path === null) return [{ hash: sessionHref(selected), session: selected }]
@@ -2505,26 +2033,13 @@ function barItems(path, selected) {
   const sessions = sessionsOf(path)
   if (selected !== null && !sessions.some((session) => session.dir === selected.dir)) sessions.push(selected)
 
-  const terminal = hasTerminalTabs(path) ? [{ hash: worktreeHash(path), session: null }] : []
-  const github = showsGithubItem(path) ? [{ hash: githubHash(path), session: null, github: true }] : []
-  return [...github, ...terminal, ...sessions.map((session) => ({ hash: sessionHref(session), session }))]
+  return sessions.map((session) => ({ hash: sessionHref(session), session }))
 }
 
-// Returns true when `item` is the current bar item: the GitHub item when `github` is true, else the item of `selected`.
-function isCurrentItem(item, selected, github) {
-  if (item.github) return github
-  return !github && item.session?.dir === selected?.dir
-}
-
-// Returns the bar of the worktree at `path`: one link per item, with the GitHub item as the current page when `github` is true, else the item of `selected`.
-// The `▣` of the Terminal item takes the color of the worktree state.
-function worktreeBarHtml(path, selected, github) {
-  return barItems(path, selected).map((item) => {
-    const { hash, session } = item
-    const current = isCurrentItem(item, selected, github) ? ' aria-current="page"' : ''
-    if (item.github) return `<a class="bar-item" href="${escape(hash)}"${current}><svg viewBox="0 0 16 16" aria-hidden="true">${ACTION_ICONS.github}</svg> GitHub</a>`
-    if (session === null) return `<a class="bar-item" href="${escape(hash)}"${current}>${termMarkHtml(worktreeState(path), '▣')} Terminal</a>`
-
+// Returns the bar of the worktree at `path`: one link per item, with the item of `selected` as the current page.
+function worktreeBarHtml(path, selected) {
+  return barItems(path, selected).map(({ hash, session }) => {
+    const current = session.dir === selected?.dir ? ' aria-current="page"' : ''
     const tone = tint(session)
     return `
       <a class="bar-item${tone === '' ? '' : ` ${tone}`}" href="${escape(hash)}"${current}>
@@ -2535,22 +2050,6 @@ function worktreeBarHtml(path, selected, github) {
   }).join('')
 }
 
-// Returns the tab strip of `terms`: one tab per terminal with its close button, then the `+` button. Tab `renamingId` shows its name in a text field.
-// A tab in attention or idle shows a dot of its state before its name.
-function termTabsHtml(terms, renamingId) {
-  const dotHtml = (tab) => tab.state === 'busy' ? '' : `<span class="term-dot term-${tab.state}" title="${TERM_STATES[tab.state]}">●</span>`
-  const nameHtml = (tab) => tab.id === renamingId
-    ? `<input class="term-rename" id="term-rename" value="${escape(tabTitle(tab))}" aria-label="Tab name" spellcheck="false">`
-    : `<button type="button" class="term-name" data-term="select" data-tab="${tab.id}" aria-pressed="${tab.id === terms.active}">${dotHtml(tab)}${escape(tabTitle(tab))}</button>`
-
-  const tabs = (terms?.tabs ?? []).map((tab) => `
-    <span class="term-tab${tab.failed !== null ? ' failed' : ''}">
-      ${nameHtml(tab)}
-      <button type="button" class="term-close" data-term="close" data-tab="${tab.id}" title="Close ${escape(tabTitle(tab))}">×</button>
-    </span>`)
-  return `${tabs.join('')}<button type="button" class="term-add" data-term="add" title="Open a shell (t)">+</button>`
-}
-
 // Writes `html` into the element `id` when it differs from the part `key` of the worktree page.
 function updateWorktreePart(key, id, html) {
   if (worktreeView[key] === html) return
@@ -2559,55 +2058,37 @@ function updateWorktreePart(key, id, html) {
   worktreeView[key] = html
 }
 
-// Renders the worktree page of `path` with `session` and its `file` selected, or the GitHub item when `github` is true, or the Terminal item when `session` is null, or only the reason for an unlisted `path` with no tabs and no sessions.// A null `path` renders the page of `session` alone.
-function renderWorktreePage(path, session, file, github = false) {
+// Renders the worktree page of `path` with `session` and its `file` selected, or the `no sessions` line when `session` is null, or only the reason for an unlisted `path` with no sessions.
+// A null `path` renders the page of `session` alone.
+function renderWorktreePage(path, session, file) {
   const found = findWorktree(path)
-  const terms = worktreeTerms.get(path)
-  const hasTabs = (terms?.tabs.length ?? 0) > 0
-  if (found === null && !hasTabs && sessionsOf(path).length === 0 && session === null) {
-    parkWorktreeTerminal()
+  if (found === null && sessionsOf(path).length === 0 && session === null) {
     $('page').innerHTML = `<div class="column"><p>${missingWorktreeHtml()}</p></div>`
     return
   }
 
   if (found !== null && worktreePrs?.path !== found.repo.path) loadWorktreePrs(found.repo.path)
+  if (found !== null && worktreePrUrl?.path !== found.worktree.path) loadWorktreePrUrl(found.worktree.path)
 
-  const item = github ? GITHUB_ITEM : session?.dir ?? null
+  const item = session?.dir ?? null
   if (worktreeView.el !== $('page').firstElementChild || worktreeView.path !== path || worktreeView.item !== item) {
     buildWorktreePage(path, item)
   }
 
   updateWorktreePart('card', 'worktree-card', pageCardHtml(path, found))
-  updateWorktreePart('bar', 'worktree-bar', worktreeBarHtml(path, session, github))
+  updateWorktreePart('bar', 'worktree-bar', worktreeBarHtml(path, session))
 
   if (session !== null) return renderSessionContent(session, file)
-  if (github) return renderGithubTab(path)
-
-  if (renaming !== null && !terms?.tabs.some((tab) => tab.id === renaming.id)) renaming = null
-  const tabs = found === null && !hasTabs ? missingWorktreeHtml() : termTabsHtml(terms, renaming?.id)
-  if (renaming === null || $('term-rename') === null) updateWorktreePart('tabs', 'term-tabs', tabs)
-  showWorktreeTerminal(path)
-  if (activeWorktreeTerminal(path) === undefined) worktreeView.el.classList.remove('zoomed')
 }
 
-// Replaces `#page` with the worktree page of `path`, which shows the session whose dir is `item`, the GitHub item when `item` is `GITHUB_ITEM`, or the terminal tabs when `item` is null.
+// Replaces `#page` with the worktree page of `path`, which shows the session whose dir is `item`, or the `no sessions` line when `item` is null.
 function buildWorktreePage(path, item) {
-  parkWorktreeTerminal()
   $('page').innerHTML = worktreePageHtml(item)
 
   const page = $('page').firstElementChild
-  $('worktree-card').addEventListener('click', onWorktreeCardAction)
-  $('worktree-bar').addEventListener('click', onBarItemClick)
-  worktreeView = { path, el: page, item, card: '', bar: '', tabs: '' }
+  worktreeView = { path, el: page, item, card: '', bar: '' }
 
-  if (item === GITHUB_ITEM) return
-
-  if (item === null) {
-    $('term-tabs').addEventListener('click', onTermTabsClick)
-    $('term-tabs').addEventListener('keydown', onRenameKey)
-    $('term-tabs').addEventListener('focusout', onRenameBlur)
-    return
-  }
+  if (item === null) return
 
   resizeSessionPage(page)
   $('session-card').addEventListener('click', onCardAction)
@@ -2620,7 +2101,7 @@ function buildWorktreePage(path, item) {
   lastView = { key: null, path: null, text: null, version: null }
 }
 
-// Returns the markup of the worktree page that shows `item`: the card and the bar, then the terminal tabs when `item` is null, the GitHub view when `item` is `GITHUB_ITEM`, else the session strip, the timeline, the splitter and the viewer.
+// Returns the markup of the worktree page that shows `item`: the card and the bar, then the `no sessions` line when `item` is null, else the session strip, the timeline, the splitter and the viewer.
 function worktreePageHtml(item) {
   const head = `
         <div class="session-bar" id="worktree-card"></div>
@@ -2628,20 +2109,8 @@ function worktreePageHtml(item) {
 
   if (item === null) {
     return `
-      <div class="session-page terminal-item">${head}
-        <section class="viewer">
-          <div class="term-tabs" id="term-tabs"></div>
-          <div class="term-view" id="term-view"></div>
-        </section>
-      </div>`
-  }
-
-  if (item === GITHUB_ITEM) {
-    return `
-      <div class="session-page github-item">${head}
-        <section class="viewer">
-          <div class="github-view" id="github-view"></div>
-        </section>
+      <div class="session-page no-session">${head}
+        <p class="empty">no sessions</p>
       </div>`
   }
 
@@ -2676,22 +2145,8 @@ function repoSessions(repo) {
     .filter((session) => session.stage !== 'done')
 }
 
-// Returns the state of the terminal tabs of the main checkout of `repo` and of its linked worktrees: `attention`, else `busy`, else `idle`. Returns null without tabs.
-function repoTerminalState(repo) {
-  const states = repoPaths(repo).map((path) => worktreeState(path))
-  if (states.includes('attention')) return 'attention'
-  if (states.includes('busy')) return 'busy'
-  if (states.includes('idle')) return 'idle'
-  return null
-}
-
-// Returns the number of terminal tabs of the main checkout of `repo` and of its linked worktrees.
-function repoTerminalCount(repo) {
-  return repoPaths(repo).reduce((count, path) => count + (worktreeTerms.get(path)?.tabs.length ?? 0), 0)
-}
-
-// Returns the counts of the tile of `repo` with the PR count `prs`: its PRs, its worktrees, then its sessions and its terminals, each after its mark.
-// A mark takes the color of its most urgent state, or the muted color without sessions or tabs.
+// Returns the counts of the tile of `repo` with the PR count `prs`: its PRs, its worktrees, then its sessions after their mark.
+// The mark takes the color of the most urgent session state, or the muted color without sessions.
 function repoCountsHtml(repo, prs) {
   const sessions = repoSessions(repo)
   const session = sessionsState(sessions)
@@ -2700,24 +2155,17 @@ function repoCountsHtml(repo, prs) {
     ? markHtml('none', 'No sessions', MARK_ICONS.session)
     : markHtml(`session-${session}`, `Sessions ${SESSION_STATES[session]}: ${list}`, MARK_ICONS.session)
 
-  const term = repoTerminalState(repo)
-  const termMark = term === null
-    ? markHtml('none', 'No terminals', MARK_ICONS.terminal)
-    : markHtml(`term-${term}`, `Terminal: ${TERM_STATES[term]}`, MARK_ICONS.terminal)
-
   return `
       <div class="counts">
         <span class="count">${prs === null ? '– PRs' : countText(prs, 'PR')}</span>
         <span class="count">${countText(repo.worktrees.length, 'worktree')}</span>
         <span class="count">${sessionMark}${countText(sessions.length, 'session')}</span>
-        <span class="count">${termMark}${countText(repoTerminalCount(repo), 'terminal')}</span>
       </div>`
 }
 
 // Returns the tile of `repo`: its config name, else its GitHub name, else its repo name, its `org/repo` key, and the error of a repo that has one.
 // The orange bell follows the name while the repo has notifications.
-// A repo without an error also shows its buttons, its version, its counts and the error of its GitHub data.
-// A spinner replaces the refresh button while the repo refreshes.
+// A repo without an error also shows its version, its counts and the error of its GitHub data.
 function repoTileHtml(repo) {
   const github = repoGithub.get(repo.path) ?? githubData(null)
   const path = escape(repo.path)
@@ -2739,15 +2187,10 @@ function repoTileHtml(repo) {
 
   const version = github.version === null ? '' : `<div class="version">${escape(github.version)}</div>`
   const error = github.error === null ? '' : `<div class="config-error">${escape(github.error)}</div>`
-  const buttons = github.refreshing
-    ? `${REFRESH_SPINNER}${actionButtons(TILE_ACTIONS.filter((entry) => entry.action !== 'refresh'))}`
-    : actionButtons(TILE_ACTIONS)
 
   return `
     <div class="repo-tile" data-path="${path}">
-      <div class="tile-head">${name}
-        <div class="actions">${buttons}</div>
-      </div>${version}${repoCountsHtml(repo, github.prs)}${error}
+      <div class="tile-head">${name}</div>${version}${repoCountsHtml(repo, github.prs)}${error}
     </div>`
 }
 
@@ -2791,8 +2234,7 @@ function renderDashboard() {
   dashboardView.tiles = html
 }
 
-// Runs the action of the clicked tile button, or opens the PRs page of the clicked tile, in its own window on Cmd+click in the app.
-// A click on the tile of a repo with an error does nothing.
+// Opens the PRs page of the clicked tile. A click on the tile of a repo with an error does nothing.
 function onDashboardClick(event) {
   const tile = event.target.closest('.repo-tile')
   if (!tile) return
@@ -2800,186 +2242,7 @@ function onDashboardClick(event) {
   const path = tile.dataset.path
   if (findRepo(path)?.error !== null) return
 
-  const button = event.target.closest('button[data-action]')
-  if (button?.dataset.action === 'refresh') return refreshRepoGithub(path)
-  if (button?.dataset.action === 'new-worktree') return createWorktree(path)
-  if (button) return
-
-  if (event.metaKey && window.__TAURI__ !== undefined) return openWindow(prsHash(path))
   location.hash = prsHash(path)
-}
-
-// Fetches the GitHub URL of the worktree at `path` when the page has none for it, writes the fetch state in the placeholder, and shows the GitHub view once the URL is known.
-function renderGithubTab(path) {
-  if (!hasGithubItem(path)) return
-  if (githubTab.path !== path) fetchGithubUrl(path)
-
-  const text = githubTab.loading ? 'loading…' : githubTab.error ?? ''
-  if ($('github-view').textContent !== text) $('github-view').textContent = text
-
-  if (githubTab.url === null) hideGithubView()
-  else showGithubView()
-}
-
-// Fetches the GitHub URL of the worktree at `path` into `githubTab`, then renders. A later fetch drops the reply.
-async function fetchGithubUrl(path) {
-  const seq = githubTab.seq + 1
-  githubTab = { path, url: null, error: null, loading: true, seq }
-
-  let reply
-  try {
-    const { url, error } = JSON.parse(await fetchText(`api/github?path=${encodeURIComponent(path)}`))
-    reply = { url: stringOrNull(url), error: stringOrNull(error) }
-  } catch (err) {
-    reply = { url: null, error: err.message }
-  }
-  if (githubTab.seq !== seq) return
-
-  Object.assign(githubTab, reply, { loading: false })
-  render()
-}
-
-// Returns true while the jump pop-up, the GitHub pop-up, the modal or the shortcuts help shows.
-function githubOverlayOpen() {
-  return GITHUB_OVERLAYS.some((id) => $(id).open)
-}
-
-// Returns true when the route and the page show the GitHub item of the worktree at `githubTab.path`.
-function githubItemShows() {
-  const route = parseRoute(location.hash)
-  if (route.kind !== 'github' || route.path !== githubTab.path) return false
-
-  return worktreeView.el === $('page').firstElementChild && worktreeView.item === GITHUB_ITEM && worktreeView.path === route.path
-}
-
-// Returns true when the route and the page show the PR page of `prPageView`.
-function prPageShows() {
-  const route = parseRoute(location.hash)
-  if (route.kind !== 'pr' || route.path !== prPageView.path || route.number !== prPageView.number) return false
-
-  return prPageView.el !== null && prPageView.el === $('page').firstElementChild
-}
-
-// Returns true when `route` shows a GitHub view: the GitHub item of a worktree that has one, or a PR page in the app.
-function routeShowsGithub(route) {
-  return (route.kind === 'github' && hasGithubItem(route.path)) || (route.kind === 'pr' && window.__TAURI__ !== undefined)
-}
-
-// Returns the PR that the shown PR page shows in the GitHub view of the app, or undefined when the page lacks the PR or the show failed.
-function prPageViewPr() {
-  if (window.__TAURI__ === undefined || prPageView.error !== null || !prPageShows()) return undefined
-  return prPagePr(prPageView)
-}
-
-// Returns the GitHub view the page shows as `{ view, path, url, fail }`, where `fail` takes the error of a failed show.
-// Returns the worktree view of the PR of a PR page with the key `pr:{path}#{number}`, the worktree view on the GitHub item of `githubTab` with its URL, or else null.
-function githubTarget() {
-  const pr = prPageViewPr()
-  if (pr !== undefined) {
-    const shown = prPageView
-    return { view: 'worktree', path: `pr:${shown.path}#${shown.number}`, url: pr.url, fail: (err) => failPrView(shown, err) }
-  }
-
-  if (githubTab.url === null || !githubItemShows()) return null
-
-  const { path, url, seq } = githubTab
-  return { view: 'worktree', path, url, fail: (err) => failGithubView(seq, err) }
-}
-
-// Runs `step` once the GitHub view commands queued before it settle, and returns its promise.
-function queueGithub(step) {
-  const run = githubQueue.then(step)
-  githubQueue = run.catch(() => {})
-  return run
-}
-
-// Shows the GitHub view of `githubTarget()` over its placeholder, or moves it there when the placeholder or the viewport moved, or zooms it when its zoom changed, or loads its page when its key changed.
-// Sends the placeholder bounds in viewport coordinates, the viewport height and the zoom.
-// Does nothing when the page shows no GitHub view or a pop-up shows.
-function showGithubView() {
-  const target = githubTarget()
-  if (target === null || githubOverlayOpen()) return
-
-  const rect = $('github-view').getBoundingClientRect()
-  const bounds = { x: rect.left, y: rect.top, width: rect.width, height: rect.height, viewportHeight: window.innerHeight, zoom: githubZoom }
-  const same = githubView.view === target.view && githubView.path === target.path
-  if (githubView.shown && same && JSON.stringify(bounds) === JSON.stringify(githubView.bounds)) return
-
-  const { view, path, url, fail } = target
-  githubView = { view, path, shown: true, bounds }
-  queueGithub(() => window.__TAURI__.core.invoke('github_view_show', { view, path, url, ...bounds })).catch(fail)
-}
-
-// Hides the GitHub view that the page asked to show.
-function hideGithubView() {
-  if (!githubView.shown) return
-
-  const { view } = githubView
-  githubView.shown = false
-  queueGithub(() => window.__TAURI__.core.invoke('github_view_hide', { view })).catch((err) => tell(String(err)))
-}
-
-// Writes `err` in the placeholder of the GitHub item and hides the view, unless a later fetch started.
-function failGithubView(seq, err) {
-  if (githubTab.seq !== seq) return
-
-  githubTab.url = null
-  githubTab.error = String(err)
-  render()
-}
-
-// Writes `err` in the placeholder of the PR page `shown` and hides its GitHub view, unless another PR page was built since.
-function failPrView(shown, err) {
-  if (prPageView !== shown) return
-
-  shown.error = String(err)
-  render()
-}
-
-// Opens the worktree in the tool of the clicked card button, in its own window, in a new review tab, or lazygit in a new tab, or the Terminal item with a lazygit tab when a session item shows.
-// Goes to the GitHub item on Cmd+click of the GitHub button. Refreshes the branch for the Refresh branch button. Dismisses the notification for the red-dot button.
-function onWorktreeCardAction(event) {
-  const button = event.target.closest('button[data-action]')
-  if (!button) return
-
-  const path = worktreeView.path
-  if (button.dataset.action === 'github' && event.metaKey && hasGithubItem(path)) location.hash = githubHash(path)
-  else if (button.dataset.action === 'detach') detachWorktree()
-  else if (button.dataset.action === 'refresh-branch') refreshBranch(path)
-  else if (button.dataset.action === 'dismiss') dismissNotification(path)
-  else if (button.dataset.action === 'review' && worktreeView.item === null) startReview(path)
-  else if (button.dataset.action === 'review') confirmDiscard(() => startReview(path))
-  else if (button.dataset.action !== 'lazygit') openWorktreeTool(path, button.dataset.action)
-  else if (worktreeView.item === null) openWorktreeTerminal(path, 'lazygit')
-  else confirmDiscard(() => openWorktree(path, 'lazygit'))
-}
-
-// Opens a shell, or selects or closes a tab, for the clicked button of the tab strip.
-function onTermTabsClick(event) {
-  const button = event.target.closest('button[data-term]')
-  if (!button) return
-
-  const path = worktreeView.path
-  const id = Number(button.dataset.tab)
-  if (button.dataset.term === 'add') openWorktreeTerminal(path, 'shell')
-  else if (button.dataset.term === 'select') selectWorktreeTerminal(path, id)
-  else if (button.dataset.term === 'close') closeWorktreeTerminal(path, id)
-}
-
-// Saves the edited tab name on `Enter` and drops it on `Escape`. Keeps every key in the text field from the board shortcuts.
-function onRenameKey(event) {
-  if (event.target.id !== 'term-rename') return
-
-  event.stopPropagation()
-  if (event.key === 'Enter' || event.key === 'Escape') {
-    event.preventDefault()
-    endRename(event.key === 'Enter')
-  }
-}
-
-// Saves the edited tab name when the text field loses the focus.
-function onRenameBlur(event) {
-  if (event.target.id === 'term-rename') endRename(true)
 }
 
 // Returns the configured checkout whose main checkout is at `path`, or undefined.
@@ -3042,7 +2305,7 @@ function shownKeys() {
   return [...shownWorktrees().map((worktree) => worktree.path), ...shownPrs().map((pr) => pr.number)]
 }
 
-// Returns the row of `worktree`, outlined when `selected`: its title and line counts, its short path, its branch; its chip, marks and icons.
+// Returns the row of `worktree`, outlined when `selected`: its title and line counts, its short path, its branch; its chip and marks.
 function wipRowHtml(worktree, selected) {
   const stats = worktreeStatsOf(worktree.path)
   const counted = Number.isInteger(stats?.additions) && Number.isInteger(stats?.deletions)
@@ -3059,14 +2322,8 @@ function wipRowHtml(worktree, selected) {
       </div>
       <div class="foot">
         <div class="pr-chips"><span class="pr-chip wip">in progress</span>${worktreeMarksHtml(worktree)}</div>
-        <div class="actions">${actionButtons(WIP_ACTIONS, ` data-path="${path}"`)}</div>
       </div>
     </div>`
-}
-
-// Returns the key of `pr` of the main checkout at `path` in `prBusy`.
-function prBusyKey(path, pr) {
-  return `${path}#${pr.number}`
 }
 
 // Returns the hover text of the review state of `pr`: each reviewer with the state of their latest review.
@@ -3095,15 +2352,10 @@ function prChips(repo, pr, worktree) {
   return chips.join('')
 }
 
-// Returns the path line of `pr` in `repo`: the state of its checkout or refresh while one runs, else the short path of `worktree`, else nothing.
-function prMarker(repo, pr, worktree) {
-  const key = prBusyKey(repo.path, pr)
-  const line = (text) => `<span class="label path"><span class="marker">${text}</span></span>`
-
-  if (prBusy.has(key)) return line('checking out…')
-  if (prRefreshing.has(key)) return line('refreshing…')
-  if (worktree !== undefined) return line(escape(shortPath(worktree.path)))
-  return ''
+// Returns the path line of a PR: the short path of `worktree`, or nothing without it.
+function prMarker(worktree) {
+  if (worktree === undefined) return ''
+  return `<span class="label path"><span class="marker">${escape(shortPath(worktree.path))}</span></span>`
 }
 
 // Returns the branches of `pr`, such as `main ← feature-01`, or only its branch when its target is unknown.
@@ -3144,41 +2396,32 @@ function markHtml(tone, title, icon) {
   return `<span class="pr-mark ${tone}" title="${escape(title)}"><svg viewBox="0 0 16 16" aria-hidden="true">${icon}</svg></span>`
 }
 
-// Returns the terminal mark and the session mark of `worktree`, each in the color of its state, or nothing for a mark without tabs or sessions.
+// Returns the session mark of `worktree` in the color of its state, or nothing without sessions.
 function worktreeMarksHtml(worktree) {
   if (worktree === undefined) return ''
 
-  const marks = []
-  const term = worktreeState(worktree.path)
-  if (term !== null) marks.push(markHtml(`term-${term}`, `Terminal: ${TERM_STATES[term]}`, MARK_ICONS.terminal))
-
   const sessions = sessionsOf(worktree.path)
   const state = sessionsState(sessions)
-  if (state !== null) {
-    const list = sessions.map((session) => `${session.id} ${session.stage ?? 'unknown'}`).join(', ')
-    marks.push(markHtml(`session-${state}`, `Sessions ${SESSION_STATES[state]}: ${list}`, MARK_ICONS.session))
-  }
+  if (state === null) return ''
 
-  return marks.join('')
+  const list = sessions.map((session) => `${session.id} ${session.stage ?? 'unknown'}`).join(', ')
+  return markHtml(`session-${state}`, `Sessions ${SESSION_STATES[state]}: ${list}`, MARK_ICONS.session)
 }
 
-// Returns the row of `pr` in `repo`, outlined when `selected`: its body with the checkout or refresh state or worktree marker; chips, marks and icons.
+// Returns the row of `pr` in `repo`, outlined when `selected`: its body with the worktree marker; chips, marks and its GitHub link.
 function prRowHtml(repo, pr, selected) {
   const worktree = prWorktree(repo, pr)
-  const key = prBusyKey(repo.path, pr)
-  const busy = prBusy.has(key) || prRefreshing.has(key)
-  const number = escape(pr.number)
 
   return `
-    <div class="row pr${selected ? ' selected' : ''}${busy ? ' busy' : ''}" data-number="${number}">${prBodyHtml(pr, prMarker(repo, pr, worktree))}
+    <div class="row pr${selected ? ' selected' : ''}" data-number="${escape(pr.number)}">${prBodyHtml(pr, prMarker(worktree))}
       <div class="foot">
         <div class="pr-chips">${prChips(repo, pr, worktree)}${worktreeMarksHtml(worktree)}</div>
-        <div class="actions">${actionButtons(PR_ACTIONS, ` data-number="${number}"`)}</div>
+        <div class="actions">${githubLinkHtml(pr.url)}</div>
       </div>
     </div>`
 }
 
-// Returns the card of the PRs page of `repo`: its name, its short path, the count of the shown list, whether a fresh list loads, and its actions.
+// Returns the card of the PRs page of `repo`: its name, its short path, the count of the shown list and whether a fresh list loads.
 function prCardHtml(repo) {
   const shown = prsState !== null && !prsState.loading && (prsState.error === null || prsState.prs.length > 0)
   const count = shown ? prsState.prs.length : 0
@@ -3194,14 +2437,7 @@ function prCardHtml(repo) {
         <div class="path">${escape(shortPath(repo.path))}</div>
       </div>
       <div class="facts">${facts.join('')}</div>
-      <div class="actions">${actionButtons(PRS_CARD_ACTIONS)}</div>
     </div>`
-}
-
-// Creates a worktree for the clicked card button of the PRs page.
-function onPrCardAction(event) {
-  const button = event.target.closest('button[data-action]')
-  if (button?.dataset.action === 'new-worktree') createWorktree(prsView.path)
 }
 
 // Returns the list of the PRs page of `repo`: loading, or the error, then one row per shown worktree without a PR, then one row per shown PR.
@@ -3255,7 +2491,6 @@ function renderPrsPage(path) {
     $('pr-filter').value = prFilter
     $('pr-filter').addEventListener('input', onPrFilter)
     $('pr-list').addEventListener('click', onPrListClick)
-    $('pr-card').addEventListener('click', onPrCardAction)
     prsView = { path, el: $('page').firstElementChild, card: '', list: '' }
   }
 
@@ -3281,21 +2516,9 @@ function shownPr(number) {
   return shownPrs().find((pr) => pr.number === number)
 }
 
-// Runs the action of the clicked icon, or selects the clicked row and opens its worktree page, or the PR page of a PR no worktree holds.
-// Cmd+click on a row opens that page in a new window in the app, and only selects the row in a browser.
+// Selects the clicked row and opens its page. A click on a GitHub link leaves the row alone.
 function onPrListClick(event) {
-  const button = event.target.closest('button[data-action]')
-  if (button?.dataset.path !== undefined) {
-    const worktree = shownWorktree(button.dataset.path)
-    if (worktree !== undefined) runWipAction(prsView.path, worktree.path, button.dataset.action)
-    return
-  }
-
-  if (button) {
-    const pr = shownPr(Number(button.dataset.number))
-    if (pr !== undefined) runPrAction(prsView.path, pr, button.dataset.action)
-    return
-  }
+  if (event.target.closest('a')) return
 
   const wipRow = event.target.closest('.row.wip')
   const row = wipRow ?? event.target.closest('.row.pr')
@@ -3303,21 +2526,25 @@ function onPrListClick(event) {
 
   selectedItem = wipRow ? wipRow.dataset.path : Number(row.dataset.number)
   renderPrsPage(prsView.path)
-
-  if (event.metaKey) return openRowInWindow(wipRow, selectedItem)
-  if (wipRow) return runWipAction(prsView.path, selectedItem, 'worktree')
-
-  const pr = shownPr(selectedItem)
-  if (pr !== undefined) runPrAction(prsView.path, pr, 'page')
+  openSelectedRow(prsView.path)
 }
 
-// Opens the worktree or PR `key` of the shown PRs page in a new window. Does nothing outside the app.
-function openRowInWindow(wipRow, key) {
-  if (window.__TAURI__ === undefined) return
-  if (wipRow) return runWipAction(prsView.path, key, 'window')
+// Opens the page of the selected row of the PRs page of the main checkout at `path` and returns true, or returns false without a selected row.
+// A worktree row and a checked-out PR open their worktree page, and any other PR its PR page.
+function openSelectedRow(path) {
+  const worktree = shownWorktree(selectedItem)
+  if (worktree !== undefined) {
+    location.hash = worktreeHash(worktree.path)
+    return true
+  }
 
-  const pr = shownPr(key)
-  if (pr !== undefined) runPrAction(prsView.path, pr, 'window')
+  const pr = shownPr(selectedItem)
+  if (pr === undefined) return false
+
+  const repo = findRepo(path)
+  const holder = repo === undefined ? undefined : prWorktree(repo, pr)
+  location.hash = holder === undefined ? prHash(path, pr.number) : worktreeHash(holder.path)
+  return true
 }
 
 // Moves the selection by `step` shown rows and stops at the first and last rows.
@@ -3341,22 +2568,22 @@ function prPagePr(route) {
   return worktreePrs.prs?.find((pr) => pr.number === route.number)
 }
 
-// Returns the path of the worktree that holds the PR of the PR page `route`, or null while none does or the PR page checks the PR out.
+// Returns the path of the worktree that holds the PR of the PR page `route`, or null while none does.
 function prPageHolder(route) {
   const repo = findRepo(route.path)
   const pr = prPagePr(route)
-  if (repo === undefined || pr === undefined || prPageCheckouts.has(prBusyKey(route.path, pr))) return null
+  if (repo === undefined || pr === undefined) return null
 
   return prWorktree(repo, pr)?.path ?? null
 }
 
-// Returns the card of the PR page of `pr` in `repo`: the row of `pr` as the PRs page shows it, with the PR page icons.
+// Returns the card of the PR page of `pr` in `repo`: the row of `pr` as the PRs page shows it, with its GitHub link.
 function prPageCardHtml(repo, pr) {
   return `
-    <div class="row pr">${prBodyHtml(pr, prMarker(repo, pr, undefined))}
+    <div class="row pr">${prBodyHtml(pr, '')}
       <div class="foot">
         <div class="pr-chips">${prChips(repo, pr, undefined)}</div>
-        <div class="actions">${actionButtons(PR_PAGE_ACTIONS)}</div>
+        <div class="actions">${githubLinkHtml(pr.url)}</div>
       </div>
     </div>`
 }
@@ -3367,15 +2594,9 @@ function missingPrHtml(number) {
   return `<span class="empty">PR #${escape(number)} is not open.</span>`
 }
 
-// Returns the bar of the PR page of PR `number` of the main checkout at `path`: its GitHub item as the current page.
-function prPageBarHtml(path, number) {
-  return `<a class="bar-item" href="${escape(prHash(path, number))}" aria-current="page"><svg viewBox="0 0 16 16" aria-hidden="true">${ACTION_ICONS.github}</svg> GitHub</a>`
-}
-
-// Returns the placeholder of the GitHub view of the PR page of `pr`: the error of its last show or nothing in the app, a link to the PR in a browser, or nothing without `pr`.
-function prPageViewHtml(pr) {
+// Returns the link to `pr` below the card of its PR page, or nothing without `pr`.
+function prPageLinkHtml(pr) {
   if (pr === undefined) return ''
-  if (window.__TAURI__ !== undefined) return escape(prPageView.error ?? '')
   return `<a href="${escape(pr.url)}" target="_blank" rel="noopener">Open PR #${escape(pr.number)} on GitHub</a>`
 }
 
@@ -3387,26 +2608,21 @@ function updatePrPagePart(key, id, html) {
   prPageView[key] = html
 }
 
-// Replaces `#page` with the PR page of PR `number` of the main checkout at `path`: the card, the bar and the placeholder of the GitHub view.
+// Replaces `#page` with the PR page of PR `number` of the main checkout at `path`: the card and the link to the PR.
 function buildPrPage(path, number) {
   $('page').innerHTML = `
-    <div class="session-page github-item">
+    <div class="session-page pr-page">
       <div class="session-bar" id="pr-page-card"></div>
-      <nav class="worktree-bar" id="pr-page-bar"></nav>
-      <section class="viewer">
-        <div class="github-view" id="github-view"></div>
-      </section>
+      <p class="pr-link" id="pr-page-link"></p>
     </div>`
-  $('pr-page-card').addEventListener('click', onPrPageCardAction)
-  prPageView = { path, number, el: $('page').firstElementChild, card: '', bar: '', view: '', error: null }
+  prPageView = { path, number, el: $('page').firstElementChild, card: '', link: '' }
 }
 
-// Renders the PR page `route`: the card of its PR, the bar with its GitHub item, and the PR in the GitHub view of the app or a link to the PR in a browser.
+// Renders the PR page `route`: the card of its PR and the link to the PR.
 function renderPrPage(route) {
   const { path, number } = route
   const repo = findRepo(path)
   if (repo === undefined) {
-    hideGithubView()
     $('page').innerHTML = `<div class="column"><p>${missingRepoHtml()}</p></div>`
     return
   }
@@ -3419,23 +2635,7 @@ function renderPrPage(route) {
 
   const pr = prPagePr(route)
   updatePrPagePart('card', 'pr-page-card', pr === undefined ? missingPrHtml(number) : prPageCardHtml(repo, pr))
-  updatePrPagePart('bar', 'pr-page-bar', prPageBarHtml(path, number))
-  updatePrPagePart('view', 'github-view', prPageViewHtml(pr))
-
-  if (pr === undefined || prPageView.error !== null) hideGithubView()
-  else showGithubView()
-}
-
-// Runs the PR action of the clicked card button of the PR page, or its check out.
-function onPrPageCardAction(event) {
-  const button = event.target.closest('button[data-action]')
-  if (!button) return
-
-  const pr = prPagePr(prPageView)
-  if (pr === undefined) return
-
-  if (button.dataset.action === 'checkout') checkOutPrPage(prPageView.path, pr)
-  else runPrAction(prPageView.path, pr, button.dataset.action)
+  updatePrPagePart('link', 'pr-page-link', prPageLinkHtml(pr))
 }
 
 function missingScripts() {
@@ -3444,8 +2644,6 @@ function missingScripts() {
   if (typeof DOMPurify === 'undefined') missing.push('purify.min.js not loaded')
   if (typeof hljs === 'undefined') missing.push('highlight.min.js not loaded')
   if (typeof Diff2HtmlUI === 'undefined') missing.push('diff2html-ui-base.min.js not loaded')
-  if (typeof Terminal === 'undefined') missing.push('xterm.js not loaded')
-  if (typeof FitAddon === 'undefined') missing.push('addon-fit.js not loaded')
   return missing
 }
 
@@ -4582,20 +3780,17 @@ async function showFile(session, files, path, seq) {
   if (!sameFile) $('view').scrollTop = 0
 }
 
-// Shows the modal with `message`, and its text field when `input`, above a hidden GitHub view, and resolves with the value of the button that closed it.
-function openModal(message, cancellable, input = false) {
+// Shows the modal with `message`, and resolves with the value of the button that closed it.
+function openModal(message, cancellable) {
   const modal = $('modal')
   $('modal-text').textContent = message
   $('modal-cancel').hidden = !cancellable
-  $('modal-input').hidden = !input
   modal.returnValue = ''
 
   const closed = new Promise((resolve) => {
     modal.addEventListener('close', () => resolve(modal.returnValue), { once: true })
   })
-  hideGithubView()
   modal.showModal()
-  if (input) $('modal-input').focus()
   return closed
 }
 
@@ -4621,26 +3816,6 @@ async function tell(message) {
   await openModal(message, false)
 }
 
-// Shows `message` in the modal with Cancel and Force, and resolves with true on Force.
-async function askForce(message) {
-  $('modal-ok').textContent = 'Force'
-  const answer = await openModal(message, true)
-  $('modal-ok').textContent = 'OK'
-
-  return answer === 'ok'
-}
-
-// Shows the modal with `message` above a text field that holds `value` selected, and resolves with the trimmed text on OK, or null.
-async function askText(message, value = '') {
-  $('modal-input').value = value
-
-  const closed = openModal(message, true, true)
-  $('modal-input').select()
-
-  const answer = await closed
-  return answer === 'ok' ? $('modal-input').value.trim() : null
-}
-
 // Returns the sections of the shortcuts dialog: a heading, then each key with what it does.
 function shortcutsHtml() {
   return SHORTCUTS.map(({ title, rows }) => {
@@ -4652,352 +3827,13 @@ function shortcutsHtml() {
   }).join('')
 }
 
-// Opens the shortcuts dialog above a hidden GitHub view, or closes it when it is open.
+// Opens the shortcuts dialog, or closes it when it is open.
 function toggleShortcuts() {
   const dialog = $('shortcuts')
   if (dialog.open) return dialog.close()
 
   $('shortcuts-list').innerHTML = shortcutsHtml()
-  hideGithubView()
   dialog.showModal()
-}
-
-// Closes the modal with OK on `Enter` in its text field.
-function onModalInputKey(event) {
-  if (event.key !== 'Enter') return
-
-  event.preventDefault()
-  $('modal').close('ok')
-}
-
-// Returns the pop-up rows in config order as `{ path, kind, label, branch, hash, terminals, state }`: each main checkout as a `branch` row, then its linked worktrees as `worktree` rows.
-// `terminals` is true for a `worktree` row with terminal tabs, and `state` is the state of its worktree, or null. A checkout with an error has no rows.
-function jumpRows() {
-  const repos = (reposState?.repos ?? []).filter((repo) => repo.error === null)
-  const terminals = (path) => (worktreeTerms.get(path)?.tabs.length ?? 0) > 0
-
-  return repos.flatMap((repo) => [
-    {
-      path: repo.path,
-      kind: 'branch',
-      label: shortPath(repo.path),
-      branch: repo.branch ?? '',
-      hash: prsHash(repo.path),
-      terminals: false,
-      state: null,
-    },
-    ...repo.worktrees.map((worktree) => ({
-      path: worktree.path,
-      kind: 'worktree',
-      label: shortPath(worktree.path),
-      branch: worktree.branch ?? worktree.head ?? '',
-      hash: worktreeHash(worktree.path),
-      terminals: terminals(worktree.path),
-      state: worktreeState(worktree.path),
-    })),
-  ])
-}
-
-// Returns the pop-up rows that the tab `tab` shows.
-function tabRows(tab) {
-  const rows = jumpRows()
-
-  if (tab === 'branches') return rows.filter((row) => row.kind === 'branch')
-  if (tab === 'worktrees') return rows.filter((row) => row.kind === 'worktree')
-  return rows.filter((row) => row.kind === 'worktree' && row.terminals)
-}
-
-// Returns the rows of the active pop-up tab that hold every word of the filter.
-function shownJumpRows() {
-  const words = filterWords(jump.filter)
-  return tabRows(jump.tab).filter((row) => holdsWords(`${row.label} ${row.path} ${row.branch}`, words))
-}
-
-// Returns the pop-up line of `row`, tinted when `selected`: its short path, then `▣` in the color of its state when it has terminal tabs.
-function jumpRowHtml(row, selected) {
-  const term = row.terminals ? `<span class="jump-term term-${row.state}" title="${TERM_STATES[row.state]}">▣</span>` : ''
-  return `
-    <div class="jump-row${selected ? ' selected' : ''}" data-path="${escape(row.path)}">
-      <span class="jump-path">${escape(row.label)}</span>${term}
-    </div>`
-}
-
-// Opens the pop-up on `tab` with an empty filter and its first row selected, above a hidden GitHub view.
-function openJump(tab) {
-  jump = { tab, filter: '', selected: null }
-  jumpTabsHtml = ''
-  $('jump-input').value = ''
-
-  hideGithubView()
-  $('jump').showModal()
-  $('jump-input').focus()
-  renderJump()
-}
-
-function closeJump() {
-  jump = null
-  $('jump').close()
-}
-
-// Makes `tab` the active pop-up tab and redraws the pop-up.
-function switchJumpTab(tab) {
-  jump.tab = tab
-  renderJump()
-}
-
-// Closes the pop-up when `tab` is its active tab, or else makes `tab` active.
-function toggleJumpTab(tab) {
-  if (tab === jump.tab) closeJump()
-  else switchJumpTab(tab)
-}
-
-// Makes the pop-up tab `step` places after the active tab active, and wraps at both ends.
-function stepJumpTab(step) {
-  const tabs = JUMP_TABS.map((entry) => entry.tab)
-  const index = tabs.indexOf(jump.tab)
-  switchJumpTab(tabs[(index + step + tabs.length) % tabs.length])
-}
-
-// Makes the clicked tab label the active pop-up tab and focuses the filter field.
-function onJumpTabsClick(event) {
-  const button = event.target.closest('button[data-tab]')
-  if (!button) return
-
-  switchJumpTab(button.dataset.tab)
-  $('jump-input').focus()
-}
-
-// Draws the tab strip when it changed, then the shown rows of the open pop-up, or `No match.`. Selects the first row when the selected row is not shown.
-// The Terminals tab shows a red `⚠` while a tab needs attention.
-function renderJump() {
-  const tabs = JUMP_TABS.map(({ tab, label }) => {
-    const alert = tab === 'terminals' ? terminalsAlertHtml() : ''
-    return `<button type="button" class="jump-tab" data-tab="${tab}" aria-selected="${tab === jump.tab}">${label}${alert}</button>`
-  }).join('')
-  if (jumpTabsHtml !== tabs) {
-    $('jump-tabs').innerHTML = tabs
-    jumpTabsHtml = tabs
-  }
-
-  const rows = shownJumpRows()
-  if (!rows.some((row) => row.path === jump.selected)) jump.selected = rows[0]?.path ?? null
-
-  $('jump-list').innerHTML = rows.length > 0
-    ? rows.map((row) => jumpRowHtml(row, row.path === jump.selected)).join('')
-    : '<p class="empty">No match.</p>'
-  $('jump-list').querySelector('.jump-row.selected')?.scrollIntoView({ block: 'nearest' })
-}
-
-// Moves the pop-up selection by `step` rows and stops at the first and last rows.
-function moveJumpSelection(step) {
-  const paths = shownJumpRows().map((row) => row.path)
-  if (paths.length === 0) return
-
-  const current = paths.indexOf(jump.selected)
-  jump.selected = paths[Math.min(paths.length - 1, Math.max(0, current + step))]
-  renderJump()
-}
-
-// Closes the pop-up and opens the page of `row` in its own app window for `newWindow` or a standalone window, else in this window.
-// A row of the Terminals tab opens on the Terminal item.
-function openJumpRow(row, newWindow) {
-  const terminals = jump?.tab === 'terminals'
-  closeJump()
-
-  if (window.__TAURI__ !== undefined && (newWindow || standaloneRoot !== null)) return openWindow(row.hash)
-  if (terminals) return enterTerminalItem(row.path)
-  location.hash = row.hash
-}
-
-// Shows the pop-up rows that match the typed filter and selects the first one.
-function onJumpInput(event) {
-  jump.filter = event.currentTarget.value
-  jump.selected = shownJumpRows()[0]?.path ?? null
-  renderJump()
-}
-
-// Returns the GitHub `owner/name` of `repo`, or its local `org/repo` when the reply has none.
-function githubOwnerName(repo) {
-  return stringOrNull(repo.github) ?? `${repo.org}/${repo.repo}`
-}
-
-// Returns the action of the GitHub page at `url` as `{ kind, number, path }`: `pr` or `issue`, its number, and the main checkout of the repo whose GitHub name matches, in any case.
-// Returns null when `url` is no PR or issue page, or when no repo without an error matches.
-function githubPageAction(url) {
-  const match = typeof url === 'string' ? GITHUB_PAGE.exec(url) : null
-  if (match === null) return null
-
-  const [, owner, name, page, number] = match
-  const github = `${owner}/${name}`.toLowerCase()
-  const repo = (reposState?.repos ?? []).find((entry) => entry.error === null && githubOwnerName(entry).toLowerCase() === github)
-  if (repo === undefined) return null
-
-  return { kind: page === 'pull' ? 'pr' : 'issue', number: Number(number), path: repo.path }
-}
-
-// Returns the GitHub pop-up rows for the page at `url` as `{ id, kind, label, detail, path, github }`: the `action` row of `githubPageAction(url)` when it has one, then a `repo` row for each repo without an error.
-// `label` is the action text or the local `org/repo`. `detail` is the GitHub name of a repo row when it differs from the local one, or ''.
-function githubRows(url) {
-  const repos = (reposState?.repos ?? []).filter((repo) => repo.error === null)
-  const rows = repos.map((repo) => {
-    const local = `${repo.org}/${repo.repo}`
-    const github = githubOwnerName(repo)
-    return { id: repo.path, kind: 'repo', label: local, detail: github === local ? '' : github, path: repo.path, github }
-  })
-
-  const action = githubPageAction(url)
-  if (action === null) return rows
-
-  const label = action.kind === 'pr' ? `Check out PR #${action.number}` : `Start work on issue #${action.number}`
-  return [{ id: 'action', kind: 'action', label, detail: '', path: action.path, github: githubOwnerName(findRepo(action.path)) }, ...rows]
-}
-
-// Returns the rows of the open GitHub pop-up whose label, local name and GitHub name hold every word of the filter.
-function shownGithubRows() {
-  const words = filterWords(githubPopup.filter)
-
-  return githubRows(githubPopup.url).filter((row) => {
-    const repo = findRepo(row.path)
-    return holdsWords(`${row.label} ${repo.org}/${repo.repo} ${row.github}`, words)
-  })
-}
-
-// Returns the GitHub pop-up line of `row`, tinted when `selected`: its label, then its detail when it has one.
-function githubRowHtml(row, selected) {
-  const detail = row.detail === '' ? '' : `<span class="jump-detail">${escape(row.detail)}</span>`
-  return `
-    <div class="jump-row${selected ? ' selected' : ''}" data-id="${escape(row.id)}">
-      <span class="jump-path">${escape(row.label)}</span>${detail}
-    </div>`
-}
-
-// Opens the GitHub pop-up for the GitHub page at `url` with an empty filter and its first row selected, above a hidden GitHub view, and returns true.
-// Opens nothing and returns false while no GitHub view shows.
-function openGithubPopup(url) {
-  if (githubTarget() === null) return false
-
-  githubPopup = { url, filter: '', selected: null }
-  $('github-popup-input').value = ''
-
-  hideGithubView()
-  $('github-popup').showModal()
-  $('github-popup-input').focus()
-  renderGithubPopup()
-  return true
-}
-
-function closeGithubPopup() {
-  githubPopup = null
-  $('github-popup').close()
-}
-
-// Draws the shown rows of the open GitHub pop-up, or `No match.`. Selects the first row when the selected row is not shown.
-function renderGithubPopup() {
-  const rows = shownGithubRows()
-  if (!rows.some((row) => row.id === githubPopup.selected)) githubPopup.selected = rows[0]?.id ?? null
-
-  $('github-popup-list').innerHTML = rows.length > 0
-    ? rows.map((row) => githubRowHtml(row, row.id === githubPopup.selected)).join('')
-    : '<p class="empty">No match.</p>'
-  $('github-popup-list').querySelector('.jump-row.selected')?.scrollIntoView({ block: 'nearest' })
-}
-
-// Moves the GitHub pop-up selection by `step` rows and stops at the first and last rows.
-function moveGithubSelection(step) {
-  const ids = shownGithubRows().map((row) => row.id)
-  if (ids.length === 0) return
-
-  const current = ids.indexOf(githubPopup.selected)
-  githubPopup.selected = ids[Math.min(ids.length - 1, Math.max(0, current + step))]
-  renderGithubPopup()
-}
-
-// Shows the GitHub pop-up rows that match the typed filter and selects the first one.
-function onGithubPopupInput(event) {
-  githubPopup.filter = event.currentTarget.value
-  githubPopup.selected = shownGithubRows()[0]?.id ?? null
-  renderGithubPopup()
-}
-
-// Closes the GitHub pop-up and runs `row`: a repo row loads its GitHub page in the shown GitHub view, and the action row checks out its PR or starts work on its issue.
-function runGithubRow(row) {
-  const action = githubPageAction(githubPopup.url)
-  closeGithubPopup()
-
-  if (row.kind === 'repo') return navigateGithubView(githubRepoUrl(row.github))
-  if (action.kind === 'pr') return checkOutPagePr(action.path, action.number)
-  return startIssueWork(action.path, action.number)
-}
-
-// Returns the URL of the GitHub page of the repo `github`, an `owner/name`.
-function githubRepoUrl(github) {
-  return `https://github.com/${github.split('/').map(encodeURIComponent).join('/')}`
-}
-
-// Loads `url` in the shown GitHub view. Tells the user the error.
-function navigateGithubView(url) {
-  const target = githubTarget()
-  if (target === null) return
-
-  const { view } = target
-  queueGithub(() => window.__TAURI__.core.invoke('github_view_navigate', { view, url })).catch((err) => tell(String(err)))
-}
-
-// Checks out PR `number` of the main checkout at `path` and opens its worktree in its own window. Does nothing while its checkout runs.
-async function checkOutPagePr(path, number) {
-  const pr = { number }
-  if (prBusy.has(prBusyKey(path, pr))) return
-
-  const folder = await prCheckout(path, pr)
-  if (folder !== null) openWindow(worktreeHash(folder))
-}
-
-// Returns the worktree slug of issue `number` of the main checkout at `path`.
-async function fetchIssueSlug(path, number) {
-  const res = await fetch(`api/issues/view?path=${encodeURIComponent(path)}&number=${number}`, { cache: 'no-store' })
-  const text = await res.text()
-  if (!res.ok) throw new Error(text.trim() || `${res.status} ${res.statusText}`)
-
-  const slug = stringOrNull(JSON.parse(text)?.slug)
-  if (slug === null) throw new Error('the reply has no slug')
-  return slug
-}
-
-// Asks for the name of a worktree for issue `number` of the main checkout at `path`, with the issue's slug filled in.
-// Then creates the worktree with its issue note, reloads the repos and opens the worktree in its own window.
-// Does nothing while a creation runs. Tells the user the error.
-async function startIssueWork(path, number) {
-  if (creatingWorktree) return
-  creatingWorktree = true
-
-  let slug = null
-  try {
-    slug = await fetchIssueSlug(path, number)
-  } catch (err) {
-    creatingWorktree = false
-    return tell(`Could not read issue #${number}: ${err.message}`)
-  }
-
-  const name = await askText(`Name of the worktree for issue #${number}`, slug)
-  if (!name) {
-    creatingWorktree = false
-    return
-  }
-
-  let folder = null
-  let problem = null
-  try {
-    folder = await postWorktree(path, name, number)
-    await loadRepos()
-  } catch (err) {
-    problem = err.message
-  }
-
-  creatingWorktree = false
-  if (problem !== null) return tell(`Could not create the worktree ${name}: ${problem}`)
-
-  render()
-  openWindow(worktreeHash(folder))
 }
 
 // Returns an editor over `text` in `container`.
@@ -5121,7 +3957,6 @@ function routeShows(route, file) {
 
 // Archives `session` once the user confirms, or commits its Markdown files and archives it when the user picks that.
 // Then shows its worktree page, or the home page when it has no worktree.
-// A standalone window shows its root instead, or closes when `session` is its root.
 async function archiveSession(session) {
   const name = sessionName(session)
   let choice = null
@@ -5142,40 +3977,17 @@ async function archiveSession(session) {
     return
   }
 
-  if (standaloneRoot !== null && isRoot(parseRoute(sessionHref(session)))) return closeWindow()
-
+  state.sessions = state.sessions.filter((entry) => entry.dir !== session.dir)
   const path = sessionWorktree(session)
-  if (standaloneRoot !== null) location.hash = rootHash
-  else location.hash = path === null ? '#/' : worktreeHash(path)
+  location.hash = path === null ? '#/' : worktreeHash(path)
 
   poll()
-}
-
-function openTool(session, tool) {
-  return postOpen(`api/open/${tool}/${sessionPath(session)}`, sessionName(session), tool)
 }
 
 // Opens `file` of the worktree of `session` in `tool`, at `line` when given.
 function openCitation(session, file, line, tool) {
   const lineField = line === undefined ? '' : `&line=${line}`
   return postOpen(`api/open/${tool}/${sessionPath(session)}?file=${encodeURIComponent(file)}${lineField}`, file, tool)
-}
-
-// Opens the worktree at `path` in `tool`. In a browser, `github` shows the GitHub page of the worktree in this tab.
-function openWorktreeTool(path, tool) {
-  if (tool === 'github' && window.__TAURI__ === undefined) return goToGithubPage(path)
-  return postOpen(`api/open/${tool}?path=${encodeURIComponent(path)}`, path, tool)
-}
-
-// Shows the GitHub page of the worktree at `path` in this tab, or tells the user the error.
-async function goToGithubPage(path) {
-  try {
-    const { url, error } = JSON.parse(await fetchText(`api/github?path=${encodeURIComponent(path)}`))
-    if (stringOrNull(url) === null) throw new Error(stringOrNull(error) ?? 'the reply has no URL')
-    location.assign(url)
-  } catch (err) {
-    await tell(`Could not open ${path} on GitHub: ${err.message}`)
-  }
 }
 
 // Posts `url` to open `name` in `tool`, and tells the user when it fails.
@@ -5188,460 +4000,14 @@ async function postOpen(url, name, tool) {
   }
 }
 
-function terminalFontSize() {
-  return terminalSize ?? Math.round(fontSize * 0.8)
-}
-
-// Returns an xterm in the board's font and colours, opened in `container`, and its fit addon.
-function createXterm(container) {
-  const xterm = new Terminal({ fontFamily: MONO_FONT, fontSize: terminalFontSize(), theme: TERMINAL_THEME })
-  const fit = new FitAddon.FitAddon()
-  xterm.loadAddon(fit)
-  xterm.open(container)
-  return { xterm, fit }
-}
-
-// Returns a socket to `url` that writes its bytes to `xterm`, sends the size of `xterm` when it opens, and passes each text frame to `onText`.
-function openXtermSocket(xterm, url, onText = () => {}) {
-  const socket = new WebSocket(url)
-  socket.binaryType = 'arraybuffer'
-
-  socket.onopen = () => {
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ cols: xterm.cols, rows: xterm.rows }))
-  }
-  socket.onmessage = (event) => {
-    if (typeof event.data === 'string') onText(event.data)
-    else xterm.write(new Uint8Array(event.data))
-  }
-  return socket
-}
-
-// Sends the keys and the size changes of `xterm` to the socket `socketOf` returns, while that socket is open.
-function sendXterm(xterm, socketOf) {
-  const send = (data) => {
-    const socket = socketOf()
-    if (socket?.readyState === WebSocket.OPEN) socket.send(data)
-  }
-
-  xterm.onData((data) => send(new TextEncoder().encode(data)))
-  xterm.onBinary((data) => send(Uint8Array.from(data, (c) => c.charCodeAt(0))))
-  xterm.onResize(({ cols, rows }) => send(JSON.stringify({ cols, rows })))
-}
-
-// Returns true when `event` is Shift+Enter with no other modifier.
-function isShiftEnter(event) {
-  return event.key === 'Enter' && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
-}
-
-// Returns the name `tab` shows: the command its shell runs, unless a user named the tab.
-function tabTitle(tab) {
-  return tab.program === 'shell' && !tab.renamed && tab.command ? tab.command : tab.name
-}
-
-function activeWorktreeTerminal(path) {
-  const terms = worktreeTerms.get(path)
-  return terms?.tabs.find((tab) => tab.id === terms.active)
-}
-
-// Returns the terminal tabs of the worktree at `path`, created empty when missing.
-function worktreeTermsOf(path) {
-  if (!worktreeTerms.has(path)) worktreeTerms.set(path, { tabs: [], active: null, shells: 0 })
-  return worktreeTerms.get(path)
-}
-
-// Adds a tab named `name` that shows `program` to the worktree at `path`, kept in `#term-store`, and returns it. `serverId` is the id of its terminal on the server, or null until the server gives one.
-function addWorktreeTab(path, { name, program, serverId }) {
-  const el = document.createElement('div')
-  el.className = 'term'
-  $('term-store').append(el)
-
-  const { xterm: term, fit } = createXterm(el)
-  const observer = new ResizeObserver(() => fit.fit())
-  observer.observe(el)
-
-  lastTabId += 1
-  const tab = { id: lastTabId, serverId, name, renamed: false, command: null, program, state: 'busy', term, fit, socket: null, el, observer, failed: null, away: false }
-  sendXterm(term, () => tab.socket)
-
-  term.attachCustomKeyEventHandler((event) => {
-    if (!isShiftEnter(event)) return zoomKey(event) === null && tabKey(event) === null && barItemKey(event) === null && barKey(event) === null && textSizeKey(event) === null && !clearKey(event)
-    if (event.type === 'keydown' && tab.socket?.readyState === WebSocket.OPEN) tab.socket.send(new TextEncoder().encode(SHIFT_ENTER))
-    return false
-  })
-
-  worktreeTermsOf(path).tabs.push(tab)
-  return tab
-}
-
-// Opens a tab running `program` in the worktree at `path`, and selects it.
-function openWorktreeTerminal(path, program) {
-  const terms = worktreeTermsOf(path)
-  if (program === 'shell') terms.shells += 1
-
-  const name = program === 'shell' ? `shell ${terms.shells}` : program === 'review' ? reviewTabName(path) : program
-  const tab = addWorktreeTab(path, { name, program, serverId: null })
-  selectWorktreeTerminal(path, tab.id)
-
-  const query = `path=${encodeURIComponent(path)}&program=${program}&name=${encodeURIComponent(name)}&cols=${tab.term.cols}&rows=${tab.term.rows}`
-  connectWorktreeTab(path, tab, `ws://${location.host}/api/terminal?${query}`)
-}
-
-// Connects `tab` of `path` to its running terminal on the server, which first replays the output it kept.
-function attachWorktreeTerminal(path, tab) {
-  tab.term.reset()
-
-  const query = `id=${tab.serverId}&cols=${tab.term.cols}&rows=${tab.term.rows}`
-  connectWorktreeTab(path, tab, `ws://${location.host}/api/terminal?${query}`)
-}
-
-// Connects `tab` of `path` to `url`. A text frame gives the tab its server id.
-// A normal close ends the tab. A take-over leaves the terminal to the other window. Any other close keeps the tab with the reason.
-function connectWorktreeTab(path, tab, url) {
-  const socket = openXtermSocket(tab.term, url, (text) => {
-    const id = jsonOrNull(text)?.id
-    if (Number.isInteger(id)) tab.serverId = id
-  })
-  tab.socket = socket
-
-  socket.onclose = (event) => {
-    if (tab.socket !== socket) return
-    tab.socket = null
-
-    if (event.code === 1000) return closeWorktreeTerminal(path, tab.id, false)
-
-    if (event.code === TAKEN_CODE) {
-      tab.away = true
-      tab.term.write(`\r\n\x1b[2mAttached in another window. Select this tab to take it back.\x1b[0m\r\n`)
-      return render()
-    }
-
-    tab.failed = event.reason || 'the connection closed'
-    tab.term.write(`\r\n\x1b[31m${tab.failed}\x1b[0m\r\n`)
-    render()
-  }
-}
-
-// Returns the value of the JSON `text`, or null when it is not JSON.
-function jsonOrNull(text) {
-  try {
-    return JSON.parse(text)
-  } catch {
-    return null
-  }
-}
-
-// Posts `action` with `body` for the server terminal of `tab`. Tells the user when a `kill` or a `name` fails, unless the terminal no longer runs.
-async function postTerminal(tab, action, body) {
-  try {
-    const res = await fetch(`api/terminals/${tab.serverId}/${action}`, { method: 'POST', body })
-    if (!res.ok && res.status !== 404) throw new Error((await res.text()).trim() || `${res.status} ${res.statusText}`)
-  } catch (err) {
-    if (action !== 'seen') await tell(`Could not ${action === 'kill' ? 'close' : 'rename'} ${tab.name}: ${err.message}`)
-  }
-}
-
-// Returns the state of the server row `entry`: `attention`, `busy` or `idle`, and `busy` for any other value.
-function terminalState(entry) {
-  return ['attention', 'busy', 'idle'].includes(entry.state) ? entry.state : 'busy'
-}
-
-// Returns the state of the worktree at `path`: `attention` when a tab needs attention, else `busy` when a tab is busy, else `idle`. Returns null when `path` has no tabs.
-function worktreeState(path) {
-  const tabs = worktreeTerms.get(path)?.tabs ?? []
-  if (tabs.length === 0) return null
-
-  if (tabs.some((tab) => tab.state === 'attention')) return 'attention'
-  if (tabs.some((tab) => tab.state === 'busy')) return 'busy'
-  return 'idle'
-}
-
-// Returns true when a tab of any worktree needs attention.
-function anyAttention() {
-  return terminalRows().some(({ tab }) => tab.state === 'attention')
-}
-
-// Returns `html` in a span of the color and label of the terminal state `state`, or `html` alone when `state` is null.
-function termMarkHtml(state, html) {
-  if (state === null) return html
-  return `<span class="term-${state}" title="${TERM_STATES[state]}">${html}</span>`
-}
-
-// Returns the red `⚠` that follows the board title and the Terminals tab of the jump pop-up while a tab needs attention, else ''.
-function terminalsAlertHtml() {
-  return anyAttention() ? ` ${termMarkHtml('attention', '⚠')}` : ''
-}
-
-// Matches the worktree tabs to the running terminals of the server, `list`.
-// Drops each tab whose terminal ended, takes the names and states the server holds, and adds a tab for each terminal no tab shows.
-// A worktree with a tab that waits for its server id gets no new tab.
-function syncTerminals(list) {
-  const running = new Map(list.map((entry) => [entry.id, entry]))
-
-  for (const [path, terms] of worktreeTerms) {
-    for (const tab of [...terms.tabs]) {
-      if (tab.serverId === null) continue
-
-      const entry = running.get(tab.serverId)
-      if (entry === undefined) {
-        closeWorktreeTerminal(path, tab.id, false)
-        continue
-      }
-
-      tab.command = entry.command ?? null
-      tab.state = terminalState(entry)
-      if (renaming?.id !== tab.id) {
-        tab.name = entry.name
-        tab.renamed = entry.renamed === true
-      }
-    }
-  }
-
-  const known = new Set([...worktreeTerms.values()].flatMap(({ tabs }) => tabs.map((tab) => tab.serverId)))
-  for (const entry of list) {
-    if (known.has(entry.id) || waitsForServerId(entry.path)) continue
-
-    const tab = addWorktreeTab(entry.path, { name: entry.name, program: entry.program, serverId: entry.id })
-    tab.renamed = entry.renamed === true
-    tab.command = entry.command ?? null
-    tab.state = terminalState(entry)
-    const terms = worktreeTerms.get(entry.path)
-    const shell = /^shell (\d+)$/.exec(entry.name)
-    if (shell !== null) terms.shells = Math.max(terms.shells, Number(shell[1]))
-    if (terms.active === null) terms.active = tab.id
-  }
-}
-
-// Returns true when a tab of the worktree at `path` waits for its server id.
-function waitsForServerId(path) {
-  return worktreeTerms.get(path)?.tabs.some((tab) => tab.serverId === null && tab.socket !== null) ?? false
-}
-
-// Makes tab `id` the active terminal of `path`, then shows and focuses it. A tab attached in another window takes its terminal back.
-function selectWorktreeTerminal(path, id) {
-  const terms = worktreeTerms.get(path)
-  const tab = terms?.tabs.find((t) => t.id === id)
-  if (tab === undefined) return
-
-  terms.active = id
-  tab.away = false
-  render()
-  tab.term.focus()
-}
-
-// Returns true when the window shows the live output of `tab` of the worktree at `path`: the Terminal item of its worktree page shows, `tab` is the active tab, `tab` is neither away nor failed, and the window has the focus and is visible.
-function isShownTab(path, tab) {
-  if (tab.away || tab.failed !== null) return false
-
-  const route = parseRoute(location.hash)
-  if (route.kind !== 'worktree' || route.path !== path || worktreeView.item !== null) return false
-  if (worktreeTerms.get(path)?.active !== tab.id) return false
-
-  return document.hasFocus() && document.visibilityState === 'visible'
-}
-
-// Makes each shown tab in attention idle and posts `seen` for it. Returns true when it changed a tab.
-function markSeen() {
-  let changed = false
-  for (const [path, terms] of worktreeTerms) {
-    for (const tab of terms.tabs) {
-      if (tab.state !== 'attention' || !isShownTab(path, tab)) continue
-
-      tab.state = 'idle'
-      postTerminal(tab, 'seen')
-      changed = true
-    }
-  }
-  return changed
-}
-
-// Marks the shown tab seen when the window gets the focus.
-function onWindowFocus() {
-  if (markSeen()) render()
-}
-
-// Selects the active tab of `path` when it runs `program` and has not failed, else the first such tab, else opens a new one.
-function showWorktreeProgram(path, program) {
-  const runs = (tab) => tab?.program === program && tab.failed === null
-  const active = activeWorktreeTerminal(path)
-  const tab = runs(active) ? active : worktreeTerms.get(path)?.tabs.find(runs)
-  if (tab === undefined) return openWorktreeTerminal(path, program)
-
-  selectWorktreeTerminal(path, tab.id)
-}
-
-// Goes to the worktree page of `path` and shows a tab running `program` there.
-function openWorktree(path, program) {
-  enterTerminalItem(path)
-  showWorktreeProgram(path, program)
-}
-
-// Returns true when the worktree at `path` is a linked worktree whose branch has an open PR.
-function hasOpenPr(path) {
-  const found = findWorktree(path)
-  return found !== null && worktreePr(found.repo, found.worktree) !== undefined
-}
-
-// Returns the first of `review`, `review 2`, `review 3`, … that no tab of the worktree at `path` holds.
-function reviewTabName(path) {
-  const names = new Set(worktreeTerms.get(path)?.tabs.map((tab) => tab.name))
-  for (let n = 1; ; n += 1) {
-    const name = n === 1 ? 'review' : `review ${n}`
-    if (!names.has(name)) return name
-  }
-}
-
-// Goes to the worktree page of `path` and opens a review tab there.
-function startReview(path) {
-  enterTerminalItem(path)
-  openWorktreeTerminal(path, 'review')
-}
-
-// Posts the refresh of the branch of the worktree at `path` to the head of its open PR. Tells the user the error.
-// Does nothing while its refresh runs.
-async function refreshBranch(path) {
-  const found = findWorktree(path)
-  const pr = found === null ? undefined : worktreePr(found.repo, found.worktree)
-  if (pr === undefined || branchRefreshes.has(path)) return
-
-  branchRefreshes.add(path)
-  render()
-
-  let problem = null
-  try {
-    const res = await fetch(`api/worktrees/refresh?path=${encodeURIComponent(path)}&number=${pr.number}`, { method: 'POST' })
-    if (!res.ok) problem = (await res.text()).trim() || `${res.status} ${res.statusText}`
-  } catch (err) {
-    problem = err.message
-  }
-
-  branchRefreshes.delete(path)
-  render()
-  if (problem !== null) await tell(`Could not refresh ${found.worktree.branch}: ${problem}`)
-}
-
-// Posts the dismiss of the notification of the worktree at `path`, then drops it from `notifications`. Tells the user the error.
-async function dismissNotification(path) {
-  const notification = worktreeNotification(path)
-  if (notification === undefined) return
-
-  const { number } = notification
-  let problem = null
-  try {
-    const res = await fetch(`api/notifications/dismiss?path=${encodeURIComponent(path)}&number=${number}`, { method: 'POST' })
-    if (!res.ok) problem = (await res.text()).trim() || `${res.status} ${res.statusText}`
-  } catch (err) {
-    problem = err.message
-  }
-
-  if (problem !== null) {
-    await tell(`Could not dismiss: ${problem}`)
-    return
-  }
-
-  notifications = notifications.filter((entry) => entry?.worktree !== path || entry?.number !== number)
-  render()
-}
-
-// Closes tab `id` of `path`: ends its program when `kill` is true, disposes its terminal, and selects the next tab when it was the active one.
-function closeWorktreeTerminal(path, id, kill = true) {
-  const terms = worktreeTerms.get(path)
-  const index = terms?.tabs.findIndex((tab) => tab.id === id) ?? -1
-  if (index < 0) return
-
-  const [tab] = terms.tabs.splice(index, 1)
-  if (kill && tab.serverId !== null) postTerminal(tab, 'kill')
-  if (tab.socket !== null) {
-    tab.socket.onclose = null
-    tab.socket.close()
-  }
-  tab.observer.disconnect()
-  tab.term.dispose()
-  tab.el.remove()
-
-  if (terms.active === id) terms.active = terms.tabs[Math.min(index, terms.tabs.length - 1)]?.id ?? null
-  render()
-}
-
-// Moves the terminal shown on the worktree page to `#term-store`.
-function parkWorktreeTerminal() {
-  const view = $('term-view')
-  if (view !== null) $('term-store').append(...view.children)
-}
-
-// Shows the active terminal of `path` in the pane of the worktree page, and fits it.
-// Connects it to its server terminal when it has none, unless it failed or another window holds it.
-function showWorktreeTerminal(path) {
-  const view = $('term-view')
-  const tab = activeWorktreeTerminal(path)
-  if (tab === undefined || tab.el.parentElement !== view) {
-    parkWorktreeTerminal()
-    if (tab === undefined) return
-
-    view.append(tab.el)
-    tab.fit.fit()
-  }
-
-  if (tab.socket === null && tab.serverId !== null && tab.failed === null && !tab.away) attachWorktreeTerminal(path, tab)
-}
-
-// Shows the active terminal alone on the shown Terminal item when `on` is true, and the whole page when false. Returns false when no Terminal item shows or it has no active tab.
-function zoomWorktreeTerminal(on) {
-  if (worktreeView.el !== $('page').firstElementChild || worktreeView.item !== null) return false
-
-  const tab = activeWorktreeTerminal(worktreeView.path)
-  if (tab === undefined) return false
-
-  worktreeView.el.classList.toggle('zoomed', on)
-  tab.fit.fit()
-  tab.term.focus()
-  return true
-}
-
-// Clears the active terminal of the shown Terminal item. Returns false when no Terminal item shows or it has no active tab.
-function clearWorktreeTerminal() {
-  if (worktreeView.el !== $('page').firstElementChild || worktreeView.item !== null) return false
-
-  const tab = activeWorktreeTerminal(worktreeView.path)
-  if (tab === undefined) return false
-
-  tab.term.clear()
-  tab.term.focus()
-  return true
-}
-
-// Runs the tab `action` on the shown Terminal item: `new`, `rename`, `previous` or `next`. Returns false when no Terminal item shows, a tab name is being edited, or the action has no tab to act on.
-function worktreeTabAction(action) {
-  if (worktreeView.el !== $('page').firstElementChild || worktreeView.item !== null || renaming !== null) return false
-
-  const path = worktreeView.path
-  if (action === 'new') {
-    openWorktreeTerminal(path, 'shell')
-    return true
-  }
-  if (action === 'rename') return renameWorktreeTerminal(path)
-  return stepWorktreeTerminal(path, action === 'next' ? 1 : -1)
-}
-
-// Selects the tab `step` places after the active tab of `path`, wrapping around the ends. Returns false when `path` has no tab.
-function stepWorktreeTerminal(path, step) {
-  const terms = worktreeTerms.get(path)
-  const count = terms?.tabs.length ?? 0
-  if (count === 0) return false
-
-  const index = terms.tabs.findIndex((tab) => tab.id === terms.active)
-  selectWorktreeTerminal(path, terms.tabs[(index + step + count) % count].id)
-  return true
-}
-
 // Goes to the bar item `step` places after the selected item of the shown worktree page, wrapping around the ends.
 // Goes to the first item for a forward step, and to the last for a backward step, when no item is selected. Returns false when no worktree page shows.
 function stepBarItem(step) {
   if (worktreeView.el === null || worktreeView.el !== $('page').firstElementChild) return false
 
-  const github = worktreeView.item === GITHUB_ITEM
   const selected = state.sessions.find((session) => session.dir === worktreeView.item) ?? null
   const items = barItems(worktreeView.path, selected)
-  const index = items.findIndex((item) => isCurrentItem(item, selected, github))
+  const index = items.findIndex((item) => item.session.dir === selected?.dir)
 
   const start = index === -1 && step > 0 ? -1 : index === -1 ? items.length : index
   const next = (start + step + items.length) % items.length
@@ -5649,348 +4015,17 @@ function stepBarItem(step) {
   return true
 }
 
-// Goes to the `kind` bar item of the shown worktree page: `terminal`, `github` or the first `session` item.
-// Returns false when no worktree page shows or its bar lacks the item.
-function goToBarItem(kind) {
+// Goes to the first session item of the shown worktree page.
+// Returns false when no worktree page shows or its bar has no item.
+function goToFirstItem() {
   if (worktreeView.el === null || worktreeView.el !== $('page').firstElementChild) return false
 
-  const path = worktreeView.path
-  if (kind === 'terminal') return goToTerminalItem(path)
-
-  if (kind === 'github') {
-    if (!hasGithubItem(path)) return false
-    location.hash = githubHash(path)
-    return true
-  }
-
   const selected = state.sessions.find((session) => session.dir === worktreeView.item) ?? null
-  const first = barItems(path, selected).find((item) => item.session !== null)
+  const first = barItems(worktreeView.path, selected)[0]
   if (first === undefined) return false
 
   if (first.session.dir !== worktreeView.item) location.hash = first.hash
   return true
-}
-
-// Goes to the Terminal item of the worktree at `path`, and opens a shell in a new tab when the item already shows or has no tab.
-// Returns false when `path` is null or a tab name is being edited.
-function goToTerminalItem(path) {
-  if (path === null) return false
-  if (worktreeView.item === null) return worktreeTabAction('new')
-
-  location.hash = worktreeHash(path)
-  if ((worktreeTerms.get(path)?.tabs.length ?? 0) === 0) openWorktreeTerminal(path, 'shell')
-  return true
-}
-
-// Shows the name of the active tab of `path` in a text field, with the text selected. Returns false when `path` has no active tab.
-function renameWorktreeTerminal(path) {
-  const tab = activeWorktreeTerminal(path)
-  if (tab === undefined) return false
-
-  renaming = { path, id: tab.id }
-  render()
-  const input = $('term-rename')
-  input.focus()
-  input.select()
-  return true
-}
-
-// Ends the edit of the tab name, renames the tab to the trimmed text when `save` is true and the text is new and not blank, and focuses its terminal.
-function endRename(save) {
-  if (renaming === null) return
-
-  const tab = worktreeTerms.get(renaming.path)?.tabs.find((t) => t.id === renaming.id)
-  const name = $('term-rename')?.value.trim() ?? ''
-  renaming = null
-  if (save && tab !== undefined && name !== '' && name !== tabTitle(tab)) {
-    tab.name = name
-    tab.renamed = true
-    if (tab.serverId !== null) postTerminal(tab, 'name', name)
-  }
-
-  render()
-  tab?.term.focus()
-}
-
-// Goes to the worktree page of `session` and shows a tab running `program` there. Tells the user when no checkout lists the worktree of `session`.
-function openSessionWorktree(session, program) {
-  const path = listedWorktree(session.worktree)
-  if (path === null) return tell('Terminals open only in a linked worktree.')
-
-  confirmDiscard(() => openWorktree(path, program))
-}
-
-// Runs the worktree action bound to `key` on the worktree at `path` and returns true when `key` has one.
-function worktreeAction(path, key) {
-  if (!Object.hasOwn(WORKTREE_KEYS, key)) return false
-
-  const action = WORKTREE_KEYS[key]
-  if (action === 'lazygit' || action === 'shell') openWorktree(path, action)
-  else openWorktreeTool(path, action)
-  return true
-}
-
-// Posts the checkout of `pr` of the main checkout at `path` and returns the worktree path of the reply.
-async function postCheckout(path, pr) {
-  const res = await fetch(`api/prs/checkout?path=${encodeURIComponent(path)}&number=${pr.number}`, { method: 'POST' })
-  const text = await res.text()
-  if (!res.ok) throw new Error(text.trim() || `${res.status} ${res.statusText}`)
-
-  const folder = stringOrNull(JSON.parse(text)?.path)
-  if (folder === null) throw new Error('the reply has no worktree path')
-  return folder
-}
-
-// Posts a new worktree `name` of the main checkout at `path`, with the note of issue `issue` unless it is null, and returns the worktree path of the reply.
-async function postWorktree(path, name, issue = null) {
-  const note = issue === null ? '' : `&issue=${issue}`
-  const res = await fetch(`api/worktrees?path=${encodeURIComponent(path)}&name=${encodeURIComponent(name)}${note}`, { method: 'POST' })
-  const text = await res.text()
-  if (!res.ok) throw new Error(text.trim() || `${res.status} ${res.statusText}`)
-
-  const folder = stringOrNull(JSON.parse(text)?.path)
-  if (folder === null) throw new Error('the reply has no worktree path')
-  return folder
-}
-
-// Asks for a name, creates a worktree of the main checkout at `path` on a new branch, reloads the repos and opens its worktree page.
-// Does nothing while a creation runs. Stays where the user went when the page changed meanwhile. Tells the user the error.
-async function createWorktree(path) {
-  const repo = findRepo(path)
-  if (repo === undefined || repo.error !== null || creatingWorktree) return
-
-  creatingWorktree = true
-  const name = await askText(`Name of the new worktree of ${repo.org}/${repo.repo}`)
-  if (!name) {
-    creatingWorktree = false
-    return
-  }
-
-  const hash = location.hash
-  let folder = null
-  let problem = null
-  try {
-    folder = await postWorktree(path, name)
-    await loadRepos()
-  } catch (err) {
-    problem = err.message
-  }
-
-  creatingWorktree = false
-  if (problem !== null) return tell(`Could not create the worktree ${name}: ${problem}`)
-  if (location.hash === hash) location.hash = worktreeHash(folder)
-}
-
-// Posts the removal of the linked worktree at `path`, with the merge check skipped when `force`.
-async function postRemoveWorktree(path, force) {
-  const query = `path=${encodeURIComponent(path)}${force ? '&force=true' : ''}`
-  const res = await fetch(`api/worktrees/remove?${query}`, { method: 'POST' })
-  if (!res.ok) throw new Error((await res.text()).trim() || `${res.status} ${res.statusText}`)
-}
-
-// Closes the terminal tabs of the worktree at `path` and forgets the worktree's tab state.
-function dropWorktreeTerminals(path) {
-  for (const tab of [...(worktreeTerms.get(path)?.tabs ?? [])]) closeWorktreeTerminal(path, tab.id, false)
-  worktreeTerms.delete(path)
-}
-
-// Fetches whether the main checkout holds the work of the linked worktree at `path`.
-async function fetchWorktreeMerged(path) {
-  const reply = JSON.parse(await fetchText(`api/worktrees/merged?path=${encodeURIComponent(path)}`))
-  return reply.merged === true
-}
-
-// Returns the confirm question for the removal of the linked worktree `worktree`.
-function removeWorktreeQuestion(worktree) {
-  const question = `Remove the worktree ${shortPath(worktree.path)}? Its terminals close.`
-  if (!worktree.branch) return question
-  return `${question} Jam Board deletes the branch ${worktree.branch}.`
-}
-
-// Returns the force question for the linked worktree `worktree` of `repo` when `repo` does not hold its work.
-function forceRemoveWorktreeQuestion(repo, worktree) {
-  const base = repo.branch ?? 'the main checkout'
-  const folder = shortPath(worktree.path)
-
-  if (!worktree.branch) {
-    return `The worktree ${folder} is not merged into ${base} yet. Force removes it anyway. Its terminals close.`
-  }
-
-  return `The branch ${worktree.branch} is not merged into ${base} yet. Force removes the worktree ${folder} and deletes the branch anyway. Its terminals close.`
-}
-
-// Removes the linked worktree at `path` once the user confirms and reloads the repos.
-// Asks to force the removal when the main checkout does not hold its work.
-// Then goes to the home page, or closes a standalone window, unless the page changed meanwhile.
-// Does nothing while a removal runs. Tells the user the error.
-async function removeWorktree(path) {
-  const found = findWorktree(path)
-  if (found === null || removingWorktree) return
-
-  removingWorktree = true
-
-  let merged
-  try {
-    merged = await fetchWorktreeMerged(path)
-  } catch (err) {
-    removingWorktree = false
-    return tell(`Could not check the worktree ${shortPath(path)}: ${err.message}`)
-  }
-
-  const confirmed = merged
-    ? await ask(removeWorktreeQuestion(found.worktree))
-    : await askForce(forceRemoveWorktreeQuestion(found.repo, found.worktree))
-
-  if (!confirmed) {
-    removingWorktree = false
-    return
-  }
-
-  const hash = location.hash
-  let problem = null
-  try {
-    await postRemoveWorktree(path, !merged)
-  } catch (err) {
-    problem = err.message
-  }
-
-  removingWorktree = false
-  if (problem !== null) return tell(`Could not remove the worktree ${shortPath(path)}: ${problem}`)
-
-  await loadRepos()
-  dropWorktreeTerminals(path)
-
-  if (location.hash !== hash) return render()
-  if (standaloneRoot !== null) return closeWindow()
-  confirmDiscard(() => { location.hash = '#/' })
-}
-
-// Resolves to the path of the worktree that holds `pr` of the main checkout at `path`, after a checkout and a repos reload when none holds it.
-// Resolves to null after it tells the user the error, or the path of the agent worktree that holds `pr`.
-async function prCheckout(path, pr) {
-  const repo = findRepo(path)
-  const worktree = repo === undefined ? undefined : prWorktree(repo, pr)
-  if (worktree !== undefined) return worktree.path
-
-  const key = prBusyKey(path, pr)
-  prBusy.add(key)
-  render()
-
-  let folder = null
-  let problem = null
-  try {
-    folder = await postCheckout(path, pr)
-    await loadRepos()
-  } catch (err) {
-    problem = err.message
-  }
-
-  prBusy.delete(key)
-  render()
-  if (problem !== null) await tell(`Could not check out PR #${pr.number}: ${problem}`)
-  if (folder === null || !isTempWorktree(folder)) return folder
-
-  await tell(`PR #${pr.number} is checked out in an agent worktree at ${folder}.`)
-  return null
-}
-
-// Checks out `pr` of the main checkout at `path` from its PR page, then opens a shell tab on the new worktree page while the PR page still shows.
-// Does nothing while its checkout runs.
-async function checkOutPrPage(path, pr) {
-  const key = prBusyKey(path, pr)
-  if (prBusy.has(key)) return
-
-  prPageCheckouts.add(key)
-  let folder = null
-  try {
-    folder = await prCheckout(path, pr)
-  } finally {
-    prPageCheckouts.delete(key)
-  }
-
-  if (folder !== null && location.hash === prHash(path, pr.number)) openWorktree(folder, 'shell')
-  else render()
-}
-
-// Returns `prs` with the PR of the number of `pr` replaced by `fresh`, or without it when `fresh` is null.
-function withFreshPr(prs, pr, fresh) {
-  return fresh === null
-    ? prs.filter((shown) => shown.number !== pr.number)
-    : prs.map((shown) => (shown.number === pr.number ? fresh : shown))
-}
-
-// Fetches `pr` of the main checkout at `path` again and replaces its row and its PR page card, or drops them when the PR is no longer open.
-// Does nothing while its refresh runs. Tells the user the error.
-async function refreshPr(path, pr) {
-  const key = prBusyKey(path, pr)
-  if (prRefreshing.has(key)) return
-
-  prRefreshing.add(key)
-  render()
-
-  let reply
-  try {
-    reply = JSON.parse(await fetchText(`api/prs/view?path=${encodeURIComponent(path)}&number=${pr.number}`))
-  } catch (err) {
-    reply = { error: err.message, pr: null }
-  }
-  prRefreshing.delete(key)
-
-  const error = stringOrNull(reply?.error)
-  const fresh = reply?.pr !== null && typeof reply?.pr === 'object' ? reply.pr : null
-
-  if (error === null && prsState?.path === path) prsState.prs = withFreshPr(prsState.prs, pr, fresh)
-  if (error === null && worktreePrs?.path === path && worktreePrs.prs !== null) worktreePrs.prs = withFreshPr(worktreePrs.prs, pr, fresh)
-
-  render()
-  if (error !== null) await tell(`Could not refresh PR #${pr.number}: ${error}`)
-}
-
-// Runs the PR action `action` on `pr` of the main checkout at `path`, after its checkout for every action but `github` and `refresh`.
-// `page` and `window` open the PR page of `pr` while no worktree holds it. Does nothing while its checkout runs. The page actions run only while this PRs page shows.
-async function runPrAction(path, pr, action) {
-  if (action === 'refresh') return refreshPr(path, pr)
-  if (prBusy.has(prBusyKey(path, pr))) return
-
-  if (action === 'github') {
-    return postOpen(`api/prs/open?path=${encodeURIComponent(path)}&number=${pr.number}`, `PR #${pr.number}`, 'github')
-  }
-
-  const repo = findRepo(path)
-  const held = repo !== undefined && prWorktree(repo, pr) !== undefined
-  if (!held && action === 'window') return openWindow(prHash(path, pr.number))
-  if (!held && action === 'page') {
-    selectedItem = pr.number
-    location.hash = prHash(path, pr.number)
-    return
-  }
-
-  const folder = await prCheckout(path, pr)
-  if (folder === null) return
-
-  if (action === 'zed' || action === 'intellij') return openWorktreeTool(folder, action)
-  if (action === 'window') return openWindow(worktreeHash(folder))
-
-  const route = parseRoute(location.hash)
-  if (route.kind !== 'prs' || route.path !== path) return
-
-  selectedItem = pr.number
-  if (action === 'worktree' || action === 'page') location.hash = worktreeHash(folder)
-  else if (action === 'claude') openWorktree(folder, 'claude')
-}
-
-// Runs the action `action` on the worktree at `path` of the main checkout at `main`. The page actions run only while its PRs page shows.
-function runWipAction(main, path, action) {
-  if (action === 'refresh') return loadWorktreeStats(main, worktreeStats?.key ?? '')
-  if (action === 'zed' || action === 'intellij') return openWorktreeTool(path, action)
-  if (action === 'window') return openWindow(worktreeHash(path))
-
-  const route = parseRoute(location.hash)
-  if (route.kind !== 'prs' || route.path !== main) return
-
-  selectedItem = path
-  if (action === 'worktree') location.hash = worktreeHash(path)
-  else if (action === 'claude') openWorktree(path, 'claude')
 }
 
 // Scrolls the timeline pane to show the card of node `index`.
@@ -6056,7 +4091,7 @@ function resizeSessionPage(page, width = leftWidth) {
 // Clamps the left column of the shown session item to the new window width.
 function onSessionResize() {
   const page = $('page').firstElementChild
-  if (page !== null && page === worktreeView.el && worktreeView.item !== null && worktreeView.item !== GITHUB_ITEM) resizeSessionPage(page)
+  if (page !== null && page === worktreeView.el && worktreeView.item !== null) resizeSessionPage(page)
 }
 
 // Resizes the left column while the splitter is dragged.
@@ -6144,50 +4179,31 @@ function renderNotFound() {
   $('page').innerHTML = '<div class="column"><p class="empty">session not found</p></div>'
 }
 
-// Draws the red `⚠` next to the board title while a terminal tab needs attention.
-function renderAlert() {
-  const html = terminalsAlertHtml()
-  if (alertHtml === html) return
-
-  $('alert').innerHTML = html
-  alertHtml = html
-}
-
-// Shows the page of the route and syncs the window title. While the editor is open, shows only the edited file.
-// A route to a PR page goes to the worktree that holds its PR, when one does: to its GitHub item when it has one, else to its Terminal item.
-// A route that enters a worktree on its Terminal item goes to its first session item instead when `sessionEntry` names one.
-// A route to a GitHub item adds it to the bar of its worktree.
-// A route off the Terminal item parks the shown worktree terminal. A route off the Terminal item of the edited tab name drops the edit.
-// A route off a GitHub item and off a PR page hides the GitHub view.
+// Shows the page of the route. While the editor is open, shows only the edited file.
+// A route to a PR page goes to the worktree page that holds its PR, when one does.
+// A route to a worktree page goes to its first session item when `sessionEntry` names one.
 // A route into a worktree page records its origin. A route into a PR page from its PRs page keeps the PRs filter.
 // A route off the PRs page drops its PRs, selection and filter.
-// A route off the worktree pages and off the PR pages drops their PRs. Redraws the open pop-ups. Marks the shown tab in attention seen, then renders again.
+// A route off the worktree pages and off the PR pages drops their PRs.
 function render() {
-  if (jump !== null) renderJump()
-  if (githubPopup !== null) renderGithubPopup()
-
   let route = parseRoute(location.hash)
   if (editing !== null && !routeShows(route, editing)) return
   const holder = route.kind === 'pr' ? prPageHolder(route) : null
   if (holder !== null) {
-    location.replace(hasGithubItem(holder) ? githubHash(holder) : worktreeHash(holder))
+    location.replace(worktreeHash(holder))
     route = parseRoute(location.hash)
   }
 
   const entry = sessionEntry(route)
-  terminalEntry = null
   if (entry !== null) {
     location.replace(entry)
     route = parseRoute(location.hash)
   }
-  if (route.kind === 'github' && hasGithubItem(route.path)) githubItems.add(route.path)
 
-  if (route.kind !== 'worktree') parkWorktreeTerminal()
-  if (!routeShowsGithub(route)) hideGithubView()
-  if (renaming !== null && (route.kind !== 'worktree' || route.path !== renaming.path)) renaming = null
   recordPageOrigin(route)
   recordPrPageFilter(route)
   if (routePage(route) === null && route.kind !== 'pr') worktreePrs = null
+  if (routePage(route) === null) worktreePrUrl = null
 
   if (route.kind !== 'prs') {
     prsState = null
@@ -6198,17 +4214,13 @@ function render() {
 
   renderSeq += 1
   shownHash = location.hash
-  renderAlert()
   renderPage(route)
-  syncTitle()
-  if (markSeen()) render()
 }
 
 // Shows the page of `route`.
 function renderPage(route) {
   if (route.kind === 'dashboard') return renderDashboard()
   if (route.kind === 'worktree') return renderWorktreePage(route.path, null, null)
-  if (route.kind === 'github') return renderWorktreePage(route.path, null, null, true)
   if (route.kind === 'prs') return renderPrsPage(route.path)
   if (route.kind === 'pr') return renderPrPage(route)
 
@@ -6238,127 +4250,14 @@ function recordPrPageFilter(route) {
   else if (shown.kind === 'prs' && shown.path === route.path) prPageFilter = prFilter
 }
 
-// Returns true when `route` shows the root page of a standalone window, whatever file of a session it shows.
-function isRoot(route) {
-  if (standaloneRoot === null || route.kind !== standaloneRoot.kind) return false
-  if (route.kind === 'session') return sessionHref(route) === sessionHref(standaloneRoot)
-  if (route.kind === 'pr') return route.path === standaloneRoot.path && route.number === standaloneRoot.number
-  return route.path === standaloneRoot.path
-}
-
-// Returns the paths of the worktrees whose pages and sessions a standalone window may show.
-function standaloneWorktrees() {
-  if (standaloneRoot.kind === 'worktree' || standaloneRoot.kind === 'github') return [standaloneRoot.path]
-
-  if (standaloneRoot.kind === 'session') {
-    const session = state.sessions.find((s) => sessionHref(s) === sessionHref(standaloneRoot))
-    const path = session === undefined ? null : listedWorktree(session.worktree)
-    return path === null ? [] : [path]
-  }
-
-  if (standaloneRoot.kind === 'prs') {
-    const repo = reposState?.repos.find((r) => r.path === standaloneRoot.path)
-    return repo === undefined ? [] : repo.worktrees.map((worktree) => worktree.path)
-  }
-
-  if (standaloneRoot.kind === 'pr') {
-    const repo = findRepo(standaloneRoot.path)
-    const pr = prPagePr(standaloneRoot)
-    const worktree = repo === undefined || pr === undefined ? undefined : prWorktree(repo, pr)
-    return worktree === undefined ? [] : [worktree.path]
-  }
-  return []
-}
-
-// Returns true when the window may show `route`.
-function inScope(route) {
-  if (standaloneRoot === null || isRoot(route)) return true
-  if (route.kind === 'pr') return standaloneRoot.kind === 'prs' && standaloneRoot.path === route.path
-
-  const worktrees = standaloneWorktrees()
-  const scoped = (path) => worktrees.some((worktree) => sameWorktree(worktree, path))
-  if (route.kind === 'worktree' || route.kind === 'github') return scoped(route.path)
-  if (route.kind !== 'session') return false
-
-  const session = state.sessions.find((s) => sessionHref(s) === sessionHref(route))
-  return session !== undefined && scoped(session.worktree)
-}
-
-// Returns the hash a back key goes to for the destination `hash`, or null when the back key does nothing.
-function backTarget(hash) {
-  if (standaloneRoot === null) return hash
-  if (isRoot(parseRoute(shownHash))) return null
-  return inScope(parseRoute(hash)) ? hash : rootHash
-}
-
-// Returns the title of a standalone window, or null in the main window or while the names of its root are unknown.
-function standaloneTitle() {
-  if (standaloneRoot === null) return null
-
-  if (standaloneRoot.kind === 'worktree' || standaloneRoot.kind === 'github') {
-    const found = findWorktree(standaloneRoot.path)
-    return found === null ? null : `Jam · ${found.repo.repo}/${found.worktree.branch ?? found.worktree.head ?? ''}`
-  }
-
-  if (standaloneRoot.kind === 'session') {
-    const session = state.sessions.find((s) => sessionHref(s) === sessionHref(standaloneRoot))
-    return session === undefined ? null : `Jam · ${branchName(session)}`
-  }
-
-  if (standaloneRoot.kind === 'prs') {
-    const repo = findRepo(standaloneRoot.path)
-    return repo === undefined ? null : `Jam · ${repo.repo} PRs`
-  }
-
-  if (standaloneRoot.kind === 'pr') {
-    const repo = findRepo(standaloneRoot.path)
-    const pr = prPagePr(standaloneRoot)
-    return repo === undefined || pr === undefined ? null : `Jam · ${repo.repo} #${standaloneRoot.number} ${pr.title}`
-  }
-  return null
-}
-
-// Sets the app window title to `standaloneTitle()` when it changed. Does nothing in a browser.
-function syncTitle() {
-  const title = standaloneTitle()
-  if (window.__TAURI__?.window === undefined || title === null || title === windowTitle) return
-
-  windowTitle = title
-  window.__TAURI__.window
-    .getCurrentWindow()
-    .setTitle(title)
-    .catch((err) => tell(`Could not set the window title: ${err}`))
-}
-
-// Renders the new route. An out-of-scope route restores the shown route. Leaving the edited file asks to discard unsaved changes, and cancel restores the shown route.
+// Renders the new route. Leaving the edited file asks to discard unsaved changes, and cancel restores the shown route.
 function onHashChange() {
-  if (!inScope(parseRoute(location.hash))) {
-    location.hash = shownHash
-    return
-  }
-
   if (editing === null || routeShows(parseRoute(location.hash), editing)) return render()
 
   const back = shownHash
   confirmDiscard(render, () => {
     location.hash = back
   })
-}
-
-// Answers a close request of the app window: true closes it now, false keeps it while the user answers the discard prompt.
-function onCloseRequested() {
-  if (!hasUnsavedChanges()) return true
-
-  if (!$('modal').open) confirmDiscard(closeWindow)
-  return false
-}
-
-// Asks the app to close its window. Does nothing in a browser.
-function closeWindow() {
-  window.__TAURI__?.window
-    .getCurrentWindow()
-    .close()
-    .catch((err) => tell(`Could not close the window: ${err}`))
 }
 
 // Asks the browser to confirm a reload or close while the editor holds unsaved changes.
@@ -6392,7 +4291,6 @@ function filterKey(key, field) {
 }
 
 // Runs the session item shortcut for `key` on `session` and returns true when it acted.
-// The tool keys open the listed worktree of `session`, else the worktree that `session` records.
 function sessionKey(key, session) {
   if (BACK_KEYS.includes(key)) {
     leavePage()
@@ -6411,38 +4309,6 @@ function sessionKey(key, session) {
     return true
   }
 
-  if (key === REMOVE_WORKTREE_KEY) {
-    const path = sessionWorktree(session)
-    if (findWorktree(path) === null) return false
-
-    removeWorktree(path)
-    return true
-  }
-
-  if (key === REVIEW_KEY) {
-    const path = sessionWorktree(session)
-    if (path === null || !hasOpenPr(path)) return false
-
-    confirmDiscard(() => startReview(path))
-    return true
-  }
-
-  if (key === REFRESH_BRANCH_KEY) {
-    const path = sessionWorktree(session)
-    if (path === null || !hasOpenPr(path)) return false
-
-    refreshBranch(path)
-    return true
-  }
-
-  if (key === DISMISS_KEY) {
-    const path = sessionWorktree(session)
-    if (path === null || worktreeNotification(path) === undefined) return false
-
-    dismissNotification(path)
-    return true
-  }
-
   if (key === SUBMIT_KEY) {
     if (sessionView.submit === null) return false
 
@@ -6450,21 +4316,15 @@ function sessionKey(key, session) {
     return true
   }
 
-  if (!Object.hasOwn(WORKTREE_KEYS, key)) return false
-
-  const action = WORKTREE_KEYS[key]
-  const path = sessionWorktree(session)
-  if (action === 'lazygit' || action === 'shell') openSessionWorktree(session, action)
-  else if (findWorktree(path) === null) openTool(session, action)
-  else openWorktreeTool(path, action)
-  return true
+  return key === GITHUB_KEY && openWorktreeGithub(sessionWorktree(session))
 }
 
-// Runs the shortcut for `key` on the page of the missing session `route` and returns true when it acted. A back key off the root of a standalone window goes to the root.
-function missingSessionKey(key, route) {
-  if (standaloneRoot === null || isRoot(route) || !BACK_KEYS.includes(key)) return false
+// Opens the GitHub page of the linked worktree at `path` in a new tab and returns true, or returns false when no checkout lists it.
+function openWorktreeGithub(path) {
+  const found = findWorktree(path)
+  if (found === null) return false
 
-  location.hash = rootHash
+  openGithub(worktreeGithubUrl(found.repo, found.worktree))
   return true
 }
 
@@ -6475,57 +4335,27 @@ function worktreeKey(key, path) {
     return true
   }
 
-  if (findWorktree(path) === null) return false
-
-  if (key === REMOVE_WORKTREE_KEY) {
-    removeWorktree(path)
-    return true
-  }
-
-  if (key === REVIEW_KEY) {
-    if (!hasOpenPr(path)) return false
-
-    startReview(path)
-    return true
-  }
-
-  if (key === REFRESH_BRANCH_KEY) {
-    if (!hasOpenPr(path)) return false
-
-    refreshBranch(path)
-    return true
-  }
-
-  if (key === DISMISS_KEY) {
-    if (worktreeNotification(path) === undefined) return false
-
-    dismissNotification(path)
-    return true
-  }
-  return worktreeAction(path, key)
+  return key === GITHUB_KEY && openWorktreeGithub(path)
 }
 
 // Leaves the shown worktree page for `pageOrigin` once the editor holds no unsaved changes.
 // Restores there the PRs selection and filter, or goes to the home page.
 function leavePage() {
   const origin = pageOrigin ?? { hash: null, selectedItem: null, prFilter: '' }
-  const target = backTarget(origin.hash ?? '#/')
-  if (target === null) return
 
   confirmDiscard(() => {
     if (origin.hash !== null) {
       selectedItem = origin.selectedItem
       prFilter = origin.prFilter
     }
-    location.hash = target
+    location.hash = origin.hash ?? '#/'
   })
 }
 
 // Runs the PRs page shortcut for `key` on the PRs page of the main checkout at `path` and returns true when it acted.
 function prsKey(key, path) {
   if (BACK_KEYS.includes(key)) {
-    const target = backTarget('#/')
-    if (target !== null) location.hash = target
+    location.hash = '#/'
     return true
   }
 
@@ -6539,43 +4369,29 @@ function prsKey(key, path) {
     return true
   }
 
-  if (key === NEW_WORKTREE_KEY) {
-    createWorktree(path)
-    return true
-  }
-
-  const worktree = shownWorktree(selectedItem)
-  if (worktree !== undefined) {
-    if (!Object.hasOwn(WIP_KEYS, key)) return false
-
-    runWipAction(path, worktree.path, WIP_KEYS[key])
-    return true
-  }
+  if (key === 'Enter') return openSelectedRow(path)
+  if (key !== GITHUB_KEY) return false
 
   const pr = shownPr(selectedItem)
-  if (pr === undefined || !Object.hasOwn(PR_KEYS, key)) return false
+  if (pr === undefined) return false
 
-  runPrAction(path, pr, PR_KEYS[key])
+  openGithub(pr.url)
   return true
 }
 
 // Runs the PR page shortcut for `key` on the PR page `route` and returns true when it acted.
 function prPageKey(key, route) {
   if (BACK_KEYS.includes(key)) {
-    const target = backTarget(prsHash(route.path))
-    if (target === null) return true
-
     selectedItem = route.number
     prFilter = prPageFilter
-    location.hash = target
+    location.hash = prsHash(route.path)
     return true
   }
 
   const pr = prPagePr(route)
-  if (pr === undefined || !Object.hasOwn(PR_PAGE_KEYS, key)) return false
+  if (pr === undefined || key !== GITHUB_KEY) return false
 
-  if (PR_PAGE_KEYS[key] === 'checkout') checkOutPrPage(route.path, pr)
-  else runPrAction(route.path, pr, PR_PAGE_KEYS[key])
+  openGithub(pr.url)
   return true
 }
 
@@ -6601,64 +4417,18 @@ function editorKey(event) {
   return true
 }
 
-// Returns true for Shift+Cmd+K, false for Shift+Cmd+J, and null for any other key.
-function zoomKey(event) {
-  if (!event.metaKey || !event.shiftKey || event.ctrlKey || event.altKey) return null
-
-  const key = event.key.toLowerCase()
-  if (key === 'k') return true
-  if (key === 'j') return false
-  return null
+// Returns true for Cmd+S, the key of the first session item.
+function firstItemKey(event) {
+  return event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's'
 }
 
-// Returns true for Cmd+K with no other modifier.
-function clearKey(event) {
-  return event.metaKey && !event.shiftKey && !event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'k'
-}
-
-// Returns the terminal tab action of `event`: `previous` for Shift+Cmd+[, `next` for Shift+Cmd+], `rename` for Cmd+I, and null for any other key.
-function tabKey(event) {
-  if (!event.metaKey || event.ctrlKey || event.altKey) return null
-
-  const key = event.key.toLowerCase()
-  if (event.shiftKey) {
-    if (key === '[' || key === '{') return 'previous'
-    if (key === ']' || key === '}') return 'next'
-    return null
-  }
-
-  if (key === 'i') return 'rename'
-  return null
-}
-
-// Returns the bar item of `event`: `terminal` for Cmd+T, `github` for Cmd+G, `session` for Cmd+S, and null for any other key.
-function barItemKey(event) {
-  if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return null
-
-  const key = event.key.toLowerCase()
-  return Object.hasOwn(BAR_ITEM_KEYS, key) ? BAR_ITEM_KEYS[key] : null
-}
-
-// Returns the bar step of `event`: `previous` for Alt+Cmd+[, `next` for Alt+Cmd+], and null for any other key.
-function barKey(event) {
+// Returns the step of `event` through the bar: `previous` for Alt+Cmd+[, `next` for Alt+Cmd+], and null for any other key.
+function stepKey(event) {
   if (!event.metaKey || !event.altKey || event.ctrlKey || event.shiftKey) return null
 
   if (event.code === 'BracketLeft') return 'previous'
   if (event.code === 'BracketRight') return 'next'
   return null
-}
-
-// Returns the pop-up tab of `event`: `branches`, `worktrees` and `terminals` for Shift+Cmd+B, W and T, and null for any other key.
-function jumpShortcut(event) {
-  if (!event.metaKey || !event.shiftKey || event.ctrlKey || event.altKey) return null
-
-  const key = event.key.toLowerCase()
-  return Object.hasOwn(JUMP_SHIFT_KEYS, key) ? JUMP_SHIFT_KEYS[key] : null
-}
-
-// Returns true for Shift+Cmd+G, the key of the GitHub pop-up.
-function githubShortcut(event) {
-  return event.metaKey && event.shiftKey && !event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'g'
 }
 
 // Returns the text size step of `event`: 1 for Cmd+= and Cmd++, -1 for Cmd+-, and null for any other key.
@@ -6670,115 +4440,10 @@ function textSizeKey(event) {
   return null
 }
 
-// Returns the window action of `event`: `detach` for Cmd+N, `board` for Cmd+0, and null for any other key.
-function windowKey(event) {
-  if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return null
-
-  if (event.key.toLowerCase() === 'n') return 'detach'
-  if (event.key === '0') return 'board'
-  return null
-}
-
-// Runs the window action `action` and returns true when it applies to this window.
-function runWindowAction(action) {
-  if (action === 'detach') {
-    if (!canDetach(location.hash)) return false
-    detachWorktree()
-    return true
-  }
-
-  if (standaloneRoot === null || window.__TAURI__ === undefined) return false
-  openMainWindow()
-  return true
-}
-
-// Handles `event` in the open pop-up and returns true when it acted. The shortcut of the active tab closes the pop-up.
-function jumpKey(event) {
-  const tab = jumpShortcut(event)
-  if (tab !== null) {
-    toggleJumpTab(tab)
-    return true
-  }
-
-  const tabAction = tabKey(event)
-  if (tabAction === 'previous' || tabAction === 'next') {
-    stepJumpTab(tabAction === 'next' ? 1 : -1)
-    return true
-  }
-
-  if (event.key === 'Escape') {
-    closeJump()
-    return true
-  }
-
-  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-    moveJumpSelection(event.key === 'ArrowDown' ? 1 : -1)
-    return true
-  }
-
-  if (event.key !== 'Enter') return false
-
-  const row = shownJumpRows().find((shown) => shown.path === jump.selected)
-  if (row === undefined) return false
-
-  openJumpRow(row, event.metaKey)
-  return true
-}
-
-// Handles `event` in the open GitHub pop-up and returns true when it acted. Shift+Cmd+G and Escape close the pop-up.
-function githubPopupKey(event) {
-  if (githubShortcut(event) || event.key === 'Escape') {
-    closeGithubPopup()
-    return true
-  }
-
-  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-    moveGithubSelection(event.key === 'ArrowDown' ? 1 : -1)
-    return true
-  }
-
-  if (event.key !== 'Enter') return false
-
-  const row = shownGithubRows().find((shown) => shown.id === githubPopup.selected)
-  if (row === undefined) return false
-
-  runGithubRow(row)
-  return true
-}
-
-// Dispatches a shortcut key to the open pop-up, or else to the shown page. Leaves every key to the modal above the pop-up.
-// In the app, leaves the keys of the Go menu items to the menu.
+// Dispatches a shortcut key to the shown page.
 function onKey(event) {
-  if (jump !== null) {
-    if (!$('modal').open && jumpKey(event)) event.preventDefault()
-    return
-  }
-
-  if (githubPopup !== null) {
-    if (!$('modal').open && githubPopupKey(event)) event.preventDefault()
-    return
-  }
-
-  const jumpTab = jumpShortcut(event)
-  if (jumpTab !== null && window.__TAURI__ === undefined && !$('modal').open && !$('shortcuts').open) {
-    event.preventDefault()
-    openJump(jumpTab)
-    return
-  }
-
-  if (githubShortcut(event) && window.__TAURI__ === undefined && !$('modal').open && !$('shortcuts').open && openGithubPopup(null)) {
-    event.preventDefault()
-    return
-  }
-
-  const windowAction = windowKey(event)
-  if (windowAction !== null && window.__TAURI__ === undefined && !$('modal').open && !$('shortcuts').open && runWindowAction(windowAction)) {
-    event.preventDefault()
-    return
-  }
-
   const textStep = textSizeKey(event)
-  if (textStep !== null && window.__TAURI__ === undefined && !$('modal').open && !$('shortcuts').open) {
+  if (textStep !== null && !$('modal').open && !$('shortcuts').open) {
     event.preventDefault()
     stepTextSize(textStep)
     return
@@ -6794,36 +4459,16 @@ function onKey(event) {
     return
   }
 
-  const zoom = zoomKey(event)
-  if (zoom !== null && zoomWorktreeTerminal(zoom)) {
+  const barStep = stepKey(event)
+  if (barStep !== null && !$('modal').open && stepBarItem(barStep === 'next' ? 1 : -1)) {
     event.preventDefault()
     return
   }
 
-  if (clearKey(event) && !$('modal').open && clearWorktreeTerminal()) {
+  if (firstItemKey(event) && !$('modal').open && goToFirstItem()) {
     event.preventDefault()
     return
   }
-
-  const tabAction = tabKey(event)
-  if (tabAction !== null && !$('modal').open && worktreeTabAction(tabAction)) {
-    event.preventDefault()
-    return
-  }
-
-  const barStep = barKey(event)
-  if (barStep !== null && window.__TAURI__ === undefined && !$('modal').open && stepBarItem(barStep === 'next' ? 1 : -1)) {
-    event.preventDefault()
-    return
-  }
-
-  const barItem = barItemKey(event)
-  if (barItem !== null && window.__TAURI__ === undefined && !$('modal').open && goToBarItem(barItem)) {
-    event.preventDefault()
-    return
-  }
-
-  if (event.target.closest('#term-view')) return
 
   const key = shortcutKey(event)
   if (key === null) return
@@ -6847,7 +4492,7 @@ function onKey(event) {
   const route = parseRoute(location.hash)
   if (route.kind === 'dashboard') return
 
-  if (route.kind === 'worktree' || route.kind === 'github') {
+  if (route.kind === 'worktree') {
     if (worktreeKey(key, route.path)) event.preventDefault()
     return
   }
@@ -6863,42 +4508,7 @@ function onKey(event) {
   }
 
   const session = state.sessions.find((s) => sessionHref(s) === sessionHref(route))
-  if (session ? sessionKey(key, session) : missingSessionKey(key, route)) event.preventDefault()
-}
-
-// Runs the item `id` of the app's Go menu as `onKey` runs its key, and returns true when it acted. `githubUrl` is the URL of the shown GitHub view, or null.
-function onMenuShortcut(id, githubUrl) {
-  const tab = Object.hasOwn(GO_TABS, id) ? GO_TABS[id] : null
-  if (jump !== null) {
-    if (tab === null || $('modal').open) return false
-    toggleJumpTab(tab)
-    return true
-  }
-
-  if (githubPopup !== null) {
-    if (id !== 'go-github' || $('modal').open) return false
-    closeGithubPopup()
-    return true
-  }
-
-  if ($('modal').open || $('shortcuts').open) return false
-
-  if (tab !== null) {
-    openJump(tab)
-    return true
-  }
-
-  if (id === 'go-github') return openGithubPopup(githubUrl)
-  if (Object.hasOwn(GO_WINDOW_ACTIONS, id)) return runWindowAction(GO_WINDOW_ACTIONS[id])
-  if (Object.hasOwn(GO_BAR_STEPS, id)) return !editorFocused() && stepBarItem(GO_BAR_STEPS[id])
-  if (Object.hasOwn(GO_BAR_ITEMS, id)) return !editorFocused() && goToBarItem(GO_BAR_ITEMS[id])
-  return false
-}
-
-// Returns true while the editor holds the focus.
-function editorFocused() {
-  const focused = document.activeElement ?? null
-  return editing !== null && focused !== null && focused.closest('#view') !== null
+  if (session && sessionKey(key, session)) event.preventDefault()
 }
 
 // Returns the number stored at `key` when `valid` accepts it, or null.
@@ -6931,11 +4541,9 @@ function readFontSize() {
   return readStoredNumber(FONT_KEY, (size) => isIntegerIn(size, FONT_MIN, FONT_MAX)) ?? FONT_DEFAULT
 }
 
-// Reads the stored terminal font size and zoom factors.
+// Reads the stored zoom factors.
 function readTabSizes() {
-  terminalSize = readStoredNumber(TERMINAL_FONT_KEY, (size) => isIntegerIn(size, TERMINAL_FONT_MIN, TERMINAL_FONT_MAX))
   viewerZoom = readStoredNumber(VIEWER_ZOOM_KEY, isZoomLevel) ?? 1
-  githubZoom = readStoredNumber(GITHUB_ZOOM_KEY, isZoomLevel) ?? 1
 }
 
 function showFontSize(size) {
@@ -6944,19 +4552,6 @@ function showFontSize(size) {
   $('font-value').textContent = `${size}px`
   $('font-down').disabled = size <= FONT_MIN
   $('font-up').disabled = size >= FONT_MAX
-
-  resizeTerminals()
-  showGithubView()
-}
-
-// Sets the font size of every worktree terminal and fits it to its element.
-function resizeTerminals() {
-  for (const { tabs } of worktreeTerms.values()) {
-    for (const tab of tabs) {
-      tab.term.options.fontSize = terminalFontSize()
-      tab.fit.fit()
-    }
-  }
 }
 
 function showViewerZoom() {
@@ -6967,12 +4562,6 @@ function stepFontSize(step) {
   const size = Math.min(FONT_MAX, Math.max(FONT_MIN, fontSize + step))
   showFontSize(size)
   writeStored(FONT_KEY, size)
-}
-
-function stepTerminalSize(step) {
-  terminalSize = Math.min(TERMINAL_FONT_MAX, Math.max(TERMINAL_FONT_MIN, terminalFontSize() + step))
-  writeStored(TERMINAL_FONT_KEY, terminalSize)
-  resizeTerminals()
 }
 
 // Returns the zoom level `step` levels away from `zoom`, within the first and the last level.
@@ -6987,26 +4576,15 @@ function stepViewerZoom(step) {
   showViewerZoom()
 }
 
-function stepGithubZoom(step) {
-  githubZoom = stepZoom(githubZoom, step)
-  writeStored(GITHUB_ZOOM_KEY, githubZoom)
-  showGithubView()
-}
-
-// Steps the text size of the shown tab by `step`: the GitHub view, the worktree terminals, the session viewer, or else the board.
+// Steps the text size of the shown tab by `step`: the session viewer, or else the board.
 function stepTextSize(step) {
-  const { kind } = parseRoute(location.hash)
-  if (kind === 'github' || (kind === 'pr' && window.__TAURI__ !== undefined)) stepGithubZoom(step)
-  else if (kind === 'worktree') stepTerminalSize(step)
-  else if (kind === 'session') stepViewerZoom(step)
+  if (parseRoute(location.hash).kind === 'session') stepViewerZoom(step)
   else stepFontSize(step)
 }
 
 async function poll() {
   try {
-    const [{ sessions, problems }, , terminals] = await Promise.all([loadSessions(), loadRepos(), loadTerminals(), loadNotifications()])
-    if (terminals !== null) syncTerminals(terminals)
-    markSeen()
+    const [{ sessions, problems }] = await Promise.all([loadSessions(), loadRepos(), loadNotifications()])
     for (const session of sessions) {
       const problem = sessionProblem(session)
       if (problem !== null) problems.push(`${sessionName(session)}: ${problem}`)
@@ -7031,21 +4609,10 @@ $('font-up').addEventListener('click', () => stepFontSize(1))
 readTabSizes()
 showFontSize(readFontSize())
 showViewerZoom()
-if (standaloneRoot !== null) $('board-header').hidden = true
-
-$('modal-input').addEventListener('keydown', onModalInputKey)
-$('jump-input').addEventListener('input', onJumpInput)
-$('jump-tabs').addEventListener('click', onJumpTabsClick)
-$('jump').addEventListener('close', () => { jump = null })
-$('github-popup-input').addEventListener('input', onGithubPopupInput)
-$('github-popup').addEventListener('close', () => { githubPopup = null })
-for (const id of GITHUB_OVERLAYS) $(id).addEventListener('close', showGithubView)
 
 window.addEventListener('hashchange', onHashChange)
 window.addEventListener('beforeunload', onBeforeUnload)
 window.addEventListener('resize', onSessionResize)
-window.addEventListener('resize', showGithubView)
-window.addEventListener('focus', onWindowFocus)
 window.addEventListener('message', onLessonMessage)
 document.addEventListener('keydown', onKey)
 state.failedChecks = timelineSelfCheck()

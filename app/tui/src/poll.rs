@@ -333,6 +333,15 @@ mod tests {
 
             Ok(json!({ "sessions": sessions }).to_string())
         }
+
+        fn run_in(
+            &self,
+            _folder: &str,
+            _program: &str,
+            _args: &[String],
+        ) -> Result<String, String> {
+            unreachable!("the poll never runs in a folder")
+        }
     }
 
     fn repo() -> Repo {

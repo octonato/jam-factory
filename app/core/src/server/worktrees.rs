@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Lists the titles and line counts of, creates and removes the linked worktrees of the configured main checkouts.
+//! Lists the titles and line counts of, finds the PR of, creates and removes the linked worktrees of the configured main checkouts.
 //! Routes: `GET /api/worktrees/stats?path=<main checkout>`, `GET /api/worktrees/stats?worktree=<worktree>`,
-//! `GET /api/worktrees/merged?path=<worktree>`,
-//! `POST /api/worktrees?path=<main checkout>&name=<name>[&issue=<N>]` and `POST /api/worktrees/remove?path=<worktree>[&force=true]`.
+//! `GET /api/worktrees/pr?path=<worktree>`, `POST /api/worktrees?path=<main checkout>&name=<name>[&issue=<N>]`
+//! and `POST /api/worktrees/remove?path=<worktree>[&force=true]`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,7 +30,6 @@ use super::issues::view_issue;
 use super::notes::{ISSUE_NOTE, write_note};
 use super::prs::{Runner, SystemRunner, configured_main, worktree_folder};
 use super::repos::{Repo, RepoList, Worktree, list};
-use super::terminals::Terminals;
 
 const TEXT: &str = "text/plain; charset=utf-8";
 
@@ -44,15 +43,46 @@ struct WorktreeStats {
     merged: bool,
 }
 
-/// Answers `GET /api/worktrees/stats` and `GET /api/worktrees/merged` with `repos`.
+/// Answers `GET /api/worktrees/stats` and `GET /api/worktrees/pr` with `repos`.
 pub fn get(repos: &dyn RepoList, target: &str) -> Response {
-    let runner = SystemRunner { bin: None };
+    get_with(repos, target, &SystemRunner { bin: None })
+}
 
+/// Answers `GET /api/worktrees/stats` and `GET /api/worktrees/pr` with `repos`, running `git` and `gh` with `runner`.
+pub fn get_with(repos: &dyn RepoList, target: &str, runner: &dyn Runner) -> Response {
     match segments(target)[..] {
-        ["", "api", "worktrees", "stats"] => stats_reply(repos, target, &runner),
-        ["", "api", "worktrees", "merged"] => merged_reply(repos, target, &runner),
+        ["", "api", "worktrees", "stats"] => stats_reply(repos, target, runner),
+        ["", "api", "worktrees", "pr"] => pr_reply(repos, target, runner),
         _ => Response::error(404),
     }
+}
+
+/// Answers `GET /api/worktrees/pr?path=<worktree>` with `{"url": ...}`: the PR of its branch in any state, or null when `gh` finds none.
+fn pr_reply(repos: &dyn RepoList, target: &str, runner: &dyn Runner) -> Response {
+    let linked =
+        query_field(target, "path").and_then(|path| linked_worktree(repos, Path::new(&path)));
+
+    let Some((_, worktree)) = linked else {
+        return Response::error(404);
+    };
+
+    let url = runner
+        .run(
+            Path::new(&worktree.path),
+            "gh",
+            &["pr", "view", "--json", "url"],
+        )
+        .ok()
+        .and_then(|json| pr_url(&json));
+
+    json_response(&json!({ "url": url }))
+}
+
+/// The `url` field of the `gh pr view --json url` output `json`.
+fn pr_url(json: &str) -> Option<String> {
+    let reply: serde_json::Value = serde_json::from_str(json).ok()?;
+
+    reply.get("url")?.as_str().map(str::to_string)
 }
 
 /// Answers `GET /api/worktrees/stats?worktree=<linked worktree>` with the stats of that worktree,
@@ -178,25 +208,20 @@ fn line_counts(numstat: &str) -> (u64, u64) {
         })
 }
 
-/// Answers `POST /api/worktrees` and `POST /api/worktrees/remove` with `repos` and `terminals`.
-pub fn post(repos: &dyn RepoList, terminals: &Terminals, request: &Request) -> Response {
-    post_with(repos, terminals, request, &SystemRunner { bin: None })
+/// Answers `POST /api/worktrees` and `POST /api/worktrees/remove` with `repos`.
+pub fn post(repos: &dyn RepoList, request: &Request) -> Response {
+    post_with(repos, request, &SystemRunner { bin: None })
 }
 
-/// Answers `POST /api/worktrees` and `POST /api/worktrees/remove` with `repos` and `terminals`, running `git` with `runner`.
-pub fn post_with(
-    repos: &dyn RepoList,
-    terminals: &Terminals,
-    request: &Request,
-    runner: &dyn Runner,
-) -> Response {
+/// Answers `POST /api/worktrees` and `POST /api/worktrees/remove` with `repos`, running `git` with `runner`.
+pub fn post_with(repos: &dyn RepoList, request: &Request, runner: &dyn Runner) -> Response {
     if !same_origin(request) {
         return Response::error(403);
     }
 
     match segments(&request.target)[..] {
         ["", "api", "worktrees"] => add(repos, request, runner),
-        ["", "api", "worktrees", "remove"] => remove(repos, terminals, request, runner),
+        ["", "api", "worktrees", "remove"] => remove(repos, request, runner),
         _ => Response::error(404),
     }
 }
@@ -352,27 +377,9 @@ fn refresh(main: &Path, runner: &dyn Runner) -> Result<(), String> {
         .map(|_| ())
 }
 
-/// Answers `GET /api/worktrees/merged?path=<worktree>` with `{ "merged": bool }`.
-fn merged_reply(repos: &dyn RepoList, target: &str, runner: &dyn Runner) -> Response {
-    let Some(path) = query_field(target, "path") else {
-        return Response::error(404);
-    };
-
-    let Some((main, worktree)) = linked_worktree(repos, Path::new(&path)) else {
-        return Response::error(404);
-    };
-
-    json_response(&json!({ "merged": is_merged(&main, &worktree, runner) }))
-}
-
-/// Removes the linked worktree named by the `path` query field of `request`, deletes its branch, and kills its terminals.
+/// Removes the linked worktree named by the `path` query field of `request` and deletes its branch.
 /// Without `force=true`, it removes nothing when the worktree is not merged into its main checkout.
-fn remove(
-    repos: &dyn RepoList,
-    terminals: &Terminals,
-    request: &Request,
-    runner: &dyn Runner,
-) -> Response {
+fn remove(repos: &dyn RepoList, request: &Request, runner: &dyn Runner) -> Response {
     let Some(path) = query_field(&request.target, "path") else {
         return Response::error(404);
     };
@@ -393,8 +400,6 @@ fn remove(
     if let Err(error) = runner.git(dir, GitMode::Safe, &remove) {
         return text_response(409, &error);
     }
-
-    terminals.kill_in(Path::new(&path));
 
     if let Some(branch) = &worktree.branch
         && let Err(error) = runner.git(dir, GitMode::Safe, &["branch", "-D", branch])
@@ -545,7 +550,6 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::server::pty::Program;
     use crate::server::repos::{find_main, is_worktree};
 
     /// The main checkouts `paths` with the GitHub user `user`.
@@ -660,7 +664,7 @@ mod tests {
         };
         let repos = repos(&main, Some("octonato"));
 
-        let response = post(&repos, &Terminals::default(), &request(&main, " fix-it "));
+        let response = post(&repos, &request(&main, " fix-it "));
 
         assert_eq!(response.status, 200, "{}", text(&response));
 
@@ -684,7 +688,7 @@ mod tests {
         };
         let repos = repos(&main, None);
 
-        let response = post(&repos, &Terminals::default(), &request(&main, "fix-it"));
+        let response = post(&repos, &request(&main, "fix-it"));
 
         assert_eq!(response.status, 200, "{}", text(&response));
 
@@ -762,11 +766,7 @@ mod tests {
         commit(&pusher, "remote work");
         git(&pusher, &["push", "-q", "origin", "main"]);
 
-        let response = post(
-            &repos(&main, None),
-            &Terminals::default(),
-            &request(&main, "fix"),
-        );
+        let response = post(&repos(&main, None), &request(&main, "fix"));
 
         assert_eq!(response.status, 200, "{}", text(&response));
 
@@ -790,11 +790,7 @@ mod tests {
         git(&pusher, &["push", "-q", "origin", "main"]);
         commit(&main, "local work");
 
-        let response = post(
-            &repos(&main, None),
-            &Terminals::default(),
-            &request(&main, "fix"),
-        );
+        let response = post(&repos(&main, None), &request(&main, "fix"));
 
         assert_eq!(response.status, 409, "{}", text(&response));
         assert!(
@@ -826,7 +822,7 @@ mod tests {
             ("taken", 409),
             ("busy", 409),
         ] {
-            let response = post(&repos, &Terminals::default(), &request(&main, name));
+            let response = post(&repos, &request(&main, name));
 
             assert_eq!(response.status, status, "{name:?}: {}", text(&response));
         }
@@ -844,29 +840,20 @@ mod tests {
         foreign
             .headers
             .push(("Origin".to_string(), "http://evil".to_string()));
-        assert_eq!(
-            post(&repos(&main, None), &Terminals::default(), &foreign).status,
-            403
-        );
+        assert_eq!(post(&repos(&main, None), &foreign).status, 403);
 
         let mut other_route = request(&main, "x");
         other_route.target = other_route.target.replace("worktrees", "worktrees/x");
-        assert_eq!(
-            post(&repos(&main, None), &Terminals::default(), &other_route).status,
-            404
-        );
+        assert_eq!(post(&repos(&main, None), &other_route).status, 404);
 
         let unlisted = repos(&main.parent().unwrap().join("other"), None);
-        assert_eq!(
-            post(&unlisted, &Terminals::default(), &request(&main, "x")).status,
-            404
-        );
+        assert_eq!(post(&unlisted, &request(&main, "x")).status, 404);
 
         let broken = UserRepos {
             paths: vec![main.clone()],
             user: Err("bad config".to_string()),
         };
-        let response = post(&broken, &Terminals::default(), &request(&main, "x"));
+        let response = post(&broken, &request(&main, "x"));
         assert_eq!(response.status, 500);
         assert_eq!(text(&response), "bad config");
     }
@@ -934,7 +921,6 @@ mod tests {
 
         let response = post_with(
             &repos(&main, None),
-            &Terminals::default(),
             &issue_request(&main, "add_x_45", "45"),
             &runner,
         );
@@ -946,7 +932,7 @@ mod tests {
 
         assert_eq!(reply["path"], folder.to_string_lossy().as_ref());
         assert_eq!(
-            fs::read_to_string(folder.join(".nogit/issue.md")).unwrap(),
+            fs::read_to_string(folder.join(".jam-factory/issue.md")).unwrap(),
             "# Add X\n\nhttps://github.com/o/r/issues/45\n"
         );
 
@@ -963,15 +949,10 @@ mod tests {
         };
         let runner = GhStub::new(Ok(ISSUE));
 
-        let response = post_with(
-            &repos(&main, None),
-            &Terminals::default(),
-            &request(&main, "fix"),
-            &runner,
-        );
+        let response = post_with(&repos(&main, None), &request(&main, "fix"), &runner);
 
         assert_eq!(response.status, 200, "{}", text(&response));
-        assert!(!main.parent().unwrap().join("fix/.nogit").exists());
+        assert!(!main.parent().unwrap().join("fix/.jam-factory").exists());
         assert!(runner.gh_calls().is_empty());
     }
 
@@ -987,7 +968,6 @@ mod tests {
         for issue in ["0", "abc"] {
             let response = post_with(
                 &repos(&main, None),
-                &Terminals::default(),
                 &issue_request(&main, "fix", issue),
                 &runner,
             );
@@ -1011,7 +991,6 @@ mod tests {
 
         let response = post_with(
             &repos(&main, None),
-            &Terminals::default(),
             &issue_request(&main, "fix", "45"),
             &runner,
         );
@@ -1377,6 +1356,72 @@ mod tests {
         assert_eq!(checkout.status, 404, "{}", text(&checkout));
     }
 
+    /// The `/api/worktrees/pr` reply for the worktree at `path` of `repos`, running `gh` with `runner`.
+    fn pr_reply(repos: &UserRepos, path: &Path, runner: &GhStub) -> Response {
+        let path = utf8_percent_encode(&path.to_string_lossy(), NON_ALPHANUMERIC).to_string();
+
+        get_with(repos, &format!("/api/worktrees/pr?path={path}"), runner)
+    }
+
+    #[test]
+    fn the_pr_of_a_worktree_is_the_gh_pr_view_url_of_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let fix = add_worktree(&main, "fix");
+        let runner = GhStub::new(Ok(r#"{"url":"https://github.com/o/r/pull/7"}"#));
+
+        let response = pr_reply(&repos(&main, None), &fix, &runner);
+
+        assert_eq!(response.status, 200, "{}", text(&response));
+
+        let reply: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(reply, json!({ "url": "https://github.com/o/r/pull/7" }));
+
+        let view = ["pr", "view", "--json", "url"].map(str::to_string).to_vec();
+        assert_eq!(runner.gh_calls(), [(fix, view)]);
+    }
+
+    #[test]
+    fn the_pr_of_a_worktree_is_null_when_gh_fails_or_gives_no_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let fix = add_worktree(&main, "fix");
+
+        for gh in [Err("no pull requests found for branch \"fix\""), Ok("{}")] {
+            let response = pr_reply(&repos(&main, None), &fix, &GhStub::new(gh));
+
+            assert_eq!(response.status, 200, "{}", text(&response));
+
+            let reply: Value = serde_json::from_slice(&response.body).unwrap();
+            assert_eq!(reply, json!({ "url": null }), "{gh:?}");
+        }
+    }
+
+    #[test]
+    fn the_pr_of_an_unknown_worktree_is_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let repos = repos(&main, None);
+        let runner = GhStub::new(Ok(r#"{"url":"https://github.com/o/r/pull/7"}"#));
+
+        let nowhere = pr_reply(&repos, Path::new("/nowhere"), &runner);
+        assert_eq!(nowhere.status, 404, "{}", text(&nowhere));
+
+        let missing = get_with(&repos, "/api/worktrees/pr", &runner);
+        assert_eq!(missing.status, 404, "{}", text(&missing));
+
+        assert!(runner.gh_calls().is_empty());
+    }
+
     /// Writes a script in `dir` that creates `dir/marker`, and returns the script and the marker.
     fn marker_script(dir: &Path) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
@@ -1440,11 +1485,7 @@ mod tests {
         assert!(marker.exists(), "plain git runs the hook");
         fs::remove_file(&marker).unwrap();
 
-        let response = post(
-            &repos(&main, None),
-            &Terminals::default(),
-            &request(&main, "fix"),
-        );
+        let response = post(&repos(&main, None), &request(&main, "fix"));
 
         assert_eq!(response.status, 200, "{}", text(&response));
         assert!(main.parent().unwrap().join("fix").exists());
@@ -1455,22 +1496,6 @@ mod tests {
     fn squash_merge(dir: &Path, branch: &str) {
         git(dir, &["merge", "-q", "--squash", branch]);
         commit(dir, &format!("squashed {branch}"));
-    }
-
-    /// The `/api/worktrees/merged` target for the worktree at `path`.
-    fn merged_target(path: &Path) -> String {
-        let path = utf8_percent_encode(&path.to_string_lossy(), NON_ALPHANUMERIC).to_string();
-
-        format!("/api/worktrees/merged?path={path}")
-    }
-
-    /// The `/api/worktrees/merged` reply body for the worktree at `path` of `repos`.
-    fn merged(repos: &UserRepos, path: &Path) -> Value {
-        let response = get(repos, &merged_target(path));
-
-        assert_eq!(response.status, 200, "{}", text(&response));
-
-        serde_json::from_slice(&response.body).unwrap()
     }
 
     /// Whether the main checkout `main` holds the branch `branch`.
@@ -1491,7 +1516,7 @@ mod tests {
     }
 
     #[test]
-    fn removes_a_worktree_with_its_merged_branch_and_its_terminals() {
+    fn removes_a_worktree_with_its_merged_branch() {
         let dir = tempfile::tempdir().unwrap();
         let Some(main) = main_checkout(dir.path()) else {
             eprintln!("skipped: git is missing");
@@ -1501,34 +1526,20 @@ mod tests {
         let folder = add_worktree(&main, "fix");
         let other = add_worktree(&main, "other");
 
-        let terminals = Terminals::default();
-        let program = Program {
-            name: "sh".to_string(),
-            args: vec!["-c".to_string(), "exec sleep 60".to_string()],
-        };
-        let (gone, _) = terminals
-            .open(&folder, "shell", &program, "shell 1", 80, 24)
-            .unwrap();
-        let (kept, _) = terminals
-            .open(&other, "shell", &program, "shell 1", 80, 24)
-            .unwrap();
-
-        let response = post(&repos, &terminals, &remove_request(&folder));
+        let response = post(&repos, &remove_request(&folder));
 
         assert_eq!(response.status, 204, "{}", text(&response));
         assert!(!folder.exists());
         assert!(!has_branch(&main, "fix"));
-        assert!(terminals.get(gone).is_none());
-        assert!(terminals.get(kept).is_some());
-
-        terminals.kill_all();
+        assert!(other.exists());
+        assert!(has_branch(&main, "other"));
     }
 
     /// Asserts that removing the worktree `folder` of `main` on the branch `fix` is refused and keeps both.
     fn assert_refused_as_unmerged(main: &Path, folder: &Path) {
         let repos = repos(main, None);
 
-        let response = post(&repos, &Terminals::default(), &remove_request(folder));
+        let response = post(&repos, &remove_request(folder));
 
         assert_eq!(response.status, 409, "{}", text(&response));
         assert_eq!(
@@ -1537,7 +1548,6 @@ mod tests {
         );
         assert!(folder.exists());
         assert!(has_branch(main, "fix"));
-        assert_eq!(merged(&repos, folder), json!({ "merged": false }));
     }
 
     #[test]
@@ -1596,11 +1606,7 @@ mod tests {
 
         commit_file(&folder, "a.txt", "work\n", "work");
 
-        let response = post(
-            &repos(&main, None),
-            &Terminals::default(),
-            &force_remove_request(&folder),
-        );
+        let response = post(&repos(&main, None), &force_remove_request(&folder));
 
         assert_eq!(response.status, 204, "{}", text(&response));
         assert!(!folder.exists());
@@ -1619,11 +1625,7 @@ mod tests {
         commit_file(&folder, "a.txt", "work\n", "work");
         fs::write(folder.join("b.txt"), "draft\n").unwrap();
 
-        let response = post(
-            &repos(&main, None),
-            &Terminals::default(),
-            &force_remove_request(&folder),
-        );
+        let response = post(&repos(&main, None), &force_remove_request(&folder));
 
         assert_eq!(response.status, 409, "{}", text(&response));
         assert!(folder.exists());
@@ -1645,9 +1647,7 @@ mod tests {
         squash_merge(&main, "fix");
         commit_file(&main, "c.txt", "later\n", "later main work");
 
-        assert_eq!(merged(&repos, &folder), json!({ "merged": true }));
-
-        let response = post(&repos, &Terminals::default(), &remove_request(&folder));
+        let response = post(&repos, &remove_request(&folder));
 
         assert_eq!(response.status, 204, "{}", text(&response));
         assert!(!folder.exists());
@@ -1670,29 +1670,10 @@ mod tests {
         squash_merge(&main, "fix");
         git(&main, &["switch", "-q", "main"]);
 
-        let response = post(
-            &repos(&main, None),
-            &Terminals::default(),
-            &remove_request(&folder),
-        );
+        let response = post(&repos(&main, None), &remove_request(&folder));
 
         assert_eq!(response.status, 204, "{}", text(&response));
         assert!(!has_branch(&main, "fix"));
-    }
-
-    #[test]
-    fn the_merged_route_answers_only_for_a_linked_worktree() {
-        let dir = tempfile::tempdir().unwrap();
-        let Some(main) = main_checkout(dir.path()) else {
-            eprintln!("skipped: git is missing");
-            return;
-        };
-        let repos = repos(&main, None);
-        let folder = add_worktree(&main, "fix");
-
-        assert_eq!(merged(&repos, &folder), json!({ "merged": true }));
-        assert_eq!(get(&repos, &merged_target(&main)).status, 404);
-        assert_eq!(get(&repos, "/api/worktrees/merged").status, 404);
     }
 
     #[test]
@@ -1706,11 +1687,7 @@ mod tests {
 
         fs::write(folder.join("draft.txt"), "draft").unwrap();
 
-        let response = post(
-            &repos(&main, None),
-            &Terminals::default(),
-            &remove_request(&folder),
-        );
+        let response = post(&repos(&main, None), &remove_request(&folder));
 
         assert_eq!(response.status, 409);
         assert!(text(&response).contains("untracked"), "{}", text(&response));
@@ -1726,23 +1703,22 @@ mod tests {
             return;
         };
         let repos = repos(&main, None);
-        let terminals = Terminals::default();
 
         for path in [main.clone(), main.parent().unwrap().join("unknown")] {
-            let response = post(&repos, &terminals, &remove_request(&path));
+            let response = post(&repos, &remove_request(&path));
 
             assert_eq!(response.status, 404, "{}", path.display());
         }
 
         let mut no_path = remove_request(&main);
         no_path.target = "/api/worktrees/remove".to_string();
-        assert_eq!(post(&repos, &terminals, &no_path).status, 404);
+        assert_eq!(post(&repos, &no_path).status, 404);
 
         let mut foreign = remove_request(&main);
         foreign
             .headers
             .push(("Origin".to_string(), "http://evil".to_string()));
-        assert_eq!(post(&repos, &terminals, &foreign).status, 403);
+        assert_eq!(post(&repos, &foreign).status, 403);
 
         assert!(main.exists());
     }

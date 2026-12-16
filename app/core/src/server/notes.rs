@@ -12,13 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Writes and reads the untracked notes of a worktree in its `.nogit` folder.
+//! Writes the untracked notes of a worktree in its `.jam-factory` folder.
 
 use std::fs;
 use std::path::Path;
 
 /// The folder of a worktree that holds its untracked notes.
-const NOTES_FOLDER: &str = ".nogit";
+const NOTES_FOLDER: &str = ".jam-factory";
+
+/// The file in the notes folder that makes git ignore the folder.
+const GITIGNORE: &str = ".gitignore";
 
 /// The note of a worktree that holds the title and the link of its issue.
 pub const ISSUE_NOTE: &str = "issue.md";
@@ -32,17 +35,20 @@ pub fn write_note(folder: &Path, name: &str, title: &str, url: &str) -> Result<(
     let note = format!("# {title}\n\n{url}\n");
 
     fs::create_dir_all(&notes).map_err(|error| error.to_string())?;
+    ignore_folder(&notes)?;
+
     fs::write(notes.join(name), note).map_err(|error| error.to_string())
 }
 
-/// The first `https://` line of the note `name` of the worktree `folder`, or `None` when the note or the line is missing.
-pub fn note_url(folder: &Path, name: &str) -> Option<String> {
-    let note = fs::read_to_string(folder.join(NOTES_FOLDER).join(name)).ok()?;
+/// Writes `*` to the `.gitignore` of the notes folder `notes` when the file is missing.
+fn ignore_folder(notes: &Path) -> Result<(), String> {
+    let gitignore = notes.join(GITIGNORE);
 
-    note.lines()
-        .map(str::trim)
-        .find(|line| line.starts_with("https://"))
-        .map(str::to_string)
+    if gitignore.exists() {
+        return Ok(());
+    }
+
+    fs::write(gitignore, "*\n").map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -50,28 +56,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_written_note_gives_its_url() {
+    fn a_note_holds_the_title_and_the_url() {
         let dir = tempfile::tempdir().unwrap();
         let url = "https://github.com/o/r/pull/12";
 
         write_note(dir.path(), PR_NOTE, "Fix it", url).unwrap();
 
         assert_eq!(
-            fs::read_to_string(dir.path().join(".nogit/pr.md")).unwrap(),
+            fs::read_to_string(dir.path().join(".jam-factory/pr.md")).unwrap(),
             format!("# Fix it\n\n{url}\n")
         );
-        assert_eq!(note_url(dir.path(), PR_NOTE).as_deref(), Some(url));
     }
 
     #[test]
-    fn a_missing_note_or_link_gives_no_url() {
+    fn a_note_writes_the_gitignore_when_missing() {
         let dir = tempfile::tempdir().unwrap();
+        let url = "https://github.com/o/r/pull/12";
 
-        assert_eq!(note_url(dir.path(), ISSUE_NOTE), None);
+        write_note(dir.path(), PR_NOTE, "Fix it", url).unwrap();
 
-        fs::create_dir(dir.path().join(".nogit")).unwrap();
-        fs::write(dir.path().join(".nogit/issue.md"), "# No link\n").unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join(".jam-factory/.gitignore")).unwrap(),
+            "*\n"
+        );
+    }
 
-        assert_eq!(note_url(dir.path(), ISSUE_NOTE), None);
+    #[test]
+    fn a_note_keeps_an_existing_gitignore() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = dir.path().join(".jam-factory");
+        let url = "https://github.com/o/r/issues/45";
+
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join(".gitignore"), "state/\n").unwrap();
+
+        write_note(dir.path(), ISSUE_NOTE, "Add X", url).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(notes.join(".gitignore")).unwrap(),
+            "state/\n"
+        );
     }
 }

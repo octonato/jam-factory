@@ -12,18 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Opens a worktree of the configured repos in its own Jam Board Desktop window.
+//! Opens the Jam Board page of a worktree of the configured repos in the default browser.
 
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use jam_board_core::link::open_link;
 use jam_board_core::server::repos::{FixedRepos, RepoList, is_worktree};
-use jam_factory_store::root::resolve_repos;
-use url::Url;
+use jam_factory_store::root::{resolve_port, resolve_repos};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
-const USAGE: &str = "Usage: jb [dir]\n\nOpens the worktree that holds dir, or the current folder, in its own Jam Board Desktop window.";
+const USAGE: &str = "Usage: jb [dir]\n\nOpens the Jam Board page of the worktree that holds dir, or the current folder, in the default browser.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -42,7 +41,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Opens the worktree that holds the folder in `args`, or the current folder.
+/// Opens the page of the worktree that holds the folder in `args`, or the current folder.
 fn run(args: &[String]) -> Result<(), String> {
     let dir = match args {
         [] => env::current_dir().map_err(|e| format!("Cannot read the current folder: {e}"))?,
@@ -51,11 +50,18 @@ fn run(args: &[String]) -> Result<(), String> {
     };
 
     let home = env::home_dir().ok_or("Cannot find the home folder")?;
-    let paths = resolve_repos(&home).map_err(|e| e.to_string())?;
 
-    let worktree = worktree_of(&FixedRepos(paths), &dir)?;
+    open(&worktree_page(&home, &dir)?)
+}
 
-    open(&open_link(&worktree)?)
+/// Returns the page URL of the worktree that holds `dir`, from the config of the home folder `home`.
+fn worktree_page(home: &Path, dir: &Path) -> Result<String, String> {
+    let paths = resolve_repos(home).map_err(|e| e.to_string())?;
+    let worktree = worktree_of(&FixedRepos(paths), dir)?;
+
+    let port = resolve_port(home).map_err(|e| e.to_string())?;
+
+    page_url(port, &worktree)
 }
 
 /// Returns the top folder of the git worktree that holds `dir`, when it is a linked worktree of `repos`.
@@ -83,17 +89,27 @@ fn worktree_of(repos: &dyn RepoList, dir: &Path) -> Result<PathBuf, String> {
     Ok(top)
 }
 
-/// Opens `url` with the macOS `open` command.
-fn open(url: &Url) -> Result<(), String> {
+/// Returns the URL of the Jam Board page of the worktree at `path`, on the server at `port`.
+fn page_url(port: u16, path: &Path) -> Result<String, String> {
+    let path = path
+        .to_str()
+        .ok_or_else(|| format!("{} is not valid UTF-8", path.display()))?;
+
+    Ok(format!(
+        "http://127.0.0.1:{port}/dashboard.html#/worktree/{}",
+        utf8_percent_encode(path, NON_ALPHANUMERIC)
+    ))
+}
+
+/// Opens `url` in the default browser with the macOS `open` command.
+fn open(url: &str) -> Result<(), String> {
     let status = Command::new("open")
-        .arg(url.as_str())
+        .arg(url)
         .status()
         .map_err(|e| format!("Cannot run open: {e}"))?;
 
     if !status.success() {
-        return Err(format!(
-            "open {url} failed: {status}. Is Jam Board Desktop in /Applications?"
-        ));
+        return Err(format!("open {url} failed: {status}"));
     }
 
     Ok(())
@@ -176,5 +192,34 @@ mod tests {
         assert!(worktree_of(&listed, &main).is_err());
         assert!(worktree_of(&unlisted, &linked).is_err());
         assert!(worktree_of(&listed, plain.path()).is_err());
+    }
+
+    #[test]
+    fn the_page_url_carries_the_port_and_the_encoded_worktree() {
+        assert_eq!(
+            page_url(8731, Path::new("/a/feature x+y")),
+            Ok("http://127.0.0.1:8731/dashboard.html#/worktree/%2Fa%2Ffeature%20x%2By".to_string())
+        );
+    }
+
+    #[test]
+    fn the_worktree_page_uses_the_configured_repos_and_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let (main, linked) = repo_with_worktree(dir.path());
+
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".jam-factory");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(
+            config.join("config.json"),
+            format!(
+                r#"{{"port": 9000, "repos": {{"o/r": {{"location": {:?}}}}}}}"#,
+                main.to_str().unwrap()
+            ),
+        )
+        .unwrap();
+
+        assert_eq!(worktree_page(home.path(), &linked), page_url(9000, &linked));
+        assert!(worktree_page(home.path(), &main).is_err());
     }
 }

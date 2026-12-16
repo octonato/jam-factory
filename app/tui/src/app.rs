@@ -82,10 +82,10 @@ pub enum Action {
     Rex { author: String, row: Box<Row> },
     /// Runs `claude /jam:review` in a new tab of the Rex session of `row`, labelled with `author`.
     Review { author: String, row: Box<Row> },
-    /// Opens `worktree` in Jam Board Desktop.
-    Board { worktree: String },
     /// Opens the worktree page of `worktree` in the browser.
     Page { worktree: String },
+    /// Opens on GitHub the PR of the branch of `worktree`, open, closed or merged.
+    BranchPr { worktree: String },
     /// Opens `url` in the browser.
     Browse { url: String },
     /// Dismisses the mark of the PR `number` in `worktree`.
@@ -978,7 +978,6 @@ impl App {
     fn row_action(&mut self, row: Row, code: KeyCode, modifiers: KeyModifiers) -> Option<Action> {
         let worktree = row.worktree.clone();
         let command = modifiers.contains(KeyModifiers::SUPER);
-        let option = modifiers.contains(KeyModifiers::ALT);
 
         match code {
             KeyCode::Char('e') => Some(Action::Open {
@@ -994,11 +993,9 @@ impl App {
                 label: rex::last_segment(&row.branch).to_string(),
                 folder: worktree,
             }),
-            KeyCode::Char('o') if command => self.pr_action(&row),
-            KeyCode::Char('o') if option => Some(Action::Page { worktree }),
-            KeyCode::Char('o') => Some(Action::Board { worktree }),
-            KeyCode::Enter if command => Some(Action::Board { worktree }),
-            KeyCode::Enter => Some(Action::Rex {
+            KeyCode::Char('o') if command => Some(Action::BranchPr { worktree }),
+            KeyCode::Char('o') if modifiers.is_empty() => Some(Action::Page { worktree }),
+            KeyCode::Enter if !command => Some(Action::Rex {
                 author: row.author.clone(),
                 row: Box::new(row),
             }),
@@ -1026,21 +1023,6 @@ impl App {
             }),
             _ => None,
         }
-    }
-
-    /// The action that opens the open PR of `row` on GitHub. Without one, it shows a notice and gives no action.
-    fn pr_action(&mut self, row: &Row) -> Option<Action> {
-        let Some(pr) = &row.pr else {
-            self.notice = Some(format!("{} has no open PR", row.branch));
-
-            return None;
-        };
-
-        let repo = self.board.as_ref()?.repo(&row.main)?;
-
-        Some(Action::Browse {
-            url: repo.pr_url(pr.number),
-        })
     }
 
     /// The dialog that deletes `row`. It warns on my unmerged row, and forces the delete after the warning or on someone else's row.
@@ -2163,24 +2145,17 @@ mod tests {
         );
         assert_eq!(
             app.key(press(Char('o'))),
-            Some(Action::Board {
-                worktree: worktree("a"),
-            })
-        );
-        assert_eq!(
-            app.key(command(Enter)),
-            Some(Action::Board {
-                worktree: worktree("a"),
-            })
-        );
-        assert_eq!(
-            app.key(option(Char('o'))),
             Some(Action::Page {
                 worktree: worktree("a"),
             })
         );
-        assert_eq!(app.key(command(Char('o'))), None);
-        assert_eq!(app.notice(), Some("a has no open PR"));
+        assert_eq!(
+            app.key(command(Char('o'))),
+            Some(Action::BranchPr {
+                worktree: worktree("a"),
+            })
+        );
+        assert_eq!(app.notice(), None);
         assert_eq!(app.key(press(Char('b'))), None);
         assert_eq!(
             app.key(press(Enter)),
@@ -2228,11 +2203,10 @@ mod tests {
         );
         assert_eq!(
             app.key(command(Char('o'))),
-            Some(Action::Browse {
-                url: "https://github.com/gh-o/r/pull/7".to_string(),
+            Some(Action::BranchPr {
+                worktree: worktree("b"),
             })
         );
-        assert_eq!(app.notice(), None);
         assert_eq!(
             app.key(press(Enter)),
             Some(Action::Rex {
@@ -2247,6 +2221,45 @@ mod tests {
                 row: Box::new(review),
             })
         );
+    }
+
+    #[test]
+    fn command_o_opens_the_pr_of_a_fork_checkout_from_its_worktree() {
+        let fork = Pr {
+            branch: "bob/patch-1".to_string(),
+            ..pr(12, "bob")
+        };
+        let checkout = Row {
+            branch: "bob/patch-1".to_string(),
+            ..row("patch-1", Some(fork))
+        };
+        let board = Board {
+            worktrees: vec![checkout],
+            repos: vec![],
+        };
+        let mut app = app(with_repo(board, None));
+
+        assert_eq!(
+            app.key(command(Char('o'))),
+            Some(Action::BranchPr {
+                worktree: worktree("patch-1"),
+            })
+        );
+        assert_eq!(app.notice(), None);
+    }
+
+    #[test]
+    fn option_o_and_command_enter_do_nothing_on_a_row() {
+        let mut app = app(with_repo(board(&["a"], &["b"]), None));
+
+        for _ in 0..2 {
+            assert_eq!(app.key(option(Char('o'))), None);
+            assert_eq!(app.key(command(Enter)), None);
+            assert_eq!(app.dialog(), None);
+            assert_eq!(app.notice(), None);
+
+            app.key(press(Down));
+        }
     }
 
     #[test]

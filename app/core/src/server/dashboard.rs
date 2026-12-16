@@ -31,9 +31,6 @@ pub fn embedded(path: &str) -> Option<Embedded> {
         "/dashboard.html" => (include_bytes!("../../dashboard/dashboard.html"), HTML),
         "/marked.min.js" => (include_bytes!("../../dashboard/marked.min.js"), JAVASCRIPT),
         "/purify.min.js" => (include_bytes!("../../dashboard/purify.min.js"), JAVASCRIPT),
-        "/xterm.js" => (include_bytes!("../../dashboard/xterm.js"), JAVASCRIPT),
-        "/xterm.css" => (include_bytes!("../../dashboard/xterm.css"), CSS),
-        "/addon-fit.js" => (include_bytes!("../../dashboard/addon-fit.js"), JAVASCRIPT),
         "/highlight.min.js" => (
             include_bytes!("../../dashboard/highlight.min.js"),
             JAVASCRIPT,
@@ -121,11 +118,8 @@ mod tests {
         let end = html.find("</header>").unwrap();
         let header = &html[start..end];
 
-        let title = header
-            .find("<h1><a href=\"#/\">Jam Board</a></h1>")
-            .unwrap();
-        let alert = header.find("<span id=\"alert\"></span>").unwrap();
-        assert!(alert > title);
+        assert!(header.contains("<h1><a href=\"#/\">Jam Board</a></h1>"));
+        assert!(!header.contains("id=\"alert\""));
         assert!(!header.contains("class=\"tabs\""));
         assert!(!header.contains("#/sessions"));
         assert!(!header.contains("#/terminals"));
@@ -217,25 +211,16 @@ mod tests {
     }
 
     #[test]
-    fn serves_the_xterm_files() {
-        for path in ["/xterm.js", "/addon-fit.js"] {
-            let file = embedded(path).unwrap();
-            assert_eq!(file.content_type, JAVASCRIPT);
-            assert!(!file.bytes.is_empty());
-        }
-
-        let css = embedded("/xterm.css").unwrap();
-        assert_eq!(css.content_type, "text/css; charset=utf-8");
-        assert!(!css.bytes.is_empty());
-    }
-
-    #[test]
-    fn dashboard_loads_xterm() {
+    fn dashboard_has_no_terminal() {
         let html = std::str::from_utf8(embedded("/dashboard.html").unwrap().bytes).unwrap();
 
-        assert!(html.contains("<link rel=\"stylesheet\" href=\"xterm.css\">"));
-        assert!(html.contains("<script src=\"xterm.js\"></script>"));
-        assert!(html.contains("<script src=\"addon-fit.js\"></script>"));
+        for path in ["/xterm.js", "/xterm.css", "/addon-fit.js"] {
+            assert!(embedded(path).is_none(), "{path}");
+            assert!(!html.contains(&path[1..]), "{path}");
+        }
+
+        assert!(!html.contains("api/terminal"));
+        assert!(!html.contains("WebSocket"));
     }
 
     #[test]
@@ -273,42 +258,6 @@ mod tests {
             .find("<script src=\"highlight-scala.min.js\"></script>")
             .unwrap();
         assert!(scala > core);
-    }
-
-    #[test]
-    fn terminal_padding_sits_on_the_xterm_element() {
-        let html = std::str::from_utf8(embedded("/dashboard.html").unwrap().bytes).unwrap();
-
-        assert_eq!(
-            css_rule(html, ".term-view"),
-            "flex: 1; min-height: 0; overflow: hidden; background: #142b37;"
-        );
-        assert_eq!(
-            css_rule(html, ".term-view .xterm"),
-            "height: 100%; padding: 4px 8px;"
-        );
-    }
-
-    #[test]
-    fn a_zoomed_session_page_shows_only_the_view() {
-        let html = std::str::from_utf8(embedded("/dashboard.html").unwrap().bytes).unwrap();
-
-        assert_eq!(
-            css_rule(html, ".session-page.zoomed"),
-            "grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);"
-        );
-        assert!(html.contains(".session-page.zoomed .session-bar,\n"));
-        assert_eq!(
-            css_rule(html, ".session-page.zoomed .worktree-bar"),
-            "display: none;"
-        );
-    }
-
-    /// Returns the trimmed body of the CSS rule for `selector`.
-    fn css_rule<'a>(html: &'a str, selector: &str) -> &'a str {
-        let start = html.find(&format!("{selector} {{")).unwrap() + selector.len() + 2;
-        let end = start + html[start..].find('}').unwrap();
-        html[start..end].trim()
     }
 
     #[test]

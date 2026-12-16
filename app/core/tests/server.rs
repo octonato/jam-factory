@@ -31,7 +31,6 @@ use jam_factory_store::sessions::SESSION_FILE;
 use jam_factory_store::{Category, FileRead, SessionEntry, SessionRef, StoreError};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Map, Value, json};
-use tungstenite::{ClientRequestBuilder, Message};
 
 /// The content of a fake file and the number of times it was written.
 #[derive(Default)]
@@ -379,7 +378,6 @@ fn put(port: u16, target: &str, headers: &[(&str, &str)], body: &str) -> Reply {
     request_body(port, "PUT", target, headers, body)
 }
 
-const LAZYGIT: &str = "/api/lazygit/o/stack/main/a";
 const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 
 /// The WebSocket upgrade headers with `version`, plus `Origin` and `Sec-WebSocket-Key` when given.
@@ -453,12 +451,6 @@ fn repo_fixture(main: PathBuf) -> Fixture {
     let server = start(store.clone(), Arc::new(FixedRepos(vec![main])), 0).unwrap();
 
     Fixture { server, store }
-}
-
-/// The `/api/terminal` target that runs `program` in the folder `path`.
-fn terminal_target(path: &Path, program: &str) -> String {
-    let path = utf8_percent_encode(&path.to_string_lossy(), NON_ALPHANUMERIC).to_string();
-    format!("/api/terminal?path={path}&program={program}")
 }
 
 #[test]
@@ -604,6 +596,11 @@ fn file_route_serves_content_with_its_type() {
         assert_eq!(reply.status, 200, "{path}");
         assert_eq!(reply.text(), content, "{path}");
         assert_eq!(reply.header("Content-Type"), Some(content_type), "{path}");
+        assert_eq!(
+            reply.header("Content-Security-Policy"),
+            Some("sandbox"),
+            "{path}"
+        );
     }
 }
 
@@ -1094,137 +1091,69 @@ fn put_elsewhere_is_404() {
 }
 
 #[test]
-fn lazygit_upgrade_needs_the_board_origin() {
-    let f = session_fixture();
-
-    let missing = request(f.port(), "GET", LAZYGIT, &upgrade(None, "13", Some(KEY)));
-    let foreign = upgrade(Some("http://evil"), "13", Some(KEY));
-    let foreign = request(f.port(), "GET", LAZYGIT, &foreign);
-
-    assert_eq!(missing.status, 403);
-    assert_eq!(foreign.status, 403);
-}
-
-#[test]
-fn a_session_page_cannot_open_lazygit() {
-    let f = session_fixture();
-    f.store
-        .write(&session_a(), "report.html", "<script></script>");
-
-    let page = get(f.port(), "/api/file/o/stack/main/a/report.html");
-    let sandboxed = upgrade(Some("null"), "13", Some(KEY));
-    let sandboxed = request(f.port(), "GET", LAZYGIT, &sandboxed);
-
-    assert_eq!(page.status, 200);
-    assert_eq!(page.header("Content-Security-Policy"), Some("sandbox"));
-    assert_eq!(sandboxed.status, 403);
-}
-
-#[test]
-fn lazygit_upgrade_needs_version_13_and_a_key() {
+fn terminal_routes_are_404() {
     let f = session_fixture();
     let origin = format!("http://127.0.0.1:{}", f.port());
+    let headers = upgrade(Some(&origin), "13", Some(KEY));
 
-    let version_8 = upgrade(Some(&origin), "8", Some(KEY));
-    let version_8 = request(f.port(), "GET", LAZYGIT, &version_8);
-    let no_key = upgrade(Some(&origin), "13", None);
-    let no_key = request(f.port(), "GET", LAZYGIT, &no_key);
+    for target in ["/api/terminal?program=shell", "/api/lazygit/o/stack/main/a"] {
+        let reply = request(f.port(), "GET", target, &headers);
 
-    assert_eq!(version_8.status, 400);
-    assert_eq!(no_key.status, 400);
+        assert_eq!(reply.status, 404, "{target}");
+    }
+
+    assert_eq!(get(f.port(), "/api/terminals").status, 404);
+    assert_eq!(post(f.port(), "/api/terminals/1/kill").status, 404);
 }
 
 #[test]
-fn lazygit_on_a_foreign_host_is_403() {
-    let f = session_fixture();
-    let mut headers = vec![("Host", "evil:1")];
-    headers.extend(upgrade(Some("http://evil:1"), "13", Some(KEY)));
-
-    let reply = send(f.port(), "GET", LAZYGIT, &headers);
-
-    assert_eq!(reply.status, 403);
-}
-
-#[test]
-fn lazygit_without_upgrade_is_404() {
-    let f = session_fixture();
-
-    let reply = get(f.port(), LAZYGIT);
-
-    assert_eq!(reply.status, 404);
-}
-
-#[test]
-fn lazygit_on_an_unknown_session_closes_with_1011() {
-    let f = session_fixture();
-    let uri = format!("ws://127.0.0.1:{}/api/lazygit/o/stack/main/nope", f.port());
-    let origin = format!("http://127.0.0.1:{}", f.port());
-    let client = ClientRequestBuilder::new(uri.parse().unwrap()).with_header("Origin", origin);
-
-    let stream = TcpStream::connect(("127.0.0.1", f.port())).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    let (mut socket, response) = tungstenite::client(client, stream).unwrap();
-
-    assert_eq!(response.status(), 101);
-
-    let message = socket.read().unwrap();
-    let Message::Close(Some(frame)) = message else {
-        panic!("no close frame: {message:?}");
-    };
-    assert_eq!(u16::from(frame.code), 1011);
-}
-
-#[test]
-fn terminal_upgrade_needs_the_board_origin() {
+fn github_view_and_branch_refresh_routes_are_404() {
     let dir = tempfile::tempdir().unwrap();
     let Some((main, linked)) = repo_with_worktree(dir.path()) else {
         eprintln!("skipped: git is missing");
         return;
     };
+    let main_path = utf8_percent_encode(&main.to_string_lossy(), NON_ALPHANUMERIC).to_string();
+    let linked_path = utf8_percent_encode(&linked.to_string_lossy(), NON_ALPHANUMERIC).to_string();
     let f = repo_fixture(main);
-    let target = terminal_target(&linked, "shell");
 
-    let missing = upgrade(None, "13", Some(KEY));
-    let missing = request(f.port(), "GET", &target, &missing);
-    let foreign = upgrade(Some("http://evil"), "13", Some(KEY));
-    let foreign = request(f.port(), "GET", &target, &foreign);
+    for target in [
+        format!("/api/github?path={linked_path}"),
+        format!("/api/prs/view?path={main_path}&number=1"),
+        format!("/api/issues/view?path={main_path}&number=1"),
+        format!("/api/worktrees/merged?path={linked_path}"),
+    ] {
+        assert_eq!(get(f.port(), &target).status, 404, "{target}");
+    }
 
-    assert_eq!(missing.status, 403);
-    assert_eq!(foreign.status, 403);
+    for target in [
+        format!("/api/prs/open?path={main_path}&number=1"),
+        format!("/api/worktrees/refresh?path={linked_path}&number=1"),
+        format!("/api/open/github?path={linked_path}"),
+    ] {
+        assert_eq!(post(f.port(), &target).status, 404, "{target}");
+    }
 }
 
 #[test]
-fn a_session_page_cannot_open_a_terminal() {
+fn the_worktree_pr_route_gives_a_null_url_without_a_github_remote() {
     let dir = tempfile::tempdir().unwrap();
     let Some((main, linked)) = repo_with_worktree(dir.path()) else {
         eprintln!("skipped: git is missing");
         return;
     };
+    let linked_path = utf8_percent_encode(&linked.to_string_lossy(), NON_ALPHANUMERIC).to_string();
     let f = repo_fixture(main);
-    f.store.write(&session_a(), SESSION_FILE, SESSION);
-    f.store
-        .write(&session_a(), "report.html", "<script></script>");
-    let target = terminal_target(&linked, "shell");
 
-    let page = get(f.port(), "/api/file/o/stack/main/a/report.html");
-    let sandboxed = upgrade(Some("null"), "13", Some(KEY));
-    let sandboxed = request(f.port(), "GET", &target, &sandboxed);
-
-    assert_eq!(page.status, 200);
-    assert_eq!(page.header("Content-Security-Policy"), Some("sandbox"));
-    assert_eq!(sandboxed.status, 403);
-}
-
-#[test]
-fn terminals_route_lists_no_terminals_at_start() {
-    let f = fixture();
-
-    let reply = get(f.port(), "/api/terminals");
+    let reply = get(f.port(), &format!("/api/worktrees/pr?path={linked_path}"));
 
     assert_eq!(reply.status, 200);
-    assert_eq!(reply.json(), json!({ "terminals": [] }));
+    assert_eq!(reply.json(), json!({ "url": null }));
+
+    assert_eq!(
+        get(f.port(), "/api/worktrees/pr?path=%2Fnowhere").status,
+        404
+    );
 }
 
 #[test]
@@ -1333,31 +1262,6 @@ fn post_prs_seen_of_an_unknown_path_is_404() {
     ] {
         assert_eq!(post(f.port(), &target).status, 404, "{target}");
     }
-}
-
-#[test]
-fn terminal_posts_check_origin_id_action_and_name() {
-    let f = fixture();
-    let port = f.port();
-    let foreign = [("Origin", "http://evil")];
-
-    assert_eq!(post(port, "/api/terminals/1/kill").status, 404);
-    assert_eq!(post(port, "/api/terminals/1/seen").status, 404);
-    assert_eq!(post(port, "/api/terminals/x/kill").status, 404);
-    assert_eq!(post(port, "/api/terminals/1/stop").status, 404);
-    assert_eq!(post(port, "/api/terminals/1/name").status, 400);
-    assert_eq!(
-        request_body(port, "POST", "/api/terminals/1/name", &[], "build").status,
-        404
-    );
-    assert_eq!(
-        request(port, "POST", "/api/terminals/1/kill", &foreign).status,
-        403
-    );
-    assert_eq!(
-        request(port, "POST", "/api/terminals/1/seen", &foreign).status,
-        403
-    );
 }
 
 #[test]

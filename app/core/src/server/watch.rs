@@ -303,24 +303,6 @@ impl Watches {
             .insert(worktree.to_string(), head.to_string());
     }
 
-    /// Keeps `head` as the HEAD of `worktree` and as the head of its watch of the PR `number`, and saves.
-    pub fn refreshed(&self, worktree: &str, number: u64, head: &str) {
-        let mut state = self.state();
-
-        state.heads.insert(worktree.to_string(), head.to_string());
-
-        let watch = state
-            .watches
-            .iter_mut()
-            .find(|watch| watch.worktree == worktree && watch.number == number)
-            .filter(|watch| watch.head.as_deref() != Some(head));
-
-        if let Some(watch) = watch {
-            watch.head = Some(head.to_string());
-            self.save(&state.watches);
-        }
-    }
-
     /// Watches the PR of each live review session, drops the watches of removed worktrees, reads each worktree's HEAD
     /// and branch, and checks whether it holds its watch's head. It returns true when it added a watch.
     pub fn scan(&self, store: &dyn Store, repos: &dyn RepoList, runner: &dyn Runner) -> bool {
@@ -1408,7 +1390,7 @@ mod tests {
     }
 
     #[test]
-    fn a_submitted_review_stays_green_until_new_activity_and_refresh_cannot_acknowledge_it() {
+    fn a_submitted_review_stays_green_until_new_activity_and_a_local_head_cannot_acknowledge_it() {
         let mut data = serde_json::to_value(watch(Some("bbb"), None)).unwrap();
         data["submitted"] = json!({
             "review": 7, "posted": "2026-12-05T18:02:11Z", "head": "bbb"
@@ -1423,11 +1405,11 @@ mod tests {
         );
         watches.update(|list| list[0].head = Some("ccc".to_string()));
         assert_eq!(notified(&watches), [42]);
-        watches.refreshed("/m-fix", 42, "ccc");
+        watches.set_local_head("/m-fix", "ccc");
         assert_eq!(
             notified(&watches),
             [42],
-            "refresh is not an acknowledgement"
+            "a local head is not an acknowledgement"
         );
         assert!(watches.dismiss("/m-fix", 42));
         assert!(watches.notifications().is_empty());
@@ -1689,11 +1671,11 @@ mod tests {
         let discussion = json!([[{"id":1,"created_at":"2026-12-05T18:03:00Z"}]]);
         poll("ccc", discussion.clone(), own_review());
         assert_eq!(notified(&watches), [12]);
-        watches.refreshed(&feature.display().to_string(), 12, "ccc");
+        watches.set_local_head(&feature.display().to_string(), "ccc");
         assert_eq!(
             notified(&watches),
             [12],
-            "comment-only activity survives refresh"
+            "comment-only activity survives a local head"
         );
         assert!(watches.dismiss(&feature.display().to_string(), 12));
         assert!(watches.notifications().is_empty());

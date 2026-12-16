@@ -12,11 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Runs the key actions that call the server, Rex, git, the browser or Jam Board Desktop.
+//! Runs the key actions that call the server, Rex, git, `gh` or the browser.
 
 use std::path::Path;
-
-use jam_board_core::link::open_link;
 
 use crate::app::{Action, Outcome};
 use crate::board::Row;
@@ -54,8 +52,8 @@ fn run_with_env(
         Action::Delete { worktree, force } => api
             .remove(worktree, *force)
             .map(|()| Outcome::Deleted(worktree.clone())),
-        Action::Board { worktree } => open_board(runner, worktree).map(done),
         Action::Page { worktree } => open_url(runner, &api.page_url(worktree)).map(done),
+        Action::BranchPr { worktree } => Ok(open_branch_pr(runner, worktree)),
         Action::Browse { url } => open_url(runner, url).map(done),
         Action::Float { label, folder } => {
             rex::open_floating(runner, block, label, folder).map(done)
@@ -176,11 +174,14 @@ fn session<'a>(author: &str, row: &'a Row) -> (String, &'a str) {
     (label, rex::last_segment(&row.branch))
 }
 
-/// Opens `worktree` in Jam Board Desktop with the macOS `open` command.
-fn open_board(runner: &dyn Runner, worktree: &str) -> Result<(), String> {
-    let url = open_link(Path::new(worktree))?;
+/// Opens the PR of the branch of `worktree` with `gh`, run in `worktree`. A `gh` failure gives its error as a notice.
+fn open_branch_pr(runner: &dyn Runner, worktree: &str) -> Outcome {
+    let args = ["pr", "view", "--web"].map(str::to_string);
 
-    open_url(runner, url.as_str())
+    match runner.run_in(worktree, "gh", &args) {
+        Ok(_) => Outcome::Done,
+        Err(error) => Outcome::Notice(error),
+    }
 }
 
 /// Opens `url` with the macOS `open` command.
@@ -211,7 +212,11 @@ mod tests {
     #[derive(Default)]
     struct StubRunner {
         replies: Vec<(&'static str, &'static str)>,
+        /// The error every call gives.
+        failure: Option<&'static str>,
         calls: Mutex<Vec<(String, Vec<String>)>>,
+        /// The folders of the calls of `run_in`.
+        folders: Mutex<Vec<String>>,
     }
 
     impl Runner for StubRunner {
@@ -221,6 +226,10 @@ mod tests {
                 .unwrap()
                 .push((program.to_string(), args.to_vec()));
 
+            if let Some(failure) = self.failure {
+                return Err(failure.to_string());
+            }
+
             let reply = self
                 .replies
                 .iter()
@@ -228,6 +237,11 @@ mod tests {
                 .map_or("", |(_, reply)| reply);
 
             Ok(reply.to_string())
+        }
+
+        fn run_in(&self, folder: &str, program: &str, args: &[String]) -> Result<String, String> {
+            self.folders.lock().unwrap().push(folder.to_string());
+            self.run(program, args)
         }
     }
 
@@ -371,24 +385,43 @@ mod tests {
         })
     }
 
+    /// The action that opens the PR of the branch of `/w/feat`.
+    fn branch_pr() -> Action {
+        Action::BranchPr {
+            worktree: "/w/feat".to_string(),
+        }
+    }
+
     #[test]
-    fn board_opens_the_jam_board_link() {
+    fn branch_pr_opens_the_pr_of_the_branch_with_gh_in_the_worktree() {
         let api = StubApi::default();
         let runner = StubRunner::default();
-        let action = Action::Board {
-            worktree: "/w".to_string(),
+
+        assert_eq!(run(&branch_pr(), &api, &runner), Ok(Outcome::Done));
+
+        let calls = runner.calls.lock().unwrap();
+
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "gh");
+        assert_eq!(calls[0].1, ["pr", "view", "--web"]);
+        assert_eq!(*runner.folders.lock().unwrap(), ["/w/feat"]);
+        assert!(api.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn branch_pr_gives_the_gh_error_as_a_notice() {
+        let api = StubApi::default();
+        let runner = StubRunner {
+            failure: Some("no pull requests found for branch \"alice/feat\""),
+            ..StubRunner::default()
         };
 
-        assert_eq!(run(&action, &api, &runner), Ok(Outcome::Done));
-
         assert_eq!(
-            *runner.calls.lock().unwrap(),
-            vec![(
-                "open".to_string(),
-                vec!["jam-board://open?path=%2Fw".to_string()]
-            )]
+            run(&branch_pr(), &api, &runner),
+            Ok(Outcome::Notice(
+                "no pull requests found for branch \"alice/feat\"".to_string()
+            ))
         );
-        assert!(api.calls.lock().unwrap().is_empty());
     }
 
     #[test]

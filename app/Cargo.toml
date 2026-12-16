@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "jb", "mcp", "server", "src-tauri", "store", "tui"]
+members = ["core", "jb", "mcp", "server", "store", "tui"]
 
 [workspace.package]
 version = "0.1.7"

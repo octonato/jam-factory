@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Lists and views the issues of a configured main checkout with `gh` and gives the worktree name for each.
-//! Routes: `GET /api/issues?path=<main checkout>` and `GET /api/issues/view?path=<main checkout>&number=<N>`.
+//! Lists the issues of a configured main checkout with `gh` and gives the worktree name for each.
+//! Route: `GET /api/issues?path=<main checkout>`.
 
 use std::path::Path;
 
@@ -22,7 +22,7 @@ use serde_json::json;
 
 use super::api::{json_response, segments};
 use super::http::Response;
-use super::prs::{GHOST, Runner, SystemRunner, configured_main, pr_number};
+use super::prs::{GHOST, Runner, SystemRunner, configured_main};
 use super::repos::RepoList;
 
 /// The fields that `gh issue list` prints for each issue.
@@ -78,12 +78,12 @@ struct OpenIssue {
     slug: String,
 }
 
-/// Answers `GET /api/issues` and `GET /api/issues/view` with `repos`.
+/// Answers `GET /api/issues` with `repos`.
 pub fn get(repos: &dyn RepoList, target: &str) -> Response {
     get_with(repos, target, &SystemRunner { bin: None })
 }
 
-/// Answers `GET /api/issues` and `GET /api/issues/view` with `repos`, running `gh` with `runner`.
+/// Answers `GET /api/issues` with `repos`, running `gh` with `runner`.
 pub fn get_with(repos: &dyn RepoList, target: &str, runner: &dyn Runner) -> Response {
     let Some(main) = configured_main(repos, target) else {
         return Response::error(404);
@@ -91,9 +91,8 @@ pub fn get_with(repos: &dyn RepoList, target: &str, runner: &dyn Runner) -> Resp
 
     let dir = Path::new(&main.path);
 
-    match (&segments(target)[..], pr_number(target)) {
-        (["", "api", "issues"], _) => list(dir, runner),
-        (["", "api", "issues", "view"], Some(number)) => view(dir, number, runner),
+    match &segments(target)[..] {
+        ["", "api", "issues"] => list(dir, runner),
         _ => Response::error(404),
     }
 }
@@ -102,19 +101,6 @@ pub fn get_with(repos: &dyn RepoList, target: &str, runner: &dyn Runner) -> Resp
 fn list(dir: &Path, runner: &dyn Runner) -> Response {
     match list_issues(dir, runner) {
         Ok(issues) => json_response(&json!(issues)),
-        Err(error) => text_response(500, &error),
-    }
-}
-
-/// The issue `number` of the checkout `dir`, read with `view_issue`, and its worktree name.
-fn view(dir: &Path, number: u64, runner: &dyn Runner) -> Response {
-    match view_issue(dir, number, runner) {
-        Ok(issue) => json_response(&json!({
-            "number": issue.number,
-            "title": issue.title,
-            "url": issue.url,
-            "slug": slug(&issue.title, issue.number),
-        })),
         Err(error) => text_response(500, &error),
     }
 }
@@ -254,11 +240,6 @@ mod tests {
         utf8_percent_encode(&path.to_string_lossy(), NON_ALPHANUMERIC).to_string()
     }
 
-    /// The `/api/issues/view` target for the main checkout `path` and the issue `number`.
-    fn view_target(path: &Path, number: &str) -> String {
-        format!("/api/issues/view?path={}&number={number}", encoded(path))
-    }
-
     /// The `/api/issues` target for the main checkout `path`.
     fn list_target(path: &Path) -> String {
         format!("/api/issues?path={}", encoded(path))
@@ -299,69 +280,36 @@ mod tests {
     }
 
     #[test]
-    fn the_issue_view_gives_the_slug() {
+    fn view_issue_reads_the_issue() {
         let main = PathBuf::from("/s/o/r/main");
-        let repos = FixedRepos(vec![main.clone()]);
         let runner = StubRunner::new(vec![Ok(ISSUE.to_string())]);
 
-        let response = get_with(&repos, &view_target(&main, "45"), &runner);
+        let issue = view_issue(&main, 45, &runner).unwrap();
 
-        assert_eq!(response.status, 200);
-        assert_eq!(
-            body(&response),
-            json!({
-                "number": 45,
-                "title": "[FOO] Add rate-limit",
-                "url": "https://github.com/o/r/issues/45",
-                "slug": "foo-add-rate-limit-45",
-            })
-        );
+        assert_eq!(issue.number, 45);
+        assert_eq!(issue.title, "[FOO] Add rate-limit");
+        assert_eq!(issue.url, "https://github.com/o/r/issues/45");
 
         let view = strings(&["issue", "view", "45", "--json", "number,title,url"]);
         assert_eq!(runner.calls(), [(main, "gh".to_string(), view)]);
     }
 
     #[test]
-    fn a_gh_failure_is_a_500_with_its_message() {
+    fn view_issue_gives_the_gh_error_or_the_parse_error() {
         let main = PathBuf::from("/s/o/r/main");
-        let repos = FixedRepos(vec![main.clone()]);
         let failure = "gh: not logged in";
         let runner = StubRunner::new(vec![Err(failure.to_string()), Ok("{}".to_string())]);
 
-        let failed = get_with(&repos, &view_target(&main, "45"), &runner);
-
-        assert_eq!(failed.status, 500);
-        assert_eq!(text(&failed), failure);
-
-        let wrong_shape = get_with(&repos, &view_target(&main, "45"), &runner);
-
-        assert_eq!(wrong_shape.status, 500);
-        assert!(
-            text(&wrong_shape).starts_with("Cannot parse the gh issue view output"),
-            "{}",
-            text(&wrong_shape)
+        assert_eq!(
+            view_issue(&main, 45, &runner).unwrap_err(),
+            failure.to_string()
         );
-    }
 
-    #[test]
-    fn an_unconfigured_path_or_a_bad_number_is_404() {
-        let main = PathBuf::from("/s/o/r/main");
-        let repos = FixedRepos(vec![main.clone()]);
-        let runner = StubRunner::new(vec![]);
-
-        for target in [
-            "/api/issues/view?number=45".to_string(),
-            view_target(Path::new("/s/o/r/other"), "45"),
-            view_target(&main, "0"),
-            view_target(&main, "x"),
-            format!("/api/issues/view?path={}", encoded(&main)),
-        ] {
-            let response = get_with(&repos, &target, &runner);
-
-            assert_eq!(response.status, 404, "{target}");
-        }
-
-        assert!(runner.calls().is_empty());
+        let wrong_shape = view_issue(&main, 45, &runner).unwrap_err();
+        assert!(
+            wrong_shape.starts_with("Cannot parse the gh issue view output"),
+            "{wrong_shape}"
+        );
     }
 
     #[test]
@@ -444,14 +392,15 @@ mod tests {
     }
 
     #[test]
-    fn an_unconfigured_path_for_the_list_is_404() {
+    fn an_unconfigured_path_or_another_route_is_404() {
         let main = PathBuf::from("/s/o/r/main");
-        let repos = FixedRepos(vec![main]);
+        let repos = FixedRepos(vec![main.clone()]);
         let runner = StubRunner::new(vec![]);
 
         for target in [
             "/api/issues".to_string(),
             list_target(Path::new("/s/o/r/other")),
+            format!("/api/issues/view?path={}&number=45", encoded(&main)),
         ] {
             let response = get_with(&repos, &target, &runner);
 

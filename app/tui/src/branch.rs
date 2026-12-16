@@ -124,6 +124,15 @@ mod tests {
 
             reply.map(str::to_string).map_err(str::to_string)
         }
+
+        fn run_in(
+            &self,
+            _folder: &str,
+            _program: &str,
+            _args: &[String],
+        ) -> Result<String, String> {
+            unreachable!("branch checks run git with -C")
+        }
     }
 
     const UPSTREAM: (&str, Result<&str, &str>) =

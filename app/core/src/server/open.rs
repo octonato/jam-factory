@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Opens a session's worktree or a configured worktree in a tool, or its pull request or repository on GitHub.
+//! Opens a session's worktree or a configured worktree in a tool.
 //! Routes: `POST /api/open/<tool>/<org>/<repo>/<branch>/<id>` and `POST /api/open/<tool>?path=<worktree>`.
 //! The query fields `file=<path>` and `line=<n>` open a file of the worktree at a line in Zed or IntelliJ.
 
@@ -32,16 +32,6 @@ use crate::store::Store;
 
 const TEXT: &str = "text/plain; charset=utf-8";
 
-/// A `sh` script that opens the open pull request of the worktree `$1` on GitHub, or its repository page when it has none.
-const GITHUB_SCRIPT: &str = r#"cd "$1" || exit 1
-PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
-url=$(gh pr view --json url,state --jq 'select(.state == "OPEN") | .url' 2>/dev/null)
-if [ -z "$url" ]; then
-    url=$(gh repo view --json url --jq .url) || exit 1
-fi
-open "$url"
-"#;
-
 /// A `sh` script that runs the CLI of the installed Zed app, or of `/Applications/Zed.app` when none is found, with its arguments.
 const ZED_SCRIPT: &str = r#"app=$(mdfind "kMDItemCFBundleIdentifier == 'dev.zed.Zed'" 2>/dev/null | head -n 1)
 if [ -z "$app" ]; then
@@ -57,13 +47,11 @@ pub struct FileTarget {
     pub line: Option<u32>,
 }
 
-/// A tool that opens a worktree, or its pull request or repository on GitHub.
+/// A tool that opens a worktree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     IntelliJ,
     Zed,
-    ITerm,
-    GitHub,
 }
 
 impl Tool {
@@ -72,8 +60,6 @@ impl Tool {
         match id {
             "intellij" => Some(Tool::IntelliJ),
             "zed" => Some(Tool::Zed),
-            "iterm" => Some(Tool::ITerm),
-            "github" => Some(Tool::GitHub),
             _ => None,
         }
     }
@@ -85,19 +71,6 @@ impl Tool {
         match self {
             Tool::IntelliJ => open_app("IntelliJ IDEA", worktree),
             Tool::Zed => open_app("Zed", worktree),
-            Tool::ITerm => (
-                "osascript".to_string(),
-                vec!["-e".to_string(), iterm_script(&worktree)],
-            ),
-            Tool::GitHub => (
-                "sh".to_string(),
-                vec![
-                    "-c".to_string(),
-                    GITHUB_SCRIPT.to_string(),
-                    "sh".to_string(),
-                    worktree,
-                ],
-            ),
         }
     }
 
@@ -141,8 +114,6 @@ impl Tool {
 
                 Some(("sh".to_string(), args))
             }
-
-            Tool::ITerm | Tool::GitHub => None,
         }
     }
 }
@@ -316,49 +287,6 @@ fn session_worktree(store: &dyn Store, session: Segments) -> Result<PathBuf, Res
 fn open_app(app: &str, worktree: String) -> (String, Vec<String>) {
     let args = vec!["-a".to_string(), app.to_string(), worktree];
     ("open".to_string(), args)
-}
-
-/// An AppleScript that focuses the iTerm session in `worktree`, or opens a tab there.
-fn iterm_script(worktree: &str) -> String {
-    let path = applescript_escape(worktree);
-    let cd = applescript_escape(&format!("cd {}", shell_single_quote(worktree)));
-
-    format!(
-        r#"tell application "iTerm"
-    repeat with aWindow in windows
-        repeat with aTab in tabs of aWindow
-            repeat with aSession in sessions of aTab
-                tell aSession to set sessionPath to (variable named "path")
-                if sessionPath is "{path}" then
-                    select aWindow
-                    select aTab
-                    select aSession
-                    activate
-                    return
-                end if
-            end repeat
-        end repeat
-    end repeat
-
-    activate
-    if (count of windows) = 0 then
-        create window with default profile
-    else
-        tell current window to create tab with default profile
-    end if
-    tell current session of current window to write text "{cd}"
-end tell"#
-    )
-}
-
-/// Wraps `s` in single quotes for a POSIX shell, escaping embedded single quotes.
-fn shell_single_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-/// Escapes `s` for an AppleScript double-quoted string literal.
-fn applescript_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 #[cfg(test)]
@@ -554,55 +482,6 @@ mod tests {
     }
 
     impl Stubs {
-        /// Stubs where `gh` runs its `--jq` filter on the pull request `pr` (state and url) or on the repository at `repo`, if `jq` is on `PATH`.
-        fn github(pr: Option<(&str, &str)>, repo: &str) -> Option<Stubs> {
-            let jq = find_program("jq")?;
-            let repo = serde_json::json!({ "url": repo }).to_string();
-
-            let pr = match pr {
-                Some((state, url)) => {
-                    let record = serde_json::json!({ "state": state, "url": url }).to_string();
-                    format!("record={}", shell_single_quote(&record))
-                }
-                None => "echo 'no pull requests found' >&2; exit 1".to_string(),
-            };
-
-            let gh = format!(
-                r#"case "$1" in
-    pr) {pr} ;;
-    repo) record={repo} ;;
-esac
-while [ $# -gt 0 ]; do
-    if [ "$1" = --jq ]; then filter=$2; fi
-    shift
-done
-printf '%s' "$record" | {jq} -r "$filter"
-"#,
-                repo = shell_single_quote(&repo),
-                jq = shell_single_quote(&jq.to_string_lossy()),
-            );
-
-            Some(Stubs::new(&gh))
-        }
-
-        /// Stubs where `gh` prints `error` to stderr and exits 1.
-        fn failing(error: &str) -> Stubs {
-            Stubs::new(&format!("echo {} >&2\nexit 1\n", shell_single_quote(error)))
-        }
-
-        /// Stubs where `gh` runs the shell script `gh`.
-        fn new(gh: &str) -> Stubs {
-            let stubs = Stubs::empty();
-            let bin = stubs.dir.path().join("bin");
-
-            write_program(&bin.join("gh"), gh);
-
-            let open = format!("printf '%s' \"$1\" > {}\n", stubs.opened_file());
-            write_program(&bin.join("open"), &open);
-
-            stubs
-        }
-
         /// Stubs where `mdfind` finds `Zed Test.app`. Its `cli` writes its arguments to `opened`, one per line.
         fn zed() -> Stubs {
             let stubs = Stubs::empty();
@@ -642,14 +521,6 @@ fi
             self.dir.path().join("work tree")
         }
 
-        /// Runs `GITHUB_SCRIPT` on the worktree with only the stubs and the system folders on `PATH`.
-        fn run(&self) -> Result<(), String> {
-            let worktree = self.worktree();
-            let worktree = worktree.to_string_lossy();
-
-            self.run_command("sh", &strings(&["-c", GITHUB_SCRIPT, "sh", &worktree]))
-        }
-
         /// Runs `program` with `args` with only the stubs and the system folders on `PATH`.
         fn run_command(&self, program: &str, args: &[String]) -> Result<(), String> {
             let bin = self.dir.path().join("bin");
@@ -660,7 +531,7 @@ fi
             SystemRunner.run("env", &all)
         }
 
-        /// The arguments the `open` or `cli` stub got, if it ran.
+        /// The arguments the `cli` stub got, if it ran.
         fn opened(&self) -> Option<String> {
             fs::read_to_string(self.dir.path().join("opened")).ok()
         }
@@ -671,21 +542,17 @@ fi
         }
     }
 
-    /// The file `name` in the first folder on `PATH` that has it.
-    fn find_program(name: &str) -> Option<PathBuf> {
-        let path = std::env::var_os("PATH")?;
-
-        std::env::split_paths(&path)
-            .map(|folder| folder.join(name))
-            .find(|file| file.is_file())
-    }
-
     /// Writes the executable shell script `body` to `file`.
     fn write_program(file: &Path, body: &str) {
         use std::os::unix::fs::PermissionsExt;
 
         fs::write(file, format!("#!/bin/sh\n{body}")).unwrap();
         fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Wraps `s` in single quotes for a POSIX shell, escaping embedded single quotes.
+    fn shell_single_quote(s: &str) -> String {
+        format!("'{}'", s.replace('\'', "'\\''"))
     }
 
     #[test]
@@ -700,28 +567,15 @@ fi
             Tool::Zed.command(worktree),
             command("open", &["-a", "Zed", "/w x"])
         );
-
-        let (program, args) = Tool::ITerm.command(worktree);
-        assert_eq!(program, "osascript");
-        assert_eq!(args[0], "-e");
-        assert_eq!(args[1], iterm_script("/w x"));
     }
 
     #[test]
     fn unknown_tool_is_none() {
         assert_eq!(Tool::parse("vim"), None);
+        assert_eq!(Tool::parse("iterm"), None);
         assert_eq!(Tool::parse("intellij"), Some(Tool::IntelliJ));
         assert_eq!(Tool::parse("zed"), Some(Tool::Zed));
-        assert_eq!(Tool::parse("iterm"), Some(Tool::ITerm));
-        assert_eq!(Tool::parse("github"), Some(Tool::GitHub));
-    }
-
-    #[test]
-    fn github_passes_the_worktree_as_an_argument() {
-        let (program, args) = Tool::GitHub.command(Path::new("/w x"));
-
-        assert_eq!(program, "sh");
-        assert_eq!(args, strings(&["-c", GITHUB_SCRIPT, "sh", "/w x"]));
+        assert_eq!(Tool::parse("github"), None);
     }
 
     #[test]
@@ -769,9 +623,6 @@ fi
                 &["-c", ZED_SCRIPT, "sh", "/w x", "/w x/a b.rs"]
             ))
         );
-
-        assert_eq!(Tool::ITerm.file_command(worktree, &at(Some(12))), None);
-        assert_eq!(Tool::GitHub.file_command(worktree, &at(Some(12))), None);
     }
 
     #[test]
@@ -798,63 +649,6 @@ fi
             ZED_SCRIPT.contains("app=/Applications/Zed.app"),
             "{ZED_SCRIPT}"
         );
-    }
-
-    #[test]
-    fn github_script_without_an_open_pr_opens_the_repo() {
-        let pull = "https://github.com/o/r/pull/1";
-
-        for pr in [Some(("MERGED", pull)), Some(("CLOSED", pull)), None] {
-            let Some(stubs) = Stubs::github(pr, "https://github.com/o/r") else {
-                eprintln!("skipped: jq is not on PATH");
-                return;
-            };
-
-            assert_eq!(stubs.run(), Ok(()), "{pr:?}");
-            assert_eq!(
-                stubs.opened().as_deref(),
-                Some("https://github.com/o/r"),
-                "{pr:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn github_script_opens_the_pr_url() {
-        let pr = Some(("OPEN", "https://github.com/o/r/pull/1"));
-        let Some(stubs) = Stubs::github(pr, "https://github.com/o/r") else {
-            eprintln!("skipped: jq is not on PATH");
-            return;
-        };
-
-        assert_eq!(stubs.run(), Ok(()));
-        assert_eq!(
-            stubs.opened().as_deref(),
-            Some("https://github.com/o/r/pull/1")
-        );
-    }
-
-    #[test]
-    fn github_script_gives_the_gh_error() {
-        let stubs = Stubs::failing("not a git repository");
-
-        assert_eq!(stubs.run(), Err("not a git repository".to_string()));
-        assert_eq!(stubs.opened(), None);
-    }
-
-    #[test]
-    fn iterm_script_quotes_the_worktree() {
-        let script = iterm_script(r#"/a b/it's "q""#);
-
-        assert!(
-            script.contains(r#"write text "cd '/a b/it'\\''s \"q\"'""#),
-            "{script}"
-        );
-        assert!(
-            script.contains(r#"if sessionPath is "/a b/it's \"q\"" then"#),
-            "{script}"
-        );
-        assert!(script.contains(r#"variable named "path""#), "{script}");
     }
 
     #[test]

@@ -12,10 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Lists, caches, refreshes, checks out and opens the pull requests of a configured main checkout with `gh` and `git`.
+//! Lists, caches and checks out the pull requests of a configured main checkout with `gh` and `git`.
 //! Routes: `GET /api/prs?path=<main checkout>`, `GET /api/prs/cached?path=<main checkout>`,
-//! `GET /api/prs/view?path=<main checkout>&number=<N>`, `POST /api/prs/checkout?path=<main checkout>&number=<N>`,
-//! `POST /api/prs/open?path=<main checkout>&number=<N>` and `POST /api/prs/seen?path=<main checkout>`.
+//! `POST /api/prs/checkout?path=<main checkout>&number=<N>` and `POST /api/prs/seen?path=<main checkout>`.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -197,8 +196,6 @@ struct ListedPr {
     latest_reviews: Vec<ListedReview>,
     #[serde(default)]
     review_requests: Vec<ReviewRequest>,
-    #[serde(default)]
-    state: Option<String>,
 }
 
 /// A pending review request in the `reviewRequests` of `gh pr list`: a user with a login, or a team without one.
@@ -399,18 +396,6 @@ pub fn parse_prs(json: &str, user: Option<&str>) -> Result<Vec<Pr>, String> {
     Ok(listed.into_iter().map(|pr| open_pr(pr, user)).collect())
 }
 
-/// The pull request in the `gh pr view` output `json`, or `None` when it is not open or has a bot author.
-/// `user` is the GitHub user whose review requests count.
-fn parse_open_pr(json: &str, user: Option<&str>) -> Result<Option<Pr>, String> {
-    let pr: ListedPr = serde_json::from_str(json)
-        .map_err(|error| format!("Cannot parse the gh pr view output: {error}"))?;
-
-    let open = pr.state.as_deref() == Some("OPEN");
-    let bot = pr.author.as_ref().is_some_and(|author| author.is_bot);
-
-    Ok((open && !bot).then(|| open_pr(pr, user)))
-}
-
 /// The pull request to check out in the `gh pr view` output `json`.
 fn parse_head(json: &str) -> Result<ViewedHead, String> {
     serde_json::from_str(json)
@@ -441,26 +426,6 @@ impl PrCache {
     /// Caches `prs` as the pull requests of the main checkout `main`.
     pub fn store(&self, main: &str, prs: &[Pr]) {
         self.lists().insert(main.to_string(), prs.to_vec());
-    }
-
-    /// Replaces the cached PR `number` of `main` with `pr`, or drops it when `pr` is `None`.
-    /// A PR missing from the list goes first. A main checkout never listed stays uncached.
-    pub fn update(&self, main: &str, number: u64, pr: Option<&Pr>) {
-        let mut lists = self.lists();
-        let Some(prs) = lists.get_mut(main) else {
-            return;
-        };
-
-        let index = prs.iter().position(|cached| cached.number == number);
-
-        match (index, pr) {
-            (Some(index), Some(pr)) => prs[index] = pr.clone(),
-            (Some(index), None) => {
-                prs.remove(index);
-            }
-            (None, Some(pr)) => prs.insert(0, pr.clone()),
-            (None, None) => {}
-        }
     }
 
     /// Replaces the record of new pull requests with the one in `file`, or with an empty one in memory when it is `None`.
@@ -498,12 +463,12 @@ impl PrCache {
     }
 }
 
-/// Answers `GET /api/prs`, `GET /api/prs/cached` and `GET /api/prs/view` with `repos`.
+/// Answers `GET /api/prs` and `GET /api/prs/cached` with `repos`.
 pub fn get(repos: &dyn RepoList, target: &str) -> Response {
     get_with(repos, target, &SystemRunner { bin: None }, &CACHE)
 }
 
-/// Answers `GET /api/prs`, `GET /api/prs/cached` and `GET /api/prs/view` with `repos`, running `gh` with `runner` and caching in `cache`.
+/// Answers `GET /api/prs` and `GET /api/prs/cached` with `repos`, running `gh` with `runner` and caching in `cache`.
 pub fn get_with(
     repos: &dyn RepoList,
     target: &str,
@@ -511,7 +476,6 @@ pub fn get_with(
     cache: &PrCache,
 ) -> Response {
     let route = segments(target);
-    let number = pr_number(target);
 
     let Some(main) = configured_main(repos, target) else {
         return Response::error(404);
@@ -520,10 +484,9 @@ pub fn get_with(
     let user = repos.github_user().ok().flatten();
     let user = user.as_deref();
 
-    match (&route[..], number) {
-        (["", "api", "prs"], _) => list(&main, user, runner, cache),
-        (["", "api", "prs", "cached"], _) => cached(&main, cache),
-        (["", "api", "prs", "view"], Some(number)) => view(&main, number, user, runner, cache),
+    match &route[..] {
+        ["", "api", "prs"] => list(&main, user, runner, cache),
+        ["", "api", "prs", "cached"] => cached(&main, cache),
         _ => Response::error(404),
     }
 }
@@ -587,48 +550,19 @@ fn cached(main: &Repo, cache: &PrCache) -> Response {
     json_response(&json!({ "error": null, "prs": cache.list(&main.path) }))
 }
 
-/// Reads the PR `number` of `main` with `gh pr view` and updates the cache, with `pr: null` when it is no longer open.
-fn view(
-    main: &Repo,
-    number: u64,
-    user: Option<&str>,
-    runner: &dyn Runner,
-    cache: &PrCache,
-) -> Response {
-    let number_arg = number.to_string();
-    let fields = format!("{LIST_FIELDS},state");
-    let args = ["pr", "view", &number_arg, "--json", &fields];
-
-    let pr = runner
-        .run(Path::new(&main.path), "gh", &args)
-        .and_then(|json| parse_open_pr(&json, user));
-
-    let reply = match pr {
-        Ok(pr) => {
-            cache.update(&main.path, number, pr.as_ref());
-            json!({ "error": null, "pr": pr })
-        }
-        Err(error) => json!({ "error": error, "pr": null }),
-    };
-
-    json_response(&reply)
-}
-
-/// Answers `POST /api/prs/checkout` and `POST /api/prs/open` with `repos`.
+/// Answers `POST /api/prs/checkout` with `repos`.
 pub fn post(repos: &dyn RepoList, request: &Request) -> Response {
     post_with(repos, request, &SystemRunner { bin: None })
 }
 
-/// Answers `POST /api/prs/checkout` and `POST /api/prs/open` with `repos`, running `git` and `gh` with `runner`.
+/// Answers `POST /api/prs/checkout` with `repos`, running `git` and `gh` with `runner`.
 pub fn post_with(repos: &dyn RepoList, request: &Request, runner: &dyn Runner) -> Response {
     if !same_origin(request) {
         return Response::error(403);
     }
 
-    let action: fn(&Repo, u64, &dyn Runner) -> Response = match segments(&request.target)[..] {
-        ["", "api", "prs", "checkout"] => checkout,
-        ["", "api", "prs", "open"] => open,
-        _ => return Response::error(404),
+    let ["", "api", "prs", "checkout"] = segments(&request.target)[..] else {
+        return Response::error(404);
     };
 
     let Some(number) = pr_number(&request.target) else {
@@ -639,7 +573,7 @@ pub fn post_with(repos: &dyn RepoList, request: &Request, runner: &dyn Runner) -
         return Response::error(404);
     };
 
-    action(&main, number, runner)
+    checkout(&main, number, runner)
 }
 
 /// Answers `POST /api/prs/seen` by emptying the new pull requests in `cache` of the configured main checkout of `repos` in `path`.
@@ -745,17 +679,6 @@ fn checkout(main: &Repo, number: u64, runner: &dyn Runner) -> Response {
     }
 
     path_response(&listed.to_string_lossy())
-}
-
-/// Opens the PR `number` of `main` on GitHub.
-fn open(main: &Repo, number: u64, runner: &dyn Runner) -> Response {
-    let number = number.to_string();
-    let view = ["pr", "view", &number, "--web"];
-
-    match runner.run(Path::new(&main.path), "gh", &view) {
-        Ok(_) => Response::new(204, TEXT, Vec::new()),
-        Err(error) => text_response(500, &error),
-    }
 }
 
 /// The JSON reply `{"path": path}`.
@@ -917,11 +840,6 @@ mod tests {
         format!("/api/prs/cached?path={}", encoded(path))
     }
 
-    /// The `/api/prs/view` target for the main checkout `path` and the PR `number`.
-    fn view_target(path: &Path, number: u64) -> String {
-        post_target("view", path, &number.to_string())
-    }
-
     /// The `/api/prs/{route}` target for the main checkout `path` and the PR `number`.
     fn post_target(route: &str, path: &Path, number: &str) -> String {
         format!("/api/prs/{route}?path={}&number={number}", encoded(path))
@@ -1011,14 +929,12 @@ mod tests {
         Some((main, linked))
     }
 
-    /// A stub `gh` that prints the PR head in `head` next to it, records `pr view N --web` in `viewed`,
+    /// A stub `gh` that prints the PR head in `head` next to it,
     /// or records `pr checkout` in `checked-out` and checks out the `--branch` value or the branch in `branch`.
     const GH_STUB: &str = r#"bin=$(dirname "$0")
 case "$1 $2" in
     "pr view")
-        if [ "$4" = --web ]; then
-            echo "$@" > "$bin/viewed"
-        elif [ "$4 $5" = "--json title,url,headRefName,headRepositoryOwner,isCrossRepository" ]; then
+        if [ "$4 $5" = "--json title,url,headRefName,headRepositoryOwner,isCrossRepository" ]; then
             cat "$bin/head"
         else
             exit 1
@@ -1449,7 +1365,6 @@ esac
             prs_target(&linked),
             prs_target(&parent),
             cached_target(&linked),
-            view_target(&linked, 7),
         ] {
             let response = get_with(&repos, &target, &runner, &PrCache::default());
 
@@ -1568,104 +1483,6 @@ esac
         assert_eq!(cache.list(&path).map(|prs| prs.len()), Some(2));
     }
 
-    #[test]
-    fn the_view_route_refreshes_one_pr_and_its_cache_entry() {
-        let main = PathBuf::from("/s/o/r/main");
-        let repos = FixedRepos(vec![main.clone()]);
-        let alice = json!({ "login": "alice" });
-        let open = |pr: Value| with_fields(pr, json!({ "state": "OPEN" }));
-
-        let listing = json!([listed(12, alice.clone(), 2), listed(7, alice.clone(), 1)]);
-        let renamed = open(with_fields(
-            listed(12, alice.clone(), 3),
-            json!({ "title": "Renamed" }),
-        ));
-        let merged = with_fields(listed(7, alice.clone(), 1), json!({ "state": "MERGED" }));
-        let new = open(listed(30, alice, 4));
-        let runner = StubRunner::new(vec![
-            Ok(listing.to_string()),
-            Ok(renamed.to_string()),
-            Ok(merged.to_string()),
-            Ok(new.to_string()),
-        ]);
-        let cache = PrCache::default();
-        let path = main.to_string_lossy();
-        let titles = || {
-            let prs = cache.list(&path).unwrap();
-            prs.into_iter()
-                .map(|pr| format!("#{} {}", pr.number, pr.title))
-                .collect::<Vec<_>>()
-        };
-
-        get_with(&repos, &prs_target(&main), &runner, &cache);
-
-        let reply = body(&get_with(&repos, &view_target(&main, 12), &runner, &cache));
-        assert_eq!(reply["error"], Value::Null);
-        assert_eq!(reply["pr"]["number"], 12);
-        assert_eq!(reply["pr"]["title"], "Renamed");
-        assert_eq!(titles(), ["#12 Renamed", "#7 PR 7"]);
-
-        let reply = body(&get_with(&repos, &view_target(&main, 7), &runner, &cache));
-        assert_eq!(reply, json!({ "error": null, "pr": null }));
-        assert_eq!(titles(), ["#12 Renamed"]);
-
-        get_with(&repos, &view_target(&main, 30), &runner, &cache);
-        assert_eq!(titles(), ["#30 PR 30", "#12 Renamed"]);
-
-        let fields = format!("{LIST_FIELDS},state");
-        let view = strings(&["pr", "view", "12", "--json", &fields]);
-        assert_eq!(runner.calls()[1], (main, "gh".to_string(), view));
-    }
-
-    #[test]
-    fn a_failed_view_keeps_the_cache() {
-        let main = PathBuf::from("/s/o/r/main");
-        let repos = FixedRepos(vec![main.clone()]);
-        let listing = json!([listed(12, json!({ "login": "alice" }), 2)]);
-        let runner = StubRunner::new(vec![
-            Ok(listing.to_string()),
-            Err("not logged in".to_string()),
-            Ok("not json".to_string()),
-        ]);
-        let cache = PrCache::default();
-
-        get_with(&repos, &prs_target(&main), &runner, &cache);
-
-        let failed = body(&get_with(&repos, &view_target(&main, 12), &runner, &cache));
-        assert_eq!(failed, json!({ "error": "not logged in", "pr": null }));
-
-        let wrong_shape = body(&get_with(&repos, &view_target(&main, 12), &runner, &cache));
-        assert!(wrong_shape["error"].is_string(), "{wrong_shape}");
-        assert_eq!(wrong_shape["pr"], Value::Null);
-
-        assert_eq!(numbers(&cache.list(&main.to_string_lossy()).unwrap()), [12]);
-    }
-
-    #[test]
-    fn a_bot_pr_view_is_dropped() {
-        let bot = json!({ "login": "dependabot", "is_bot": true });
-        let json = with_fields(listed(5, bot, 1), json!({ "state": "OPEN" }));
-
-        assert_eq!(parse_open_pr(&json.to_string(), None), Ok(None));
-    }
-
-    #[test]
-    fn a_view_without_a_listing_caches_nothing() {
-        let main = PathBuf::from("/s/o/r/main");
-        let repos = FixedRepos(vec![main.clone()]);
-        let pr = with_fields(
-            listed(12, json!({ "login": "alice" }), 2),
-            json!({ "state": "OPEN" }),
-        );
-        let runner = StubRunner::new(vec![Ok(pr.to_string())]);
-        let cache = PrCache::default();
-
-        let reply = body(&get_with(&repos, &view_target(&main, 12), &runner, &cache));
-
-        assert_eq!(reply["pr"]["number"], 12);
-        assert_eq!(cache.list(&main.to_string_lossy()), None);
-    }
-
     /// The main checkouts at its paths, with the GitHub user `me`.
     struct MyRepos(Vec<PathBuf>);
 
@@ -1685,19 +1502,16 @@ esac
         let alice = json!({ "login": "alice" });
         let requests = json!({ "reviewRequests": [{ "__typename": "User", "login": "me" }] });
         let pr = with_fields(listed(12, alice, 1), requests);
-        let viewed = with_fields(pr.clone(), json!({ "state": "OPEN" }));
-        let replies = || vec![Ok(json!([pr]).to_string()), Ok(viewed.to_string())];
         let requested = |repos: &dyn RepoList| {
-            let runner = StubRunner::new(replies());
+            let runner = StubRunner::new(vec![Ok(json!([pr]).to_string())]);
             let cache = PrCache::default();
             let listed = body(&get_with(repos, &prs_target(&main), &runner, &cache));
-            let viewed = body(&get_with(repos, &view_target(&main, 12), &runner, &cache));
 
-            [&listed["prs"][0], &viewed["pr"]].map(|pr| pr["reviewRequested"].clone())
+            listed["prs"][0]["reviewRequested"].clone()
         };
 
-        assert_eq!(requested(&MyRepos(vec![main.clone()])), [true, true]);
-        assert_eq!(requested(&FixedRepos(vec![main.clone()])), [false, false]);
+        assert_eq!(requested(&MyRepos(vec![main.clone()])), true);
+        assert_eq!(requested(&FixedRepos(vec![main.clone()])), false);
     }
 
     #[test]
@@ -1707,9 +1521,7 @@ esac
         let runner = StubRunner::new(vec![]);
 
         for target in [
-            format!("/api/prs/view?path={}", encoded(&main)),
-            post_target("view", &main, "0"),
-            post_target("view", &main, "x"),
+            post_target("view", &main, "12"),
             format!("/api/prs/other?path={}", encoded(&main)),
         ] {
             let response = get_with(&repos, &target, &runner, &PrCache::default());
@@ -1794,7 +1606,7 @@ esac
             }]
         );
         assert_eq!(
-            fs::read_to_string(folder.join(".nogit/pr.md")).unwrap(),
+            fs::read_to_string(folder.join(".jam-factory/pr.md")).unwrap(),
             "# Fix it\n\nhttps://github.com/o/r/pull/12\n"
         );
     }
@@ -2044,71 +1856,34 @@ esac
     }
 
     #[test]
-    fn open_runs_gh_pr_view_web() {
-        let dir = tempfile::tempdir().unwrap();
-        let Some(main) = main_checkout(dir.path(), "work tree's") else {
-            eprintln!("skipped: git is missing");
-            return;
-        };
-        let runner = stub_gh(dir.path(), "alice/fix-login");
-        let repos = FixedRepos(vec![main.clone()]);
-
-        let target = post_target("open", &main, "7");
-        let response = post_with(&repos, &request(&target, &[]), &runner);
-
-        assert_eq!(response.status, 204, "{}", text(&response));
-        assert_eq!(
-            fs::read_to_string(dir.path().join("bin/viewed")).unwrap(),
-            "pr view 7 --web\n"
-        );
-    }
-
-    #[test]
-    fn open_failure_is_500_with_the_error() {
-        let main = PathBuf::from("/s/o/r/main");
-        let repos = FixedRepos(vec![main.clone()]);
-        let runner = StubRunner::new(vec![Err("not logged in".to_string())]);
-
-        let target = post_target("open", &main, "7");
-        let response = post_with(&repos, &request(&target, &[]), &runner);
-
-        assert_eq!(response.status, 500);
-        assert_eq!(text(&response), "not logged in");
-
-        let view = strings(&["pr", "view", "7", "--web"]);
-        assert_eq!(runner.calls(), [(main, "gh".to_string(), view)]);
-    }
-
-    #[test]
     fn post_routes_check_origin_and_input() {
         let main = PathBuf::from("/s/o/r/main");
         let other = Path::new("/s/o/r/other");
         let repos = FixedRepos(vec![main.clone()]);
         let runner = StubRunner::new(vec![]);
 
-        for route in ["checkout", "open"] {
-            let foreign = request(
-                &post_target(route, &main, "7"),
-                &[("Origin", "http://evil")],
-            );
+        let foreign = request(
+            &post_target("checkout", &main, "7"),
+            &[("Origin", "http://evil")],
+        );
 
-            assert_eq!(post_with(&repos, &foreign, &runner).status, 403, "{route}");
+        assert_eq!(post_with(&repos, &foreign, &runner).status, 403);
 
-            for target in [
-                post_target(route, &main, "0"),
-                post_target(route, &main, "-1"),
-                post_target(route, &main, "x"),
-                post_target(route, &main, ""),
-                format!("/api/prs/{route}?path={}", encoded(&main)),
-                post_target(route, other, "7"),
-            ] {
-                let response = post_with(&repos, &request(&target, &[]), &runner);
+        for target in [
+            post_target("checkout", &main, "0"),
+            post_target("checkout", &main, "-1"),
+            post_target("checkout", &main, "x"),
+            post_target("checkout", &main, ""),
+            format!("/api/prs/checkout?path={}", encoded(&main)),
+            post_target("checkout", other, "7"),
+        ] {
+            let response = post_with(&repos, &request(&target, &[]), &runner);
 
-                assert_eq!(response.status, 404, "{target}");
-            }
+            assert_eq!(response.status, 404, "{target}");
         }
 
         for target in [
+            post_target("open", &main, "7"),
             post_target("other", &main, "7"),
             format!("/api/prs?path={}&number=7", encoded(&main)),
         ] {

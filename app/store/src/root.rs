@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Finds the factory root, the server port, the MCP port, the repos, the GitHub user, the GitHub sign-in hosts, the allowed hosts and the terminal wrapper from `~/.jam-factory/config.json`.
+//! Finds the factory root, the server port, the MCP port, the repos, the GitHub user and the allowed hosts from `~/.jam-factory/config.json`.
 
 use std::env;
 use std::ffi::OsString;
@@ -108,32 +108,10 @@ struct AllowedHostsConfig {
     hosts: Option<Vec<String>>,
 }
 
-/// A config file whose terminal wrapper cannot be read, with its path and the reason.
-#[derive(Debug, Error)]
-#[error("Cannot read terminalWrapper from {}: {reason}", path.display())]
-pub struct TerminalWrapperError {
-    pub path: PathBuf,
-    pub reason: String,
-}
-
-#[derive(Default, Deserialize)]
-struct TerminalWrapperConfig {
-    #[serde(rename = "terminalWrapper")]
-    wrapper: Option<Vec<String>>,
-}
-
 /// A config file whose GitHub user cannot be read, with its path and the reason.
 #[derive(Debug, Error)]
 #[error("Cannot read the GitHub user from {}: {reason}", path.display())]
 pub struct GithubUserError {
-    pub path: PathBuf,
-    pub reason: String,
-}
-
-/// A config file whose GitHub sign-in hosts cannot be read, with its path and the reason.
-#[derive(Debug, Error)]
-#[error("Cannot read githubSignInHosts from {}: {reason}", path.display())]
-pub struct SignInHostsError {
     pub path: PathBuf,
     pub reason: String,
 }
@@ -198,12 +176,6 @@ fn poll_minutes<'de, D: serde::Deserializer<'de>>(
 struct GithubUserConfig {
     #[serde(rename = "githubUser")]
     github_user: Option<String>,
-}
-
-#[derive(Default, Deserialize)]
-struct SignInHostsConfig {
-    #[serde(rename = "githubSignInHosts")]
-    hosts: Option<Vec<String>>,
 }
 
 /// Returns the factory root for the home folder `home`.
@@ -445,32 +417,6 @@ pub fn resolve_github_user(home: &Path) -> Result<Option<String>, GithubUserErro
     Ok(user.filter(|user| !user.is_empty()))
 }
 
-/// Returns the `githubSignInHosts` patterns of the config for the home folder `home`, lowercased and trimmed.
-pub fn resolve_sign_in_hosts(home: &Path) -> Result<Vec<String>, SignInHostsError> {
-    let path = home.join(CONFIG_DIR).join(CONFIG_FILE);
-
-    let error = |reason: String| SignInHostsError {
-        path: path.clone(),
-        reason,
-    };
-
-    let config: SignInHostsConfig = read_config(&path).map_err(error)?;
-
-    let mut hosts = Vec::new();
-    for host in config.hosts.unwrap_or_default() {
-        let pattern = host.trim().to_lowercase();
-        if !is_host_pattern(&pattern) {
-            return Err(error(format!(
-                "host {host:?} is not a host or *. plus a domain"
-            )));
-        }
-
-        hosts.push(pattern);
-    }
-
-    Ok(hosts)
-}
-
 /// Returns the `allowedHosts` of the config for the home folder `home`.
 pub fn resolve_allowed_hosts(home: &Path) -> Result<Vec<String>, AllowedHostsError> {
     let path = home.join(CONFIG_DIR).join(CONFIG_FILE);
@@ -493,41 +439,6 @@ pub fn resolve_allowed_hosts(home: &Path) -> Result<Vec<String>, AllowedHostsErr
 /// Tells whether `host` is a non-empty string without `:` or `/`.
 fn is_allowed_host(host: &str) -> bool {
     !host.is_empty() && !host.contains([':', '/'])
-}
-
-/// Returns the `terminalWrapper` command of the config for the home folder `home`, or `None` when it is missing.
-pub fn resolve_terminal_wrapper(home: &Path) -> Result<Option<Vec<String>>, TerminalWrapperError> {
-    let path = home.join(CONFIG_DIR).join(CONFIG_FILE);
-
-    let error = |reason: String| TerminalWrapperError {
-        path: path.clone(),
-        reason,
-    };
-
-    let config: TerminalWrapperConfig = read_config(&path).map_err(error)?;
-
-    let Some(wrapper) = config.wrapper else {
-        return Ok(None);
-    };
-
-    if wrapper.is_empty() {
-        return Err(error("the list is empty".to_string()));
-    }
-
-    if wrapper.iter().any(String::is_empty) {
-        return Err(error("the list holds an empty string".to_string()));
-    }
-
-    Ok(Some(wrapper))
-}
-
-/// Tells whether `pattern` is a host, or `*.` plus a domain, made of letters, digits, `-` and dots.
-fn is_host_pattern(pattern: &str) -> bool {
-    let domain = pattern.strip_prefix("*.").unwrap_or(pattern);
-
-    domain.split('.').all(|label| {
-        !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-    })
 }
 
 /// Tells whether `text` is two non-empty parts split by one `/`.
@@ -1177,61 +1088,6 @@ mod tests {
     }
 
     #[test]
-    fn sign_in_hosts_default_to_empty() {
-        let home = tempfile::tempdir().unwrap();
-
-        let hosts = resolve_sign_in_hosts(home.path()).unwrap();
-        assert_eq!(hosts, Vec::<String>::new());
-
-        write_config(home.path(), r#"{ "root": "/x" }"#);
-        let hosts = resolve_sign_in_hosts(home.path()).unwrap();
-        assert_eq!(hosts, Vec::<String>::new());
-    }
-
-    #[test]
-    fn sign_in_hosts_read_hosts_and_wildcards() {
-        let home = tempfile::tempdir().unwrap();
-        write_config(
-            home.path(),
-            r#"{ "githubSignInHosts": ["acme.Okta.com", "*.okta.com"] }"#,
-        );
-
-        let hosts = resolve_sign_in_hosts(home.path()).unwrap();
-
-        assert_eq!(hosts, vec!["acme.okta.com", "*.okta.com"]);
-    }
-
-    #[test]
-    fn bad_sign_in_hosts_are_errors() {
-        let home = tempfile::tempdir().unwrap();
-
-        for (value, entry) in [
-            (r#""*.okta.com""#, r#""*.okta.com""#),
-            ("[3]", "`3`"),
-            (r#"["https://a.okta.com"]"#, r#""https://a.okta.com""#),
-            (r#"["a.okta.com/x"]"#, r#""a.okta.com/x""#),
-            (r#"["a.okta.com:443"]"#, r#""a.okta.com:443""#),
-            (r#"["a b.com"]"#, r#""a b.com""#),
-            (r#"["a..com"]"#, r#""a..com""#),
-            (r#"[""]"#, r#""""#),
-            (r#"["a.*.com"]"#, r#""a.*.com""#),
-            (r#"["*okta.com"]"#, r#""*okta.com""#),
-            (r#"["*."]"#, r#""*.""#),
-        ] {
-            let text = format!(r#"{{ "githubSignInHosts": {value} }}"#);
-            let config = write_config(home.path(), &text);
-
-            let err = resolve_sign_in_hosts(home.path()).unwrap_err();
-
-            assert!(
-                err.to_string().contains(&config.display().to_string()),
-                "{text}: {err}"
-            );
-            assert!(err.reason.contains(entry), "{text}: {err}");
-        }
-    }
-
-    #[test]
     fn allowed_hosts_default_to_empty() {
         let home = tempfile::tempdir().unwrap();
 
@@ -1268,92 +1124,6 @@ mod tests {
                 "{text}: {err}"
             );
         }
-    }
-
-    #[test]
-    fn terminal_wrapper_defaults_to_none() {
-        let home = tempfile::tempdir().unwrap();
-
-        assert_eq!(resolve_terminal_wrapper(home.path()).unwrap(), None);
-
-        write_config(home.path(), r#"{ "root": "/x" }"#);
-        assert_eq!(resolve_terminal_wrapper(home.path()).unwrap(), None);
-    }
-
-    #[test]
-    fn terminal_wrapper_is_read() {
-        let home = tempfile::tempdir().unwrap();
-
-        write_config(home.path(), r#"{ "terminalWrapper": ["sb"] }"#);
-        let wrapper = resolve_terminal_wrapper(home.path()).unwrap();
-        assert_eq!(wrapper, Some(vec!["sb".to_string()]));
-
-        write_config(
-            home.path(),
-            r#"{ "terminalWrapper": ["/bin/sb", "--vm", "a b"] }"#,
-        );
-        let wrapper = resolve_terminal_wrapper(home.path()).unwrap();
-        assert_eq!(
-            wrapper,
-            Some(vec![
-                "/bin/sb".to_string(),
-                "--vm".to_string(),
-                "a b".to_string()
-            ])
-        );
-    }
-
-    #[test]
-    fn bad_terminal_wrapper_is_an_error() {
-        let home = tempfile::tempdir().unwrap();
-
-        for value in [
-            "[]",
-            r#"[""]"#,
-            r#"["sb", ""]"#,
-            r#""sb""#,
-            "[1]",
-            "{}",
-            "3",
-        ] {
-            let text = format!(r#"{{ "terminalWrapper": {value} }}"#);
-            let config = write_config(home.path(), &text);
-
-            let err = resolve_terminal_wrapper(home.path()).unwrap_err();
-
-            assert!(
-                err.to_string().contains(&config.display().to_string()),
-                "{text}: {err}"
-            );
-            assert!(err.to_string().contains("terminalWrapper"), "{text}: {err}");
-        }
-
-        let config = write_config(home.path(), "not json");
-        let err = resolve_terminal_wrapper(home.path()).unwrap_err();
-        assert!(
-            err.to_string().contains(&config.display().to_string()),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn bad_terminal_wrapper_does_not_break_port() {
-        let home = tempfile::tempdir().unwrap();
-        write_config(home.path(), r#"{ "port": 9000, "terminalWrapper": [] }"#);
-
-        let port = resolve_port_with(home.path(), None).unwrap();
-
-        assert_eq!(port, 9000);
-    }
-
-    #[test]
-    fn bad_sign_in_hosts_do_not_break_port() {
-        let home = tempfile::tempdir().unwrap();
-        write_config(home.path(), r#"{ "port": 9000, "githubSignInHosts": 3 }"#);
-
-        let port = resolve_port_with(home.path(), None).unwrap();
-
-        assert_eq!(port, 9000);
     }
 
     #[test]

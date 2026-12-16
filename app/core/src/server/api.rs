@@ -22,16 +22,13 @@ use jam_factory_store::{FileRead, SessionRef, StoreError};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 
-use super::github;
 use super::http::{Request, Response};
 use super::issues;
 use super::open;
 use super::prs::{self, Runner};
-use super::refresh;
 use super::repo_github;
 use super::repos::{RepoList, is_worktree, repos_json};
 use super::submit;
-use super::terminals::{self, Terminals};
 use super::watch::{self, Watches};
 use super::worktrees;
 use crate::store::Store;
@@ -41,29 +38,19 @@ const HTML: &str = "text/html; charset=utf-8";
 const JSON: &str = "application/json";
 const TEXT: &str = "text/plain; charset=utf-8";
 
-/// Answers `GET target` with `store`, `repos`, `terminals` and `watches`.
-pub fn get(
-    store: &dyn Store,
-    repos: &dyn RepoList,
-    terminals: &Terminals,
-    watches: &Watches,
-    target: &str,
-) -> Response {
+/// Answers `GET target` with `store`, `repos` and `watches`.
+pub fn get(store: &dyn Store, repos: &dyn RepoList, watches: &Watches, target: &str) -> Response {
     let segments = segments(target);
 
     let result = match segments.as_slice() {
         ["", "api", "sessions"] => sessions(store, repos),
         ["", "api", "repos", "github", ..] => return repo_github::get(repos, target),
         ["", "api", "repos"] => Ok(json_response(&repos_json(repos))),
-        ["", "api", "terminals"] => Ok(terminals::get(terminals)),
         ["", "api", "notifications"] => Ok(watch::get(watches)),
         ["", "api", "version"] => Ok(json_response(&json!({ "version": BUILD_VERSION }))),
         ["", "api", "prs", ..] => return prs::get(repos, target),
-        ["", "api", "github"] => return github::get(repos, target),
-        ["", "api", "issues"] | ["", "api", "issues", "view"] => {
-            return issues::get(repos, target);
-        }
-        ["", "api", "worktrees", "stats" | "merged"] => return worktrees::get(repos, target),
+        ["", "api", "issues"] => return issues::get(repos, target),
+        ["", "api", "worktrees", ..] => return worktrees::get(repos, target),
         ["", "api", "files", org, repo, branch, id] => files(store, [org, repo, branch, id]),
         ["", "api", "file", org, repo, branch, id, path @ ..] if !path.is_empty() => {
             file(store, [org, repo, branch, id], path)
@@ -74,11 +61,10 @@ pub fn get(
     result.unwrap_or_else(|error| error_response(&error))
 }
 
-/// Answers `POST` with `store`, `repos`, `terminals` and `watches`.
+/// Answers `POST` with `store`, `repos` and `watches`.
 pub fn post(
     store: &dyn Store,
     repos: &dyn RepoList,
-    terminals: &Terminals,
     watches: &Watches,
     request: &Request,
 ) -> Response {
@@ -95,10 +81,8 @@ pub fn post(
         ["", "api", "prs", "seen"] => prs::seen(repos, request, &prs::CACHE),
         ["", "api", "prs", ..] => prs::post(repos, request),
         ["", "api", "submit", ..] => submit::post(store, repos, watches, request),
-        ["", "api", "terminals", ..] => terminals::post(terminals, request),
         ["", "api", "notifications", "dismiss"] => watch::post(watches, request),
-        ["", "api", "worktrees", "refresh"] => refresh::post(repos, watches, request),
-        ["", "api", "worktrees", ..] => worktrees::post(repos, terminals, request),
+        ["", "api", "worktrees", ..] => worktrees::post(repos, request),
         _ => Response::error(404),
     }
 }

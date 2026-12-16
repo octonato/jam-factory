@@ -19,9 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jam_factory_store::git::GitMode;
-use jam_factory_store::root::{
-    CONFIG_DIR, RepoEntry, resolve_github_user, resolve_repo_entries, resolve_terminal_wrapper,
-};
+use jam_factory_store::root::{CONFIG_DIR, RepoEntry, resolve_github_user, resolve_repo_entries};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -56,11 +54,6 @@ pub trait RepoList: Send + Sync {
         Ok(BTreeMap::new())
     }
 
-    /// The command that runs every board terminal, `None` without one, or the reason it cannot be read.
-    fn terminal_wrapper(&self) -> Result<Option<Vec<String>>, String> {
-        Ok(None)
-    }
-
     /// The file that keeps the watches, or `None` to keep them in memory only.
     fn watches_file(&self) -> Option<PathBuf> {
         None
@@ -82,7 +75,7 @@ pub trait RepoList: Send + Sync {
     }
 }
 
-/// The `repos` entries, the GitHub user and the terminal wrapper of `~/.jam-factory/config.json` under `home`, read again on every call.
+/// The `repos` entries and the GitHub user of `~/.jam-factory/config.json` under `home`, read again on every call.
 pub struct ConfigRepos {
     pub home: PathBuf,
 }
@@ -130,10 +123,6 @@ impl RepoList for ConfigRepos {
             .into_iter()
             .filter_map(|entry| Some((entry.key, entry.name?)))
             .collect())
-    }
-
-    fn terminal_wrapper(&self) -> Result<Option<Vec<String>>, String> {
-        resolve_terminal_wrapper(&self.home).map_err(|error| error.to_string())
     }
 
     fn watches_file(&self) -> Option<PathBuf> {
@@ -649,28 +638,6 @@ mod tests {
             repos.names(),
             Ok(BTreeMap::from([("x/y".to_string(), "Why".to_string())]))
         );
-    }
-
-    #[test]
-    fn config_repos_re_reads_the_terminal_wrapper() {
-        let home = tempfile::tempdir().unwrap();
-        let config = home.path().join(".jam-factory").join("config.json");
-        fs::create_dir_all(config.parent().unwrap()).unwrap();
-
-        let repos = ConfigRepos {
-            home: home.path().to_path_buf(),
-        };
-
-        assert_eq!(repos.terminal_wrapper(), Ok(None));
-
-        fs::write(&config, r#"{"terminalWrapper": ["sb"]}"#).unwrap();
-        assert_eq!(repos.terminal_wrapper(), Ok(Some(vec!["sb".to_string()])));
-
-        fs::write(&config, r#"{"terminalWrapper": []}"#).unwrap();
-        let error = repos.terminal_wrapper().unwrap_err();
-        assert!(error.contains("terminalWrapper"), "{error}");
-
-        assert_eq!(FixedRepos(vec![]).terminal_wrapper(), Ok(None));
     }
 
     #[test]

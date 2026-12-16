@@ -15,11 +15,9 @@
 //! A local HTTP server for the factory store and the embedded dashboard.
 
 pub mod api;
-pub mod attention;
 pub mod dashboard;
 #[cfg(test)]
 mod fake_store;
-pub mod github;
 pub mod http;
 pub mod issues;
 pub mod notes;
@@ -27,15 +25,9 @@ pub mod open;
 pub mod pr_news;
 pub mod pr_poll;
 pub mod prs;
-pub mod pty;
-pub mod refresh;
 pub mod repo_github;
 pub mod repos;
-#[cfg(target_os = "macos")]
-mod spawn;
 pub mod submit;
-pub mod terminal;
-pub mod terminals;
 pub mod watch;
 pub mod worktrees;
 
@@ -49,7 +41,6 @@ use std::time::Duration;
 use dashboard::embedded;
 use http::{ReadError, Request, Response, read_request};
 use repos::RepoList;
-use terminals::Terminals;
 use watch::Watches;
 
 use crate::store::Store;
@@ -57,21 +48,19 @@ use crate::store::Store;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(10);
 
-/// A server on `127.0.0.1` that runs until dropped. Dropping it kills its terminals.
+/// A server on `127.0.0.1` that runs until dropped.
 pub struct Server {
     address: SocketAddr,
     stop: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
-    terminals: Arc<Terminals>,
     watches: Arc<Watches>,
 }
 
-/// What a request can use: the store, the configured repos, the running terminals and the watches.
+/// What a request can use: the store, the configured repos and the watches.
 #[derive(Clone)]
 struct Shared {
     store: Arc<dyn Store>,
     repos: Arc<dyn RepoList>,
-    terminals: Arc<Terminals>,
     watches: Arc<Watches>,
 }
 
@@ -82,7 +71,6 @@ impl Server {
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
-        let terminals = Arc::new(Terminals::default());
         let watches = Arc::new(Watches::load(repos.watches_file()));
 
         prs::CACHE.set_news_file(repos.pr_news_file());
@@ -90,7 +78,6 @@ impl Server {
         let shared = Shared {
             store: Arc::clone(&store),
             repos: Arc::clone(&repos),
-            terminals: Arc::clone(&terminals),
             watches: Arc::clone(&watches),
         };
 
@@ -106,7 +93,6 @@ impl Server {
             address,
             stop,
             accept: Some(accept),
-            terminals,
             watches,
         };
 
@@ -138,16 +124,13 @@ impl Drop for Server {
         if let Some(accept) = self.accept.take() {
             let _ = accept.join();
         }
-
-        self.terminals.kill_all();
     }
 }
 
-/// Answers one request with `store`, `repos`, `terminals` and `watches`, served on `port`.
+/// Answers one request with `store`, `repos` and `watches`, served on `port`.
 pub fn handle(
     store: &dyn Store,
     repos: &dyn RepoList,
-    terminals: &Terminals,
     watches: &Watches,
     port: u16,
     request: &Request,
@@ -158,10 +141,10 @@ pub fn handle(
 
     match request.method.as_str() {
         "GET" if request.target.starts_with("/api/") => {
-            api::get(store, repos, terminals, watches, &request.target)
+            api::get(store, repos, watches, &request.target)
         }
         "GET" => dashboard_file(&request.target),
-        "POST" => api::post(store, repos, terminals, watches, request),
+        "POST" => api::post(store, repos, watches, request),
         "PUT" => api::put(store, request),
         _ => Response::error(405),
     }
@@ -203,7 +186,6 @@ fn accept_loop(listener: TcpListener, shared: &Shared, port: u16, stop: &AtomicB
 fn serve(shared: &Shared, port: u16, mut stream: TcpStream) {
     let store = shared.store.as_ref();
     let repos = shared.repos.as_ref();
-    let terminals = shared.terminals.as_ref();
     let watches = shared.watches.as_ref();
 
     if stream.set_read_timeout(Some(READ_TIMEOUT)).is_err() {
@@ -211,13 +193,7 @@ fn serve(shared: &Shared, port: u16, mut stream: TcpStream) {
     }
 
     let response = match read_request(&mut stream) {
-        Ok(request) if local_host(&request, port) && terminal::is_upgrade(&request) => {
-            if stream.set_read_timeout(None).is_ok() {
-                terminal::serve(store, repos, terminals, &request, stream);
-            }
-            return;
-        }
-        Ok(request) => handle(store, repos, terminals, watches, port, &request),
+        Ok(request) => handle(store, repos, watches, port, &request),
         Err(ReadError::Status(status)) => Response::error(status),
         Err(ReadError::Closed) => return,
     };
