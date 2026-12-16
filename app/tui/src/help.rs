@@ -54,6 +54,10 @@ pub const SECTIONS: [Section; 8] = [
             ("d", "Delete the worktree and its branch"),
             ("h", "Hide the worktree, or unhide a hidden one"),
             ("H", "Show or hide the hidden worktrees"),
+            (
+                "a",
+                "Show only the worktrees with an agentic session, or show all again",
+            ),
             ("esc", "Dismiss the action mark"),
         ],
     },
@@ -157,7 +161,7 @@ mod tests {
 
     #[test]
     fn line_count_holds_titles_keys_and_blank_lines() {
-        assert_eq!(line_count(), 48 + 8 + 7);
+        assert_eq!(line_count(), 49 + 8 + 7);
     }
 
     #[test]

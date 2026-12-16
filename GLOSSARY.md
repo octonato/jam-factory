@@ -128,15 +128,17 @@ The terms of Jam Board, Jam Board Desktop and the workflow around them. An alias
 
 **Filter**: The query typed after `/` in the Worktrees pane or a tab of pane 3 of Jam Board. It keeps only the lines that match it. Each tab of pane 3 keeps its own filter.
 
+**Active filter**: The Worktrees pane toggle of Jam Board, on the `a` key, that keeps only the worktrees with an agentic session. The pane title reads `active` while it is on.
+
 **Action mark**: The orange `▲` right of the PR number on a row of Jam Board that needs action. On my PR, someone else reviewed or commented. On a PR I review, the author pushed commits or someone commented.
 
 **New PR mark**: The orange `▲` right of a repo's PR count in the Repos pane, and right of the PR number in the PRs tab, for a PR opened by someone else since the last dismissal. Jam Board's server finds new PRs by polling GitHub.
 
 **Rex mark**: The green `▶` on a row of Jam Board whose worktree has a Rex session.
 
-**Agent mark**: The dots on a row of Jam Board, one per Claude session in its worktree up to four, read from the agent state files. Blocked is a filled orange circle, done a filled green circle, working a blinking open green circle and idle an open green circle.
+**Agent mark**: The dots on a row of Jam Board, one per agentic session in its worktree up to four, read from the agent state files. Blocked is a filled orange circle, done a filled green circle, working a blinking open green circle and idle an open green circle.
 
-**Agent state file**: The file a Claude hook writes per Claude session in `{worktree}/.jam-factory/agents/`.
+**Agent state file**: The file a harness hook writes per agentic session in `{worktree}/.jam-factory/agents/`.
 
 **PR status**: The `Status` column of a row of Jam Board: `draft`, `approved`, `review requested`, `to review` or `merged`.
 **Rex template**: A shared JSON file that defines a new Rex session's terminal layout, commands and initial focus. Several main checkouts can reference the same file, and every terminal starts in the selected worktree.

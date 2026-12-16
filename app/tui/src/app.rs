@@ -282,6 +282,8 @@ pub struct App {
     notice: Option<String>,
     hidden: Hidden,
     worktree_filter: Option<Filter>,
+    /// Whether the Worktrees pane shows only the worktrees with an agentic session.
+    active_only: bool,
     /// Where the panes sat in the last drawn frame.
     hits: Hits,
     /// The pane, the line and the time of the last click on a line.
@@ -317,6 +319,11 @@ impl App {
     /// The filter of the Worktrees pane, if any.
     pub fn worktree_filter(&self) -> Option<&Filter> {
         self.worktree_filter.as_ref()
+    }
+
+    /// Whether the Worktrees pane shows only the worktrees with an agentic session.
+    pub fn active_only(&self) -> bool {
+        self.active_only
     }
 
     /// The filter of the PRs tab, if any.
@@ -375,7 +382,13 @@ impl App {
     /// The lines of `pane`, empty before the first board and for pane 3.
     pub fn items(&self, pane: Pane) -> Vec<Item<'_>> {
         self.board.as_ref().map_or_else(Vec::new, |board| {
-            items(board, pane, &self.hidden, self.worktree_filter.as_ref())
+            items(
+                board,
+                pane,
+                &self.hidden,
+                self.worktree_filter.as_ref(),
+                self.active_only,
+            )
         })
     }
 
@@ -466,7 +479,13 @@ impl App {
         }
 
         let board = self.board.as_ref()?;
-        let items = items(board, pane, &self.hidden, self.worktree_filter.as_ref());
+        let items = items(
+            board,
+            pane,
+            &self.hidden,
+            self.worktree_filter.as_ref(),
+            self.active_only,
+        );
 
         let Some(index) = index.filter(|index| *index < items.len()) else {
             self.last_click = None;
@@ -708,6 +727,10 @@ impl App {
             KeyCode::Char(']') if prs => self.tab = self.tab.after(1),
             KeyCode::Char('H') => {
                 self.hidden.toggle_shown();
+                self.reselect_panes();
+            }
+            KeyCode::Char('a') if worktrees => {
+                self.active_only = !self.active_only;
                 self.reselect_panes();
             }
             KeyCode::Char('/') if worktrees => {
@@ -1044,11 +1067,17 @@ impl App {
 
         self.worktrees = reselect(
             self.worktrees.take(),
-            &items(board, Pane::Worktrees, &self.hidden, filter),
+            &items(
+                board,
+                Pane::Worktrees,
+                &self.hidden,
+                filter,
+                self.active_only,
+            ),
         );
         self.repos = reselect(
             self.repos.take(),
-            &items(board, Pane::Repos, &self.hidden, filter),
+            &items(board, Pane::Repos, &self.hidden, filter, self.active_only),
         );
 
         self.reselect_tabs();
@@ -1078,7 +1107,7 @@ impl App {
             return;
         };
 
-        let items = items(board, Pane::Repos, &self.hidden, None);
+        let items = items(board, Pane::Repos, &self.hidden, None, false);
 
         if let Some(index) = items.iter().position(|item| item.path() == main) {
             self.repos = Some(select(&items, index));
@@ -1115,6 +1144,7 @@ impl App {
             self.focus,
             &self.hidden,
             self.worktree_filter.as_ref(),
+            self.active_only,
         );
         let index = current
             .index
@@ -1161,15 +1191,19 @@ impl App {
     }
 }
 
-/// The lines of `pane` in `board`, without the worktrees `hidden` leaves out or `filter` does not match. Pane 3 has none.
+/// The lines of `pane` in `board`, without the worktrees `hidden` leaves out or `filter` does not match.
+/// With `active_only`, without the worktrees that hold no agentic session. Pane 3 has none.
 fn items<'a>(
     board: &'a Board,
     pane: Pane,
     hidden: &Hidden,
     filter: Option<&Filter>,
+    active_only: bool,
 ) -> Vec<Item<'a>> {
     let visible = |row: &Row| {
-        !hidden.hides(&row.worktree) && filter.is_none_or(|filter| row_matches(row, &filter.query))
+        !hidden.hides(&row.worktree)
+            && filter.is_none_or(|filter| row_matches(row, &filter.query))
+            && (!active_only || !row.agents.is_empty())
     };
 
     match pane {
@@ -1281,6 +1315,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+    use crate::agents::AgentState;
     use crate::model::{Ci, Review, WorktreeStats};
     use crate::ui::PaneHit;
 
@@ -3074,6 +3109,67 @@ mod tests {
 
         app.key(press(Char('H')));
         assert_eq!(paths(&app), vec![MAIN.to_string(), worktree("b")]);
+    }
+
+    /// A board with the repo row of `o/r` and the rows `a`, `b` and `c`, where only `b` holds an agentic session.
+    fn active_board() -> Board {
+        let mut board = with_repo(board(&["a", "b", "c"], &[]), None);
+        board.worktrees[1].agents = vec![AgentState::Idle];
+
+        board
+    }
+
+    #[test]
+    fn a_toggles_the_worktrees_without_a_claude_session() {
+        let mut app = app(active_board());
+        let all = vec![
+            MAIN.to_string(),
+            worktree("a"),
+            worktree("b"),
+            worktree("c"),
+        ];
+
+        assert_eq!(app.key(press(Char('a'))), None);
+        assert!(app.active_only());
+        assert_eq!(paths(&app), vec![MAIN.to_string(), worktree("b")]);
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(worktree("b"))
+        );
+
+        app.key(press(Char('a')));
+        assert!(!app.active_only());
+        assert_eq!(paths(&app), all);
+    }
+
+    #[test]
+    fn a_does_nothing_outside_the_worktrees_pane_and_types_into_the_filter() {
+        let mut app = app(active_board());
+
+        app.key(press(Char('2')));
+        app.key(press(Char('a')));
+        assert!(!app.active_only());
+
+        app.key(press(Char('1')));
+        app.key(press(Char('/')));
+        app.key(press(Char('a')));
+        assert!(!app.active_only());
+        assert_eq!(
+            app.worktree_filter().map(|filter| filter.query.as_str()),
+            Some("a")
+        );
+    }
+
+    #[test]
+    fn the_active_filter_applies_on_top_of_the_filter() {
+        let mut app = app(active_board());
+        app.key(press(Char('/')));
+        type_text(&mut app, "c");
+        app.key(press(Enter));
+
+        app.key(press(Char('a')));
+        assert!(paths(&app).is_empty());
+        assert_eq!(app.selected(Pane::Worktrees), None);
     }
 
     #[test]

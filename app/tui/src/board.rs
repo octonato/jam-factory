@@ -39,7 +39,7 @@ pub struct Row {
     pub marked: bool,
     /// Whether a Rex session exists for the row.
     pub rex: bool,
-    /// The states of the Claude sessions in the worktree, ordered by start time.
+    /// The states of the agentic sessions in the worktree, ordered by start time.
     pub agents: Vec<AgentState>,
 }
 

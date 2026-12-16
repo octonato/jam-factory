@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Reads the states of the Claude sessions from the agent state files of the worktrees.
+//! Reads the states of the agentic sessions from the agent state files of the worktrees.
 
 use std::collections::HashMap;
 use std::fs;
@@ -23,7 +23,7 @@ use serde::Deserialize;
 /// The folder of the agent state files, relative to a worktree.
 const FOLDER: &str = ".jam-factory/agents";
 
-/// The state of a Claude session.
+/// The state of an agentic session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentState {
     Idle,

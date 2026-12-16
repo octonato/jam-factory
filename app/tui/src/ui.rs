@@ -34,7 +34,7 @@ use crate::help::{self, Help};
 use crate::model::{Ci, Issue, Pr};
 
 /// The keys the footer lists on a worktree row, with their labels.
-const KEYS: [(&str, &str); 15] = [
+const KEYS: [(&str, &str); 16] = [
     ("z", "zed"),
     ("i", "intellij"),
     ("g", "lazygit"),
@@ -45,6 +45,7 @@ const KEYS: [(&str, &str); 15] = [
     ("d", "delete"),
     ("h", "hide"),
     ("H", "hidden"),
+    ("a", "active"),
     ("esc", "dismiss"),
     ("⌘r", "reload"),
     ("/", "filter"),
@@ -454,6 +455,7 @@ fn title(app: &App, pane: Pane, focused: bool) -> Line<'static> {
     let style = title_style(focused);
 
     match pane {
+        Pane::Worktrees if app.active_only() => Line::styled(" [1]-Worktrees · active ", style),
         Pane::Worktrees => Line::styled(" [1]-Worktrees ", style),
         Pane::Repos => Line::styled(" [2]-Repos ", style),
         Pane::Prs => tabs_title(app, style),
@@ -504,6 +506,7 @@ fn empty(app: &App, pane: Pane, filtered: bool) -> &str {
 
     match (pane, app.tab(), filtered) {
         (Pane::Worktrees, _, true) => "No matching worktrees",
+        (Pane::Worktrees, _, false) if app.active_only() => "No worktrees with an agentic session",
         (Pane::Worktrees, _, false) => "No worktrees",
         (Pane::Repos, _, _) => "No repos",
         (Pane::Prs, _, _) if unlisted => failed.unwrap_or("Loading…"),
@@ -1151,7 +1154,7 @@ mod tests {
     use crate::hidden::Hidden;
     use crate::model::{Review, WorktreeStats};
 
-    const KEY_LIST: &str = "zed: z | intellij: i | lazygit: g | float: f | board: o | review: r | refresh: R | delete: d | hide: h | hidden: H | dismiss: esc | reload: ⌘r | filter: / | help: ? | quit: q";
+    const KEY_LIST: &str = "zed: z | intellij: i | lazygit: g | float: f | board: o | review: r | refresh: R | delete: d | hide: h | hidden: H | active: a | dismiss: esc | reload: ⌘r | filter: / | help: ? | quit: q";
 
     const QUIT_TEXT: &str = " Quit jam-board?  Confirm (q), Cancel (n/Esc) ";
 
@@ -2555,6 +2558,21 @@ mod tests {
     }
 
     #[test]
+    fn the_active_filter_marks_the_title_and_names_the_empty_pane() {
+        let mut app = app(Some(board()));
+        assert!(lines_with(&render(&app), "[1]-Worktrees · active").is_empty());
+
+        app.key(press(KeyCode::Char('a')));
+
+        let screen = render(&app);
+        assert_eq!(lines_with(&screen, "[1]-Worktrees · active").len(), 1);
+        assert_eq!(
+            lines_with(&screen, "No worktrees with an agentic session").len(),
+            1
+        );
+    }
+
+    #[test]
     fn the_footer_shows_the_keys_and_the_version() {
         let screen = render_sized(&app(Some(board())), 200, 32);
 
@@ -2809,7 +2827,7 @@ mod tests {
         let mut app = app(Some(board()));
         app.key(press(KeyCode::Char('?')));
 
-        let screen = render_sized(&app, 140, 42);
+        let screen = render_sized(&app, 140, 43);
 
         let zed = column(line_with(&screen, "Open in Zed"), "Open in Zed");
         let quit = column(line_with(&screen, "Quit, after"), "Quit, after");
