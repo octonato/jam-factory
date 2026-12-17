@@ -51,11 +51,19 @@ pub const SECTIONS: [Section; 8] = [
             ("r", "Run /jam:review in a new tab of its Rex session"),
             ("R", "Fetch the upstream and compare the branch with it"),
             ("d", "Delete the worktree and its branch"),
+            (
+                "⌘d",
+                "Delete its agent state files, to clear a stray agent mark",
+            ),
             ("h", "Hide the worktree, or unhide a hidden one"),
             ("H", "Show or hide the hidden worktrees"),
             (
                 "a",
                 "Show only the worktrees with an agentic session, or show all again",
+            ),
+            (
+                "w",
+                "Show only the worktrees with a Rex session, or show all again",
             ),
             ("esc", "Dismiss the action mark"),
         ],
@@ -160,7 +168,7 @@ mod tests {
 
     #[test]
     fn line_count_holds_titles_keys_and_blank_lines() {
-        assert_eq!(line_count(), 48 + 8 + 7);
+        assert_eq!(line_count(), 50 + 8 + 7);
     }
 
     #[test]

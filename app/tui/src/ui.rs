@@ -34,8 +34,8 @@ use crate::help::{self, Help};
 use crate::model::{Ci, Issue, Pr};
 
 /// The keys the footer lists on a worktree row, with their labels.
-const KEYS: [(&str, &str); 16] = [
-    ("z", "zed"),
+const KEYS: [(&str, &str); 17] = [
+    ("e", "zed"),
     ("i", "intellij"),
     ("g", "lazygit"),
     ("f", "float"),
@@ -46,6 +46,7 @@ const KEYS: [(&str, &str); 16] = [
     ("h", "hide"),
     ("H", "hidden"),
     ("a", "active"),
+    ("w", "terminal"),
     ("esc", "dismiss"),
     ("⌘r", "reload"),
     ("/", "filter"),
@@ -455,11 +456,27 @@ fn title(app: &App, pane: Pane, focused: bool) -> Line<'static> {
     let style = title_style(focused);
 
     match pane {
-        Pane::Worktrees if app.active_only() => Line::styled(" [1]-Worktrees · active ", style),
-        Pane::Worktrees => Line::styled(" [1]-Worktrees ", style),
+        Pane::Worktrees => Line::styled(worktrees_title(app), style),
         Pane::Repos => Line::styled(" [2]-Repos ", style),
         Pane::Prs => tabs_title(app, style),
     }
+}
+
+/// The title of the Worktrees pane, with the name of each toggle that is on.
+fn worktrees_title(app: &App) -> String {
+    let mut title = " [1]-Worktrees".to_string();
+
+    if app.active_only() {
+        title.push_str(" · active");
+    }
+
+    if app.terminal_only() {
+        title.push_str(" · terminal");
+    }
+
+    title.push(' ');
+
+    title
 }
 
 /// The title of pane 3 in `style`: its tabs joined by ` - `, the active one in the focused title style, then the repo it shows.
@@ -506,8 +523,12 @@ fn empty(app: &App, pane: Pane, filtered: bool) -> &str {
 
     match (pane, app.tab(), filtered) {
         (Pane::Worktrees, _, true) => "No matching worktrees",
-        (Pane::Worktrees, _, false) if app.active_only() => "No worktrees with an agentic session",
-        (Pane::Worktrees, _, false) => "No worktrees",
+        (Pane::Worktrees, _, false) => match (app.active_only(), app.terminal_only()) {
+            (true, true) => "No worktrees with an agentic session and a Rex session",
+            (true, false) => "No worktrees with an agentic session",
+            (false, true) => "No worktrees with a Rex session",
+            (false, false) => "No worktrees",
+        },
         (Pane::Repos, _, _) => "No repos",
         (Pane::Prs, _, _) if unlisted => failed.unwrap_or("Loading…"),
         (Pane::Prs, Tab::Prs, true) => "No matching PRs",
@@ -1154,7 +1175,7 @@ mod tests {
     use crate::hidden::Hidden;
     use crate::model::{Review, WorktreeStats};
 
-    const KEY_LIST: &str = "zed: z | intellij: i | lazygit: g | float: f | board: o | review: r | refresh: R | delete: d | hide: h | hidden: H | active: a | dismiss: esc | reload: ⌘r | filter: / | help: ? | quit: q";
+    const KEY_LIST: &str = "zed: e | intellij: i | lazygit: g | float: f | board: o | review: r | refresh: R | delete: d | hide: h | hidden: H | active: a | terminal: w | dismiss: esc | reload: ⌘r | filter: / | help: ? | quit: q";
 
     const QUIT_TEXT: &str = " Quit jam-board?  Confirm (q), Cancel (n/Esc) ";
 
@@ -2346,7 +2367,7 @@ mod tests {
         assert_eq!(bottom, legend + 1);
         assert!(screen[98].starts_with('╰'), "{}", screen[98]);
         assert_eq!(98 - bottom + 1, 40);
-        assert!(screen[99].contains("zed: z"), "{}", screen[99]);
+        assert!(screen[99].contains("zed: e"), "{}", screen[99]);
     }
 
     #[test]
@@ -2573,8 +2594,36 @@ mod tests {
     }
 
     #[test]
+    fn the_terminal_filter_marks_the_title_and_names_the_empty_pane() {
+        let mut app = app(Some(board()));
+
+        app.key(press(KeyCode::Char('w')));
+
+        let screen = render(&app);
+        assert_eq!(lines_with(&screen, "[1]-Worktrees · terminal ").len(), 1);
+        assert_eq!(lines_with(&screen, "jb-tui").len(), 1);
+        assert!(lines_with(&screen, "fix-footer").is_empty());
+
+        app.key(press(KeyCode::Char('a')));
+
+        let screen = render(&app);
+        assert_eq!(
+            lines_with(&screen, "[1]-Worktrees · active · terminal ").len(),
+            1
+        );
+        assert_eq!(
+            lines_with(
+                &screen,
+                "No worktrees with an agentic session and a Rex session"
+            )
+            .len(),
+            1
+        );
+    }
+
+    #[test]
     fn the_footer_shows_the_keys_and_the_version() {
-        let screen = render_sized(&app(Some(board())), 200, 32);
+        let screen = render_sized(&app(Some(board())), 220, 32);
 
         let footer = screen.last().unwrap();
         assert!(footer.contains(KEY_LIST), "{footer}");
@@ -2589,7 +2638,7 @@ mod tests {
     fn the_footer_keys_are_blue() {
         let buffer = buffer(&app(Some(board())));
 
-        assert_eq!(cell_of(&buffer, "zed: z").fg, Color::Blue);
+        assert_eq!(cell_of(&buffer, "zed: e").fg, Color::Blue);
         assert_eq!(cell_of(&buffer, " | intellij").fg, Color::Blue);
     }
 
@@ -2827,7 +2876,7 @@ mod tests {
         let mut app = app(Some(board()));
         app.key(press(KeyCode::Char('?')));
 
-        let screen = render_sized(&app, 140, 43);
+        let screen = render_sized(&app, 140, 45);
 
         let zed = column(line_with(&screen, "Open in Zed"), "Open in Zed");
         let quit = column(line_with(&screen, "Quit, after"), "Quit, after");
@@ -2916,14 +2965,14 @@ mod tests {
 
         let footer = screen.last().unwrap();
         assert!(footer.contains("apply: enter | clear: esc"), "{footer}");
-        assert!(!footer.contains("zed: z"), "{footer}");
+        assert!(!footer.contains("zed: e"), "{footer}");
 
         app.key(press(KeyCode::Enter));
         let screen = render(&app);
 
         assert!(lines_with(&screen, "/rate█").is_empty());
         assert_eq!(lines_with(&screen, " /rate").len(), 1);
-        assert!(screen.last().unwrap().contains("zed: z"));
+        assert!(screen.last().unwrap().contains("zed: e"));
     }
 
     #[test]

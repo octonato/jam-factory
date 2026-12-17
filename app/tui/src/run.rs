@@ -327,6 +327,7 @@ fn spawn_action(
         let changes_board = matches!(
             action,
             Action::Dismiss { .. }
+                | Action::ClearAgents { .. }
                 | Action::Seen { .. }
                 | Action::ListPrs { .. }
                 | Action::Delete { .. }

@@ -16,6 +16,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -49,6 +50,31 @@ pub fn agent_states(worktrees: &[String]) -> HashMap<String, Vec<AgentState>> {
             (!states.is_empty()).then(|| (worktree.clone(), states))
         })
         .collect()
+}
+
+/// Deletes the agent state files of `worktree` and gives how many it deleted.
+pub fn clear(worktree: &Path) -> Result<usize, String> {
+    let folder = worktree.join(FOLDER);
+
+    let entries = match fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(format!("Cannot read {}: {error}", folder.display())),
+    };
+
+    let mut cleared = 0;
+
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.extension().is_none_or(|extension| extension != "json") {
+            continue;
+        }
+
+        fs::remove_file(&path)
+            .map_err(|error| format!("Cannot delete {}: {error}", path.display()))?;
+        cleared += 1;
+    }
+
+    Ok(cleared)
 }
 
 /// The session states of `worktree`, ordered by start time, then by file name.
@@ -191,6 +217,26 @@ mod tests {
             agent_states(&[path(&worktree)]),
             HashMap::from([(path(&worktree), expected)])
         );
+    }
+
+    #[test]
+    fn clear_deletes_only_the_state_files() {
+        let worktree = worktree();
+
+        write_state(&worktree, "a.json", "working", "2026-12-12T10:00:00Z");
+        write(&worktree, "bad.json", "not json");
+        write(&worktree, "notes.txt", "keep");
+
+        assert_eq!(clear(worktree.path()), Ok(2));
+        assert_eq!(agent_states(&[path(&worktree)]), HashMap::new());
+        assert!(worktree.path().join(FOLDER).join("notes.txt").exists());
+    }
+
+    #[test]
+    fn clear_without_a_folder_deletes_nothing() {
+        let worktree = worktree();
+
+        assert_eq!(clear(worktree.path()), Ok(0));
     }
 
     #[test]

@@ -103,6 +103,8 @@ The terms of Jam Board, the Jam Board page and the workflow around them. An alia
 
 **Active filter**: The Worktrees pane toggle of Jam Board, on the `a` key, that keeps only the worktrees with an agentic session. The pane title reads `active` while it is on.
 
+**Terminal filter**: The Worktrees pane toggle of Jam Board, on the `w` key, that keeps only the worktrees with a Rex session. The pane title reads `terminal` while it is on.
+
 **Action mark**: The orange `▲` right of the PR number on a row of Jam Board that needs action. On my PR, someone else reviewed or commented. On a PR I review, the author pushed commits or someone commented.
 
 **New PR mark**: The orange `▲` right of a repo's PR count in the Repos pane, and right of the PR number in the PRs tab, for a PR opened by someone else since the last dismissal. Jam Board's server finds new PRs by polling GitHub.

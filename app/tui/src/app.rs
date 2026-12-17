@@ -66,6 +66,22 @@ impl Tab {
     }
 }
 
+/// The toggles that narrow the Worktrees pane.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Toggles {
+    /// Keeps only the worktrees with an agentic session.
+    active: bool,
+    /// Keeps only the worktrees with a Rex session.
+    terminal: bool,
+}
+
+impl Toggles {
+    /// Whether the toggles keep `row`.
+    fn keeps(self, row: &Row) -> bool {
+        (!self.active || !row.agents.is_empty()) && (!self.terminal || row.rex)
+    }
+}
+
 /// What a key asks the TUI to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -90,6 +106,8 @@ pub enum Action {
     Browse { url: String },
     /// Dismisses the mark of the PR `number` in `worktree`.
     Dismiss { worktree: String, number: u64 },
+    /// Deletes the agent state files of `worktree`.
+    ClearAgents { worktree: String },
     /// Marks the new PRs of the main checkout `main` as seen.
     Seen { main: String },
     /// Removes `worktree` and its branch. With `force`, it removes an unmerged worktree too.
@@ -282,8 +300,7 @@ pub struct App {
     notice: Option<String>,
     hidden: Hidden,
     worktree_filter: Option<Filter>,
-    /// Whether the Worktrees pane shows only the worktrees with an agentic session.
-    active_only: bool,
+    toggles: Toggles,
     /// Where the panes sat in the last drawn frame.
     hits: Hits,
     /// The pane, the line and the time of the last click on a line.
@@ -323,7 +340,12 @@ impl App {
 
     /// Whether the Worktrees pane shows only the worktrees with an agentic session.
     pub fn active_only(&self) -> bool {
-        self.active_only
+        self.toggles.active
+    }
+
+    /// Whether the Worktrees pane shows only the worktrees with a Rex session.
+    pub fn terminal_only(&self) -> bool {
+        self.toggles.terminal
     }
 
     /// The filter of the PRs tab, if any.
@@ -387,7 +409,7 @@ impl App {
                 pane,
                 &self.hidden,
                 self.worktree_filter.as_ref(),
-                self.active_only,
+                self.toggles,
             )
         })
     }
@@ -484,7 +506,7 @@ impl App {
             pane,
             &self.hidden,
             self.worktree_filter.as_ref(),
-            self.active_only,
+            self.toggles,
         );
 
         let Some(index) = index.filter(|index| *index < items.len()) else {
@@ -730,7 +752,11 @@ impl App {
                 self.reselect_panes();
             }
             KeyCode::Char('a') if worktrees => {
-                self.active_only = !self.active_only;
+                self.toggles.active = !self.toggles.active;
+                self.reselect_panes();
+            }
+            KeyCode::Char('w') if worktrees => {
+                self.toggles.terminal = !self.toggles.terminal;
                 self.reselect_panes();
             }
             KeyCode::Char('/') if worktrees => {
@@ -1007,6 +1033,7 @@ impl App {
                 worktree,
                 branch: row.branch,
             }),
+            KeyCode::Char('d') if command => Some(Action::ClearAgents { worktree }),
             KeyCode::Char('d') => {
                 self.dialog = Some(self.delete_dialog(row));
                 None
@@ -1049,17 +1076,11 @@ impl App {
 
         self.worktrees = reselect(
             self.worktrees.take(),
-            &items(
-                board,
-                Pane::Worktrees,
-                &self.hidden,
-                filter,
-                self.active_only,
-            ),
+            &items(board, Pane::Worktrees, &self.hidden, filter, self.toggles),
         );
         self.repos = reselect(
             self.repos.take(),
-            &items(board, Pane::Repos, &self.hidden, filter, self.active_only),
+            &items(board, Pane::Repos, &self.hidden, filter, self.toggles),
         );
 
         self.reselect_tabs();
@@ -1089,7 +1110,7 @@ impl App {
             return;
         };
 
-        let items = items(board, Pane::Repos, &self.hidden, None, false);
+        let items = items(board, Pane::Repos, &self.hidden, None, Toggles::default());
 
         if let Some(index) = items.iter().position(|item| item.path() == main) {
             self.repos = Some(select(&items, index));
@@ -1126,7 +1147,7 @@ impl App {
             self.focus,
             &self.hidden,
             self.worktree_filter.as_ref(),
-            self.active_only,
+            self.toggles,
         );
         let index = current
             .index
@@ -1173,19 +1194,19 @@ impl App {
     }
 }
 
-/// The lines of `pane` in `board`, without the worktrees `hidden` leaves out or `filter` does not match.
-/// With `active_only`, without the worktrees that hold no agentic session. Pane 3 has none.
+/// The lines of `pane` in `board`, without the worktrees `hidden` leaves out, `filter` does not match
+/// or `toggles` leave out. Pane 3 has none.
 fn items<'a>(
     board: &'a Board,
     pane: Pane,
     hidden: &Hidden,
     filter: Option<&Filter>,
-    active_only: bool,
+    toggles: Toggles,
 ) -> Vec<Item<'a>> {
     let visible = |row: &Row| {
         !hidden.hides(&row.worktree)
             && filter.is_none_or(|filter| row_matches(row, &filter.query))
-            && (!active_only || !row.agents.is_empty())
+            && toggles.keeps(row)
     };
 
     match pane {
@@ -3183,6 +3204,64 @@ mod tests {
         app.key(press(Char('a')));
         assert!(paths(&app).is_empty());
         assert_eq!(app.selected(Pane::Worktrees), None);
+    }
+
+    /// A board with the repo row of `o/r` and the rows `a`, `b` and `c`, where `b` holds an agentic session
+    /// and `a` and `b` hold a Rex session.
+    fn terminal_board() -> Board {
+        let mut board = active_board();
+        board.worktrees[0].rex = true;
+        board.worktrees[1].rex = true;
+
+        board
+    }
+
+    #[test]
+    fn w_toggles_the_worktrees_without_a_rex_session() {
+        let mut app = app(terminal_board());
+
+        assert_eq!(app.key(press(Char('w'))), None);
+        assert!(app.terminal_only());
+        assert_eq!(
+            paths(&app),
+            vec![MAIN.to_string(), worktree("a"), worktree("b")]
+        );
+
+        app.key(press(Char('w')));
+        assert!(!app.terminal_only());
+        assert_eq!(paths(&app).len(), 4);
+    }
+
+    #[test]
+    fn the_terminal_and_active_filters_combine() {
+        let mut app = app(terminal_board());
+
+        app.key(press(Char('w')));
+        app.key(press(Char('a')));
+
+        assert_eq!(paths(&app), vec![MAIN.to_string(), worktree("b")]);
+    }
+
+    #[test]
+    fn w_does_nothing_outside_the_worktrees_pane() {
+        let mut app = app(terminal_board());
+
+        app.key(press(Char('2')));
+        app.key(press(Char('w')));
+
+        assert!(!app.terminal_only());
+    }
+
+    #[test]
+    fn command_d_clears_the_agent_state_files_of_the_row() {
+        let mut app = app(active_board());
+        let selected = selected_worktree(&app, Pane::Worktrees).unwrap();
+
+        assert_eq!(
+            app.key(command(Char('d'))),
+            Some(Action::ClearAgents { worktree: selected })
+        );
+        assert_eq!(app.dialog(), None);
     }
 
     #[test]

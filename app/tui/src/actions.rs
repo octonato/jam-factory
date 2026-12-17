@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Runs the key actions that call the server, Rex, git, `gh` or the browser.
+//! Runs the key actions that call the server, Rex, git, `gh`, the browser or the file system.
 
 use std::path::Path;
 
+use crate::agents;
 use crate::app::{Action, Outcome};
 use crate::board::Row;
 use crate::branch::{self, Check};
@@ -46,6 +47,14 @@ fn run_with_env(
     match action {
         Action::Open { tool, worktree } => api.open(tool, worktree).map(done),
         Action::Dismiss { worktree, number } => api.dismiss(worktree, *number).map(done),
+        Action::ClearAgents { worktree } => {
+            let cleared = agents::clear(Path::new(worktree))?;
+            let files = if cleared == 1 { "file" } else { "files" };
+
+            Ok(Outcome::Notice(format!(
+                "Cleared {cleared} agent state {files} of {worktree}"
+            )))
+        }
         Action::Seen { main } => api.seen(main).map(done),
         Action::ListPrs { main } => list_prs(api, main).map(done),
         Action::ListIssues { main } => Ok(list_issues(api, main)),
