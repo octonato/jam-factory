@@ -63,7 +63,7 @@ If I passed `--full` and a commit hash, tell me they conflict and stop.
 
 ## Session round
 
-Look for the branch's build or vibe session first. If the current branch is empty, go to **Checks**. Otherwise call `list_sessions` with `org`, `repo`, `branch` and `category: session`. When it lists a session, use its `session` value as the session id, and read its `session.json` with `read_file`. When it lists none, or the session holds `archived: true`, go to **No session**.
+Look for the branch's build or vibe session first. If the current branch is empty, go to **Checks**. Otherwise call `list_sessions` with `org`, `repo`, `branch` and `category: session`. When it lists a session, use its `session` value as the session id, and read its `session.json` with `read_file`. When it lists none, or the session holds `finalized: true`, go to **No session**.
 
 1. If I passed `--full`, tell me that `--full` applies only to review sessions and stop.
 2. If I passed a PR number or URL, tell me the branch has the live session `{session id}`, and that `/jam:review` reviews it with no PR argument. Stop.
@@ -108,7 +108,7 @@ Call `list_sessions` with `org`, `repo`, `branch` and `category: review`. When i
 
 Before you route, stop on these cases:
 
-- **The live review's `pr` is not `{pr}`**: tell me the branch already has the live review `{session id}` for another PR. Tell me to archive it on Jam Board first. Stop.
+- **The live review's `pr` is not `{pr}`**: tell me the branch already has the live review `{session id}` for another PR. A branch holds one review. Tell me to review that PR from its own worktree. Stop.
 - **I passed a commit hash, and the live review's round is unfinished**: tell me to run `/jam:review` without an argument to finish that round first. Stop. The round is unfinished at stage `verify`, `submit` or `blocked`, unless the last run stopped before its round started. That is the case when `list_files` lists no file under `round-{round + 1}/`, and one of these holds:
   - `stage` is `verify` and `round` is `0`.
   - `stage` is `blocked` and `blocked.stage` is `verify`.

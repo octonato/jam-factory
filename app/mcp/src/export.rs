@@ -73,7 +73,7 @@ fn live_session(store: &Store, org: &str, repo: &str, branch: &str) -> Result<Se
         repo: Some(repo.to_string()),
         branch: Some(branch.to_string()),
         category: Some(Category::Session),
-        include_archived: false,
+        include_finalized: false,
     };
 
     let sessions = store.list_sessions(&filter).map_err(|e| e.to_string())?;

@@ -11,7 +11,7 @@ Each tool names the session with `org`, `repo`, `branch` and `session`. `branch`
 | Tool | What it does |
 |---|---|
 | `start_session` | Creates the session folder and its `session.json`, and returns the new `session` id. Takes an optional `pr`, the PR number, only with `category: review`. See **Start a session**. |
-| `list_sessions` | Lists sessions, each with `org`, `repo`, `branch`, `session`, `category` and its parsed `session.json` as `data`. Filters by `org`, `repo`, `branch` and `category`. Pass `include_archived: true` to list archived sessions too. |
+| `list_sessions` | Lists sessions, each with `org`, `repo`, `branch`, `session`, `category` and its parsed `session.json` as `data`. Filters by `org`, `repo`, `branch` and `category`. Pass `include_finalized: true` to list finalized sessions too. |
 | `read_file` | Returns the file's `content` and its `version`. |
 | `list_files` | Returns the session's `files`, as relative paths. |
 | `write_file` | Writes the whole file. Leave out `expected_version` to create a file. Pass the current version as `expected_version` to replace one. |
@@ -20,6 +20,7 @@ Each tool names the session with `org`, `repo`, `branch` and `session`. `branch`
 | `move_file` | Renames the file `from` to `to`. Fails when `to` exists. |
 | `delete_file` | Deletes the file when its version is `expected_version`. |
 | `update_session` | Merges `fields` into `session.json` and sets `updated`. |
+| `finalize_session` | Sets `finalized: true` and `updated` in `session.json`. Only `/jam:finalize-session` calls it. |
 | `journal_agent` | Opens the session's journal block in the agent journal under `{root}/{org}/_journal/`, or updates the block it opened before. The block stays in the agent journal of the day the session started. A write on a later day also adds a stub to that day's agent journal, once per day. All fields are optional. `title` and `request` apply only when the block opens. `links` adds GitHub issue or PR URLs, each once. `discussion` appends bullets. `deferred: true` rebuilds the block's Deferred from `deferred.md`. Returns `agent`, the path of the block's agent journal, relative to the root. Fails with `bad_journal` when a journal file has a broken frontmatter index. |
 | `journal_dev` | Writes the session's line in today's dev journal from `summary`, one sentence, and the optional `links` and `round`. With `round`, each review round gets its own line. Without it, the session gets one line per day. A second write on the same day replaces the line of the same round, or the line without a round. Opens the journal block first when it is missing. Returns `agent` and `dev`, the paths of both journal files. Fails like `journal_agent`. |
 
@@ -47,11 +48,11 @@ Call `start_session` with `org`, `repo`, `branch`, `category`, `head` and `field
 
 - `head`: the short sha of HEAD, from `git rev-parse --short HEAD`.
 - `pr`: the PR number, a positive integer. Only `category: review` takes it. Any other category with `pr` fails with `bad_name`.
-- `fields`: the first fields of `session.json`. The tool adds `id`, `category`, `archived: false` and `updated`.
+- `fields`: the first fields of `session.json`. The tool adds `id`, `category`, `finalized: false` and `updated`.
 
 It returns `org`, `repo`, `branch`, the new `session` id and the `version` of `session.json`. Use that `session` id for every later call.
 
-A branch holds at most one live `session` and one live `review`. A live session is one whose `session.json` does not hold `archived: true`. `start_session` fails with `exists` when the branch already holds a live session of the category, and its message names that session. A branch holds any number of walks and lessons.
+A branch holds at most one live `session` and one live `review`. A live session is one whose `session.json` does not hold `finalized: true`. `/jam:finalize-session` finalizes a build or vibe session. A review is never finalized: it adds rounds until its worktree goes away. `start_session` fails with `exists` when the branch already holds a live session of the category, and its message names that session. A branch holds any number of walks and lessons.
 
 To find the live session of a category, call `list_sessions` with `org`, `repo`, `branch` and `category`. It lists at most one session for `session` and `review`.
 
@@ -97,7 +98,7 @@ A lesson session holds the files the Claude Code plugin's `skills/learn/state.md
 
 ## session.json
 
-Only `/jam:take` writes it, through `update_session`, with three exceptions. The dashboard's Archive button sets `archived` and `updated`. The journal tools set `journalDay`. I may edit `mode` by hand.
+Only `/jam:take` writes it, through `update_session`, with two exceptions. The journal tools set `journalDay`. I may edit `mode` by hand.
 
 Create it once with `start_session`, as **Start a session** says. After that, change it only with `update_session`. Pass only the fields that change. `update_session` replaces each field whole, merges `counts` per key and sets `updated`. To change `blocked` or `feedbackImport`, pass the whole object.
 
@@ -120,7 +121,7 @@ Create it once with `start_session`, as **Start a session** says. After that, ch
     "dismissed": 4, "deferred": 1, "issued": 0
   },
   "blocked": null,
-  "archived": false,
+  "finalized": false,
   "updated": "2026-10-15T14:02:11Z"
 }
 ```
@@ -144,7 +145,7 @@ Create it once with `start_session`, as **Start a session** says. After that, ch
 - `dismissed`, `deferred`: the entries in `decisions.md` and `deferred.md`.
 - `issued`: the count of entries in `deferred.md` with an issue URL. Recount it on every write. I set an entry's `issue` by hand.
 - `blocked`: `null`, or `{ "stage": "<stage>", "reason": "<text>" }`.
-- `archived`: `true` when the session is archived. The dashboard hides archived sessions. A missing field means `false`.
+- `finalized`: `true` once `/jam:finalize-session` finished the session. A missing field means `false`. The server turns an old `archived` field into `finalized` when it starts.
 - `journalDay`: the day of the session's agent journal block, `YYYY-MM-DD`. Only the journal tools set it.
 
 ## request.md

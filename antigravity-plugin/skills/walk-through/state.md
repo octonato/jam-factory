@@ -56,7 +56,7 @@ Create it once with `start_session`, as `skills/take/state.md` says. After that,
   "stage": "walk",
   "counts": { "stepsPlanned": 7, "stepsDone": 3 },
   "blocked": null,
-  "archived": false,
+  "finalized": false,
   "updated": "2026-11-04T09:15:02Z"
 }
 ```
@@ -72,7 +72,7 @@ Create it once with `start_session`, as `skills/take/state.md` says. After that,
 - `stepsPlanned`: the steps in `walk.json`. `0` until `walk.json` exists.
 - `stepsDone`: the files under `steps/`.
 - `blocked`: `null`, or `{ "stage": "walk", "reason": "<text>" }`.
-- `archived`: as `skills/take/state.md` says.
+- `finalized`: as `skills/take/state.md` says.
 
 A walk session holds no `mode`, `base`, `round` or `lastRound`.
 

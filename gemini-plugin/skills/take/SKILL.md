@@ -66,9 +66,9 @@ If I passed both mode flags, tell me they conflict and stop. The rest is the arg
 
 Find the session. Call `list_sessions` with `org`, `repo`, `branch` and `category: session`. When it lists a session, use its `session` value as the session id. The session holds `session.json`. List its files with `list_files`. When it lists none, the session holds no `session.json`.
 
-- **The session holds `session.json` with `archived: true`**: tell me the session is archived and stop.
+- **The session holds `session.json` with `finalized: true`**: tell me the session is finalized and stop.
 - **The session holds `session.json` and a pending feedback checkpoint**: `feedbackImport` is not null, or `list_files` lists `feedback-pending.md` or `round-{round + 1}/reviews/github-feedback.md`. Tell me to run `/jam:resume` and stop. This check runs before the existing-session refusal.
-- **The session holds `session.json`**: tell me the branch already has the live session `{session id}`. Tell me to run `/jam:resume` to resume it, or to archive it on Jam Board to start a new one. Stop.
+- **The session holds `session.json`**: tell me the branch already has the live session `{session id}`. Tell me to run `/jam:resume` to resume it, or to run `/jam:finalize-session` to finish it before you start a new one. Stop.
 - **Anything else**: go to **New session**.
 
 ## Usage
@@ -234,7 +234,7 @@ Show me:
 - the deferred findings without an issue, from `deferred.md`
 - the session, as `factory:{org}/{repo}/{branch}/{session id}/`
 
-If any deferred finding has no issue, tell me that `/jam:gh-issue-create` opens one. Tell me to run `/jam:review` to review the branch again, or `/jam:review --fix` to review it and fix the findings. Tell me that `/jam:finalize-session` walks the deferred entries, archives the session and finishes the branch.
+If any deferred finding has no issue, tell me that `/jam:gh-issue-create` opens one. Tell me to run `/jam:review` to review the branch again, or `/jam:review --fix` to review it and fix the findings. Tell me that `/jam:finalize-session` walks the deferred entries, finalizes the session and finishes the branch.
 
 ## Rules
 

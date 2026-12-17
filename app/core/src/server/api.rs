@@ -16,16 +16,14 @@
 
 use std::path::{Path, PathBuf};
 
-use jam_factory_store::commit::{self, CommitError, Git, SessionFiles};
-use jam_factory_store::git::GitMode;
-use jam_factory_store::{FileRead, SessionRef, StoreError};
+use jam_factory_store::{SessionRef, StoreError};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 
 use super::http::{Request, Response};
 use super::issues;
 use super::open;
-use super::prs::{self, Runner};
+use super::prs;
 use super::repo_github;
 use super::repos::{RepoList, is_worktree, repos_json};
 use super::submit;
@@ -43,7 +41,7 @@ pub fn get(store: &dyn Store, repos: &dyn RepoList, watches: &Watches, target: &
     let segments = segments(target);
 
     let result = match segments.as_slice() {
-        ["", "api", "sessions"] => sessions(store, repos),
+        ["", "api", "sessions"] => sessions(store),
         ["", "api", "repos", "github", ..] => return repo_github::get(repos, target),
         ["", "api", "repos"] => Ok(json_response(&repos_json(repos))),
         ["", "api", "notifications"] => Ok(watch::get(watches)),
@@ -71,12 +69,6 @@ pub fn post(
     let segments = segments(&request.target);
 
     match segments.as_slice() {
-        ["", "api", "archive", org, repo, branch, id, "commit"] => {
-            commit_archive(store, repos, request, [org, repo, branch, id])
-        }
-        ["", "api", "archive", org, repo, branch, id] => {
-            archive(store, request, [org, repo, branch, id])
-        }
         ["", "api", "open", ..] => open::post(store, repos, request),
         ["", "api", "prs", "seen"] => prs::seen(repos, request, &prs::CACHE),
         ["", "api", "prs", ..] => prs::post(repos, request),
@@ -99,19 +91,9 @@ pub fn put(store: &dyn Store, request: &Request) -> Response {
     }
 }
 
-/// The sessions that are not archived, each with its `committable` flag, as `{"sessions": [...]}`.
-fn sessions(store: &dyn Store, repos: &dyn RepoList) -> Result<Response, StoreError> {
+/// Every session, as `{"sessions": [...]}`.
+fn sessions(store: &dyn Store) -> Result<Response, StoreError> {
     let sessions = store.list_sessions()?;
-    let spec_dirs = repos.spec_dirs().unwrap_or_default();
-
-    let sessions: Vec<Value> = sessions
-        .iter()
-        .map(|entry| {
-            let mut session = json!(entry);
-            session["committable"] = json!(commit::committable(entry, &spec_dirs));
-            session
-        })
-        .collect();
 
     Ok(json_response(&json!({ "sessions": sessions })))
 }
@@ -173,84 +155,6 @@ fn write(store: &dyn Store, request: &Request, session: Segments, path: &[&str])
             Response::error(409).with_header("ETag", &etag(&current))
         }
         Err(error) => error_response(&error),
-    }
-}
-
-/// Archives the session `org/repo/branch/id` when `request` comes from the same origin.
-fn archive(store: &dyn Store, request: &Request, session: Segments) -> Response {
-    if !same_origin(request) {
-        return Response::error(403);
-    }
-
-    let archived = session_ref(session).and_then(|s| store.archive_session(&s));
-
-    match archived {
-        Ok(()) => Response::new(204, TEXT, Vec::new()),
-        Err(error) => error_response(&error),
-    }
-}
-
-/// Commits the Markdown files of the session `org/repo/branch/id` and archives it, when `request` comes from the same origin.
-fn commit_archive(
-    store: &dyn Store,
-    repos: &dyn RepoList,
-    request: &Request,
-    session: Segments,
-) -> Response {
-    if !same_origin(request) {
-        return Response::error(403);
-    }
-
-    let session = match session_ref(session) {
-        Ok(session) => session,
-        Err(error) => return error_response(&error),
-    };
-
-    let runner = prs::SystemRunner { bin: None };
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-
-    let committed = repos
-        .spec_dirs()
-        .map_err(CommitError::Refused)
-        .and_then(|spec_dirs| {
-            let files = BoardFiles(store);
-            let git = RunnerGit(&runner);
-
-            commit::commit_and_archive(&files, &spec_dirs, &git, &session, &today)
-        });
-
-    match committed {
-        Ok(_) => Response::new(204, TEXT, Vec::new()),
-        Err(CommitError::Refused(reason)) => Response::new(409, TEXT, reason.into_bytes()),
-        Err(CommitError::Failed(reason) | CommitError::NotArchived(reason)) => {
-            Response::new(500, TEXT, reason.into_bytes())
-        }
-    }
-}
-
-/// The session files of a board store.
-struct BoardFiles<'a>(&'a dyn Store);
-
-impl SessionFiles for BoardFiles<'_> {
-    fn list_files(&self, s: &SessionRef) -> Result<Vec<String>, StoreError> {
-        self.0.list_files(s)
-    }
-
-    fn read_file(&self, s: &SessionRef, path: &str) -> Result<FileRead, StoreError> {
-        self.0.read_file(s, path)
-    }
-
-    fn archive_session(&self, s: &SessionRef) -> Result<(), StoreError> {
-        self.0.archive_session(s)
-    }
-}
-
-/// Runs git with a board runner.
-struct RunnerGit<'a>(&'a dyn Runner);
-
-impl Git for RunnerGit<'_> {
-    fn git(&self, dir: &Path, mode: GitMode, args: &[&str]) -> Result<String, String> {
-        self.0.git(dir, mode, args)
     }
 }
 

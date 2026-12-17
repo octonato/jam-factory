@@ -133,7 +133,7 @@ function dashboard({ script = source, pageWidth = 1200, pageLeft = 0, pageTop = 
     return el
   }
 
-  for (const id of ['board-header', 'page', 'board-footer', 'version', 'status','problems', 'font-down', 'font-up', 'font-value', 'modal', 'modal-text', 'modal-cancel', 'modal-commit', 'modal-ok', 'shortcuts', 'shortcuts-list']) element(id)
+  for (const id of ['board-header', 'page', 'board-footer', 'version', 'status','problems', 'font-down', 'font-up', 'font-value', 'modal', 'modal-text', 'modal-cancel', 'modal-ok', 'shortcuts', 'shortcuts-list']) element(id)
   for (const dialog of [elements.get('modal'), elements.get('shortcuts')]) {
     dialog.showModal = () => { dialog.open = true }
     dialog.close = (value = '') => {
@@ -142,7 +142,6 @@ function dashboard({ script = source, pageWidth = 1200, pageLeft = 0, pageTop = 
       dialog.dispatch('close')
     }
   }
-  elements.get('modal-commit').hidden = true
   elements.get('modal-ok').textContent = 'OK'
 
   let pageHtml = ''
@@ -532,18 +531,6 @@ test('loads sessions from the api in one call', async () => {
   await app.run('loadRuns(loaded[0].dir, ["runs.jsonl"])')
   await app.run('listFiles(loaded[0])')
   assert.deepEqual(app.calls.slice(1), ['api/file/a/a%20b%25c/fix/s1/runs.jsonl', 'api/files/a/a%20b%25c/fix/s1'])
-})
-
-test('loads the committable flag of each session', async () => {
-  const entries = [
-    { org: 'a', repo: 'repo', branch: 'main', session: 's1', category: 'session', data: { stage: 'spec' }, committable: true },
-    { org: 'a', repo: 'repo', branch: 'main', session: 's2', category: 'session', data: { stage: 'spec', committable: true }, committable: false },
-    { org: 'a', repo: 'repo', branch: 'main', session: 's3', category: 'session', data: { stage: 'spec' } },
-  ]
-  const app = dashboard({ fetcher: () => sessionsReply(entries) })
-  const { sessions } = plain(await app.run('loadSessions()'))
-
-  assert.deepEqual(sessions.map((s) => s.committable), [true, false, false])
 })
 
 test('lists a broken session as a problem', async () => {
@@ -979,7 +966,7 @@ test('the header has no tabs and the title links to the dashboard', () => {
   assert.doesNotMatch(header, /class="tabs?"|#\/sessions|#\/terminals|id="alert"/)
 })
 
-test('archive and open post to the api routes with the org', async () => {
+test('open posts to the api route with the org', async () => {
   const posts = []
   const app = dashboard({
     hash: prsHashOf(fooMain),
@@ -988,16 +975,11 @@ test('archive and open post to the api routes with the org', async () => {
       return url === 'api/sessions' ? sessionsReply([]) : response('')
     },
   })
-  app.context.messages = []
   app.context.session = { ...session, org: 'my org', repo: 'a b%c', id: 's1' }
-  app.run('ask = async (message) => { messages.push(message); return true }')
 
-  await app.run('archiveSession(session)')
   await app.run('openCitation(session, "spec.md", undefined, "zed")')
   await new Promise(setImmediate)
-  assert.deepEqual(posts, ['api/archive/my%20org/a%20b%25c/main/s1', 'api/open/zed/my%20org/a%20b%25c/main/s1?file=spec.md'])
-  assert.match(app.context.messages[0], /^Archive my org\/a b%c\/main\/s1\?/)
-  assert.equal(app.context.location.hash, '#/')
+  assert.deepEqual(posts, ['api/open/zed/my%20org/a%20b%25c/main/s1?file=spec.md'])
 
   const failing = dashboard({ fetcher: () => response('zed is missing', false) })
   failing.context.messages = []
@@ -1005,99 +987,6 @@ test('archive and open post to the api routes with the org', async () => {
   failing.run('tell = async (message) => { messages.push(message) }')
   await failing.run('openCitation(session, "spec.md", undefined, "zed")')
   assert.deepEqual(failing.context.messages, ['Could not open spec.md in Zed: zed is missing'])
-})
-
-// Returns a dashboard on a PRs page that holds `session` with the `committable` flag and answers each POST with `reply`, and the POST URLs.
-function archiveApp(committable, reply = () => response('', true, { status: 204 })) {
-  const posts = []
-  const app = dashboard({
-    hash: prsHashOf(fooMain),
-    fetcher: (url, options) => {
-      if (options?.method !== 'POST') return url === 'api/sessions' ? sessionsReply([]) : response('')
-
-      posts.push(url)
-      return reply(url)
-    },
-  })
-  app.context.messages = []
-  app.context.session = { ...session, id: 's1', committable }
-  app.run('tell = async (message) => { messages.push(message) }')
-  return { app, posts }
-}
-
-test('archive of a committable session offers three choices', async () => {
-  const { app, posts } = archiveApp(true)
-  const element = (id) => app.elements.get(id)
-
-  const archived = app.run('archiveSession(session)')
-  assert.equal(element('modal').open, true)
-  assert.match(element('modal-text').textContent, /^Archive org\/repo\/main\/s1\?/)
-  assert.match(html, /<button value="commit" id="modal-commit" hidden>Commit and archive<\/button>/)
-  assert.equal(element('modal-commit').hidden, false)
-  assert.equal(element('modal-ok').textContent, 'Archive only')
-  assert.equal(element('modal-cancel').hidden, false)
-
-  closeModal(app, 'cancel')
-  await archived
-  assert.equal(element('modal-commit').hidden, true)
-  assert.equal(element('modal-ok').textContent, 'OK')
-  assert.deepEqual(posts, [])
-  assert.equal(app.context.location.hash, prsHashOf(fooMain))
-})
-
-test('Commit and archive posts to the commit route', async () => {
-  const { app, posts } = archiveApp(true)
-
-  const archived = app.run('archiveSession(session)')
-  closeModal(app, 'commit')
-  await archived
-  assert.deepEqual(posts, ['api/archive/org/repo/main/s1/commit'])
-  assert.deepEqual(app.context.messages, [])
-  assert.equal(app.context.location.hash, '#/')
-})
-
-test('Archive only posts to the archive route', async () => {
-  const { app, posts } = archiveApp(true)
-
-  const archived = app.run('archiveSession(session)')
-  closeModal(app, 'ok')
-  await archived
-  assert.deepEqual(posts, ['api/archive/org/repo/main/s1'])
-  assert.deepEqual(app.context.messages, [])
-  assert.equal(app.context.location.hash, '#/')
-})
-
-test('a failed commit shows the server reason', async () => {
-  const { app, posts } = archiveApp(true, () => response('boom', false, { status: 500 }))
-
-  const archived = app.run('archiveSession(session)')
-  closeModal(app, 'commit')
-  await archived
-  assert.deepEqual(posts, ['api/archive/org/repo/main/s1/commit'])
-  assert.deepEqual(app.context.messages, ['Could not commit and archive org/repo/main/s1: boom'])
-  assert.equal(app.context.location.hash, prsHashOf(fooMain))
-})
-
-test('archive of any other session keeps the confirm dialog', async () => {
-  const { app, posts } = archiveApp(false)
-  const element = (id) => app.elements.get(id)
-
-  const archived = app.run('archiveSession(session)')
-  assert.equal(element('modal').open, true)
-  assert.equal(element('modal-text').textContent, 'Archive org/repo/main/s1? The dashboard will no longer list it.')
-  assert.equal(element('modal-commit').hidden, true)
-  assert.equal(element('modal-ok').textContent, 'OK')
-  assert.equal(element('modal-cancel').hidden, false)
-
-  closeModal(app, 'ok')
-  await archived
-  assert.deepEqual(posts, ['api/archive/org/repo/main/s1'])
-})
-
-test('the archive action draws an archive box', () => {
-  const app = dashboard()
-  const icon = app.run("STRIP_ACTIONS.find((entry) => entry.action === 'archive').icon")
-  assert.equal(icon, '<rect x="2" y="2.5" width="12" height="3" rx=".5"/><path d="M3 5.5v8h10v-8M6.5 8h3"/>')
 })
 
 // Dispatches a keydown for `key` with `modifiers` on `target` and returns true when the page took it.
@@ -2809,7 +2698,7 @@ test('a session item shows its strip, timeline and viewer', async () => {
 
   const strip = app.elements.get('session-card').innerHTML
   assert.equal(textOf(strip), 'build default implement')
-  assert.deepEqual([...strip.matchAll(/data-action="([^"]*)"/g)].map((match) => match[1]), ['archive'])
+  assert.doesNotMatch(strip, /data-action=/)
 
   const card = app.elements.get('worktree-card').innerHTML
   assert.equal(textOf(card), "o/r o/r/work tree's feature")
@@ -2857,9 +2746,6 @@ test('a session without a worktree renders its page', async () => {
       assert.ok(pressStep(app, 'previous'))
       assert.equal(app.context.location.hash, hash)
     }
-
-    await archive(app, shown)
-    assert.equal(app.context.location.hash, '#/')
   }
 })
 
@@ -4486,7 +4372,7 @@ const worktreeCard = (app) => app.elements.get('worktree-card').innerHTML
 // The notification of new commits on PR 12 in `fixLogin`.
 const fixLoginNotification = { repo: fooMain, number: 12, worktree: fixLogin.path, head: 'bbb' }
 
-// The submitted review of PR 12 in `fixLogin`, as reported even after its session is archived.
+// The submitted review of PR 12 in `fixLogin`, as reported even after its session is gone.
 const fixLoginReview = { repo: fooMain, number: 12, worktree: fixLogin.path }
 
 // Matches the green reviewed chip.
@@ -4532,7 +4418,7 @@ test('submitted reviews show green on the card and PR row without a live session
   assert.equal(app.elements.get('pr-list').innerHTML.match(/class="pr-chip reviewed"/g).length, 1)
 })
 
-test('archiving a session leaves its reviewed API status green', async () => {
+test('a removed session leaves its reviewed API status green', async () => {
   const sessions = [{ ...sessionAt('s1', fixLogin.path), flow: 'review', stage: 'done' }]
   const { app } = await reviewApp(fixLogin.path, sessions, undefined, undefined, [], [fixLoginReview])
   assert.match(worktreeCard(app), greenChip)
@@ -4991,17 +4877,13 @@ test('c on a session item does nothing', async () => {
   assert.deepEqual(posts, [])
 })
 
-test('a, w and the arrows still act on a session item', async () => {
+test('w and the arrows still act on a session item, and a does nothing', async () => {
   const api = fileApi({ 'walk.json': walkJson, 'overview.md': '# Overview\n', 'steps/01.md': '## 1\n' })
   const app = await openSession(api, { ...walkSession('walk'), worktree: worktreePath })
   app.context.repos = worktreeRepos
   app.run('reposState = repos')
-  app.context.messages = []
-  app.run('ask = async (message) => { messages.push(message); return false }')
 
-  assert.ok(press(app, 'a'))
-  await settle()
-  assert.deepEqual(app.context.messages, ['Archive o/r/main/s? The dashboard will no longer list it.'])
+  assert.equal(press(app, 'a'), false)
 
   assert.equal(app.run('sessionView.selected'), 0)
   assert.ok(press(app, 'ArrowDown'))
@@ -5012,18 +4894,6 @@ test('a, w and the arrows still act on a session item', async () => {
   assert.ok(press(app, 'w'))
   assert.equal(app.run('editing.path'), 'steps/01.md')
   assert.equal(editor(app).tagName, 'TEXTAREA')
-})
-
-test('the session strip button archives the session', async () => {
-  const app = await sessionPageApp()
-  app.context.messages = []
-  app.run('ask = async (message) => { messages.push(message); return false }')
-
-  const button = { dataset: { action: 'archive' }, closest: () => ({ dataset: { dir: worktreeSession.dir } }) }
-  const target = { closest: (selector) => (selector === 'button[data-action]' ? button : null) }
-  app.elements.get('session-card').dispatch('click', { target })
-  await settle()
-  assert.deepEqual(app.context.messages, ['Archive o/r/main/s1? The dashboard will no longer list it.'])
 })
 
 test('o does nothing on a session item without a listed worktree', async () => {
@@ -5057,38 +4927,16 @@ test('o on a session with a trailing slash opens the GitHub link of the listed w
   assert.equal(app.context.location.hash, '#/o/r/main/s1')
 })
 
-test('the session strip shows the archive button with its key', async () => {
+test('the session strip holds no button', async () => {
   const app = await sessionPageApp()
 
-  assert.match(app.elements.get('session-card').innerHTML, /data-action="archive" title="Archive \(a\)"/)
-  assert.doesNotMatch(app.elements.get('session-card').innerHTML, /data-action="worktree"/)
+  assert.doesNotMatch(app.elements.get('session-card').innerHTML, /data-action=/)
 })
 
-// Archives `archived` in `app` once the user confirms, and fires the hash change the archive makes.
-async function archive(app, archived) {
-  const shown = app.context.location.hash
-  app.context.archived = archived
-  app.run('ask = async () => true')
+test('the session strip marks a finalized session', async () => {
+  const app = await sessionPageApp({ ...worktreeSession, stage: 'done', finalized: true })
 
-  await app.run('archiveSession(archived)')
-  if (app.context.location.hash !== shown) app.window.dispatch('hashchange')
-  await settle()
-}
-
-test('archiving a session shows its worktree page', async () => {
-  const sessions = [worktreeSession, otherSession]
-  const { app } = await worktreeApp(worktreePath, sessions)
-  navigate(app, '#/o/r/main/s1')
-  await settle()
-
-  sessions.shift()
-  await archive(app, worktreeSession)
-  assert.equal(app.context.location.hash, '#/o/r/main/s2')
-
-  sessions.shift()
-  await archive(app, otherSession)
-  assert.equal(app.context.location.hash, worktreeHashOf(worktreePath))
-  assert.match(app.elements.get('page').innerHTML, /<p class="empty">no sessions<\/p>/)
+  assert.equal(textOf(app.elements.get('session-card').innerHTML), 'build default done finalized')
 })
 
 test('the PRs page card holds no button and the page has no name field or GitHub pop-up', async () => {

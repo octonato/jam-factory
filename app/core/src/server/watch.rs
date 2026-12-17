@@ -364,9 +364,9 @@ impl Watches {
         }
     }
 
-    /// Registers live reviews and archived submissions, returning whether new watches or submissions need a poll.
+    /// Registers live reviews and finalized submissions, returning whether new watches or submissions need a poll.
     fn register(&self, store: &dyn Store, repos: &dyn RepoList) -> bool {
-        let Ok(sessions) = store.list_sessions_including_archived() else {
+        let Ok(sessions) = store.list_sessions() else {
             return false;
         };
 
@@ -375,13 +375,13 @@ impl Watches {
             .filter_map(|entry| {
                 let (number, worktree) = review_pr(entry)?;
                 let submission = latest_submission(store, entry, number);
-                let archived = entry
+                let finalized = entry
                     .data
                     .as_ref()?
-                    .get("archived")
+                    .get("finalized")
                     .and_then(Value::as_bool)
                     == Some(true);
-                (!archived || submission.is_some()).then_some((
+                (!finalized || submission.is_some()).then_some((
                     number,
                     worktree,
                     entry.branch.as_str(),
@@ -1062,22 +1062,6 @@ mod tests {
 
     impl Store for SessionsStore {
         fn list_sessions(&self) -> Result<Vec<SessionEntry>, StoreError> {
-            Ok(self
-                .0
-                .iter()
-                .filter(|entry| {
-                    entry
-                        .data
-                        .as_ref()
-                        .and_then(|data| data.get("archived"))
-                        .and_then(Value::as_bool)
-                        != Some(true)
-                })
-                .cloned()
-                .collect())
-        }
-
-        fn list_sessions_including_archived(&self) -> Result<Vec<SessionEntry>, StoreError> {
             Ok(self.0.clone())
         }
 
@@ -1120,10 +1104,6 @@ mod tests {
             _content: &str,
         ) -> Result<String, StoreError> {
             unreachable!("creates no file")
-        }
-
-        fn archive_session(&self, _s: &SessionRef) -> Result<(), StoreError> {
-            unreachable!("archives no session")
         }
     }
 
@@ -1508,7 +1488,7 @@ mod tests {
             "\n- comment-ids: [\"discussion:6\",\"inline:5\",\"review:4\"]\n## Body",
         );
         let store = SessionsStore(vec![entry(json!({
-            "flow":"review", "pr":12, "worktree":feature, "archived":true,
+            "flow":"review", "pr":12, "worktree":feature, "finalized":true,
             "files":{"round-1/submitted.md":record}
         }))]);
         let scan = || StubRunner::new(vec![ok("bbb"), ok("feature")]);
@@ -1579,18 +1559,18 @@ mod tests {
     }
 
     #[test]
-    fn archived_rounds_choose_the_latest_posted_review_and_dismissal_survives_restart() {
+    fn finalized_rounds_choose_the_latest_posted_review_and_dismissal_survives_restart() {
         let dir = tempfile::tempdir().unwrap();
         let Some((main, feature)) = checkouts(dir.path()) else {
             return;
         };
         let repos = FixedRepos(vec![main.clone()]);
         let old = entry(
-            json!({"flow":"review", "pr":12, "worktree":feature, "archived":true,
+            json!({"flow":"review", "pr":12, "worktree":feature, "finalized":true,
             "files": {"round-9/submitted.md": posted_record(7, Some("aaa"), "2026-12-05T18:02:11Z")}}),
         );
         let mut latest = entry(
-            json!({"flow":"review", "pr":12, "worktree":feature, "archived":true,
+            json!({"flow":"review", "pr":12, "worktree":feature, "finalized":true,
             "files": {
                 "round-1/submitted.md": posted_record(9, Some("bbb"), "2026-12-05T18:04:11Z"),
                 "round-2/submitted.md": posted_record(8, Some("aaa"), "2026-12-05T18:03:11Z"),
@@ -1603,11 +1583,6 @@ mod tests {
         );
         unsubmitted.session = "session-20261206-1556-33cd8e6".to_string();
         let store = SessionsStore(vec![latest, unsubmitted, old]);
-        assert_eq!(
-            store.list_sessions().unwrap().len(),
-            1,
-            "normal session listing excludes archives"
-        );
         let file = dir.path().join("watches.json");
         let watches = Watches::load(Some(file.clone()));
         let local = || StubRunner::new(vec![ok("ccc"), ok("feature")]);
@@ -1837,7 +1812,7 @@ mod tests {
         )
         .unwrap();
         let mut store = SessionsStore(vec![entry(json!({
-            "flow":"review", "pr":12, "worktree":feature, "archived":true,
+            "flow":"review", "pr":12, "worktree":feature, "finalized":true,
             "files":{"round-1/submitted.md":posted_record(7, reviewed_head, "2026-12-05T18:02:11Z")}
         }))]);
         let local = || StubRunner::new(vec![ok("ccc"), ok("feature"), err("not ancestor")]);
@@ -1966,14 +1941,14 @@ mod tests {
     }
 
     #[test]
-    fn an_archived_review_cannot_claim_a_worktree_that_changed_branch() {
+    fn a_finalized_review_cannot_claim_a_worktree_that_changed_branch() {
         let dir = tempfile::tempdir().unwrap();
         let Some((main, feature)) = checkouts(dir.path()) else {
             return;
         };
         git(&feature, &["checkout", "-q", "-b", "other"]);
         let store = SessionsStore(vec![entry(
-            json!({"flow":"review", "pr":12, "worktree":feature,"archived":true,
+            json!({"flow":"review", "pr":12, "worktree":feature,"finalized":true,
             "files":{"round-1/submitted.md":posted_record(7, Some("bbb"), "2026-12-05T18:02:11Z")}}),
         )]);
         let watches = Watches::load(None);
@@ -2155,7 +2130,7 @@ mod tests {
             json!({ "flow": "build", "pr": 12, "worktree": feature }),
             json!({ "flow": "vibe", "worktree": feature }),
             json!({ "flow": "review", "worktree": feature }),
-            json!({ "flow": "review", "pr": 12, "worktree": feature, "archived": true }),
+            json!({ "flow": "review", "pr": 12, "worktree": feature, "finalized": true }),
             json!({ "flow": "review", "pr": 12, "worktree": main }),
             json!({ "flow": "review", "pr": 12, "worktree": unlisted }),
         ] {

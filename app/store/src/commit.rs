@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Commits the Markdown files of a session to the spec folder of its repo, then archives the session.
+//! Commits the Markdown files of a session to the spec folder of its repo.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -31,16 +31,13 @@ use crate::sessions::{SESSION_FILE, SessionEntry};
 /// The flows whose sessions can be committed.
 const FLOWS: [&str; 2] = ["build", "vibe"];
 
-/// Lists, reads and archives the files of a session.
+/// Lists and reads the files of a session.
 pub trait SessionFiles {
     /// Lists the relative paths of the files in the session `s`.
     fn list_files(&self, s: &SessionRef) -> Result<Vec<String>, StoreError>;
 
     /// Reads the file at `path` in the session `s`.
     fn read_file(&self, s: &SessionRef, path: &str) -> Result<FileRead, StoreError>;
-
-    /// Sets `archived: true` in the `session.json` of `s`.
-    fn archive_session(&self, s: &SessionRef) -> Result<(), StoreError>;
 }
 
 /// Runs git in a folder and waits for it to exit.
@@ -69,21 +66,15 @@ impl SessionFiles for Store {
     fn read_file(&self, s: &SessionRef, path: &str) -> Result<FileRead, StoreError> {
         Store::read_file(self, s, path)
     }
-
-    fn archive_session(&self, s: &SessionRef) -> Result<(), StoreError> {
-        Store::archive_session(self, s).map(drop)
-    }
 }
 
-/// Why a session was not committed and archived.
+/// Why a session was not committed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommitError {
     /// The session cannot be committed, and nothing changed.
     Refused(String),
     /// A step failed, and its changes were undone.
     Failed(String),
-    /// The files were committed, but the session was not archived.
-    NotArchived(String),
 }
 
 /// A session to commit: its worktree, the spec folder of its repo and the last segment of its branch.
@@ -94,7 +85,7 @@ struct Target {
 }
 
 /// Whether `entry` is a build or vibe session of a repo that has a spec folder in `spec_dirs`.
-pub fn committable(entry: &SessionEntry, spec_dirs: &BTreeMap<String, String>) -> bool {
+fn committable(entry: &SessionEntry, spec_dirs: &BTreeMap<String, String>) -> bool {
     let Some(data) = &entry.data else {
         return false;
     };
@@ -132,8 +123,8 @@ pub fn folder_name(
     }
 }
 
-/// Commits the Markdown files of the session `s` to `{specDir}/{today}-{branch}` in its worktree, archives it, and gives the committed folder.
-pub fn commit_and_archive(
+/// Commits the Markdown files of the session `s` to `{specDir}/{today}-{branch}` in its worktree, and gives the committed folder.
+pub fn commit_session(
     files: &dyn SessionFiles,
     spec_dirs: &BTreeMap<String, String>,
     git: &dyn Git,
@@ -168,12 +159,6 @@ pub fn commit_and_archive(
         &message,
     )
     .map_err(CommitError::Failed)?;
-
-    files.archive_session(s).map_err(|error| {
-        CommitError::NotArchived(format!(
-            "The files were committed, but the session was not archived: {error}"
-        ))
-    })?;
 
     Ok(folder)
 }
@@ -475,7 +460,6 @@ fn refused(reason: &str) -> CommitError {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
 
     use serde_json::json;
 
@@ -500,17 +484,9 @@ mod tests {
         command
     }
 
-    /// A store holding the files of one session, which counts its archives and fails them when `archive_failure` is set.
+    /// A store holding the files of one session.
     struct SessionStore {
         files: BTreeMap<String, String>,
-        archives: Mutex<u32>,
-        archive_failure: Option<StoreError>,
-    }
-
-    impl SessionStore {
-        fn archives(&self) -> u32 {
-            *self.archives.lock().unwrap()
-        }
     }
 
     impl SessionFiles for SessionStore {
@@ -529,15 +505,6 @@ mod tests {
                 content,
                 version: "v1".to_string(),
             })
-        }
-
-        fn archive_session(&self, _s: &SessionRef) -> Result<(), StoreError> {
-            if let Some(failure) = &self.archive_failure {
-                return Err(failure.clone());
-            }
-
-            *self.archives.lock().unwrap() += 1;
-            Ok(())
         }
     }
 
@@ -565,8 +532,6 @@ mod tests {
 
             SessionStore {
                 files: BTreeMap::from(files),
-                archives: Mutex::new(0),
-                archive_failure: None,
             }
         }
 
@@ -613,9 +578,9 @@ mod tests {
         SessionRef::new("o", "r", "feature", "session-20261127-0803-1211ac1").unwrap()
     }
 
-    /// Commits and archives the session of `store` with the spec folders `spec_dirs`.
+    /// Commits the session of `store` with the spec folders `spec_dirs`.
     fn run(store: &SessionStore, spec_dirs: BTreeMap<String, String>) -> Result<(), CommitError> {
-        commit_and_archive(store, &spec_dirs, &IsolatedGit, &session(), TODAY).map(drop)
+        commit_session(store, &spec_dirs, &IsolatedGit, &session(), TODAY).map(drop)
     }
 
     /// Runs `git args` in `dir`, without the user and system git config, and gives its stdout.
@@ -803,7 +768,6 @@ mod tests {
         assert_eq!(fs::read_to_string(review).unwrap(), "# Review");
 
         assert_eq!(status(&f.worktree), "");
-        assert_eq!(store.archives(), 1);
     }
 
     #[test]
@@ -815,7 +779,7 @@ mod tests {
         let store = f.build_store();
 
         for expected in ["specs/2026-11-27-feature", "specs/2026-11-27-feature-02"] {
-            let result = commit_and_archive(&store, &spec_dirs(), &IsolatedGit, &session(), TODAY);
+            let result = commit_session(&store, &spec_dirs(), &IsolatedGit, &session(), TODAY);
 
             assert_eq!(result, Ok(expected.to_string()));
         }
@@ -842,7 +806,6 @@ mod tests {
             ])
         );
         assert_eq!(status(&f.worktree), "");
-        assert_eq!(store.archives(), 1);
     }
 
     #[test]
@@ -908,7 +871,6 @@ mod tests {
         assert!(matches!(result, Err(CommitError::Refused(_))), "{result:?}");
         assert_eq!(head(&f.main), before);
         assert!(!f.main.join("specs").exists());
-        assert_eq!(store.archives(), 0);
     }
 
     #[test]
@@ -925,7 +887,6 @@ mod tests {
         assert!(matches!(result, Err(CommitError::Refused(_))), "{result:?}");
         assert_eq!(head(&f.worktree), before);
         assert!(!f.worktree.join("specs").exists());
-        assert_eq!(store.archives(), 0);
     }
 
     #[test]
@@ -940,7 +901,6 @@ mod tests {
 
         assert!(matches!(result, Err(CommitError::Refused(_))), "{result:?}");
         assert!(!f.worktree.join("specs").exists());
-        assert_eq!(store.archives(), 0);
     }
 
     #[test]
@@ -980,8 +940,6 @@ mod tests {
         for name in ["2026-11-27-feature-01", "2026-11-27-feature-02"] {
             assert!(!f.worktree.join("specs").join(name).exists(), "{name}");
         }
-
-        assert_eq!(store.archives(), 0);
     }
 
     #[test]
@@ -1013,7 +971,6 @@ mod tests {
         }
 
         assert_eq!((head(&f.worktree), status(&f.worktree)), before);
-        assert_eq!(store.archives(), 0);
     }
 
     #[test]
@@ -1045,30 +1002,6 @@ mod tests {
         assert_eq!(run(&store, spec_dirs()), Ok(()));
         assert!(!marker.exists());
 
-        assert_eq!(
-            subject(&f.worktree),
-            "docs: add the session files of feature"
-        );
-    }
-
-    #[test]
-    fn archive_failure_keeps_the_commit() {
-        let Some(f) = fixture() else {
-            eprintln!("skipped: git is missing");
-            return;
-        };
-        let mut store = f.build_store();
-        store.archive_failure = Some(StoreError::Io("the disk is full".to_string()));
-
-        let result = run(&store, spec_dirs());
-
-        assert_eq!(
-            result,
-            Err(CommitError::NotArchived(
-                "The files were committed, but the session was not archived: the disk is full"
-                    .to_string()
-            ))
-        );
         assert_eq!(
             subject(&f.worktree),
             "docs: add the session files of feature"

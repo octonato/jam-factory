@@ -56,7 +56,7 @@ Create it once with `start_session`, as `skills/take/state.md` says. After that,
   "stage": "lesson",
   "counts": { "lessonsPlanned": 10, "lessonsDone": 3 },
   "blocked": null,
-  "archived": false,
+  "finalized": false,
   "updated": "2026-11-24T18:10:00Z"
 }
 ```
@@ -73,7 +73,7 @@ Create it once with `start_session`, as `skills/take/state.md` says. After that,
 - `lessonsPlanned`: the lessons in `track.json`. `0` until `track.json` exists.
 - `lessonsDone`: the files under `lessons/`.
 - `blocked`: `null`, or `{ "stage": "lesson", "reason": "<text>" }`.
-- `archived`: as `skills/take/state.md` says.
+- `finalized`: as `skills/take/state.md` says.
 
 A lesson session holds no `pr`, `base`, `round` or `lastRound`.
 

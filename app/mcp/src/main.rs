@@ -132,7 +132,7 @@ async fn stdin_closed() {
     let _ = wait.await;
 }
 
-/// Moves the old sessions of `store` to their current place, and prints each move or the error.
+/// Moves the old sessions of `store` to their current place, replaces `archived` with `finalized`, and prints each change or error.
 fn migrate(store: &Store) {
     match store.migrate() {
         Ok(moved) => {
@@ -141,6 +141,15 @@ fn migrate(store: &Store) {
             }
         }
         Err(error) => eprintln!("Cannot move the old sessions: {error}"),
+    }
+
+    match store.migrate_archived() {
+        Ok(changed) => {
+            for s in changed {
+                eprintln!("Replaced archived with finalized in the session {s}");
+            }
+        }
+        Err(error) => eprintln!("Cannot replace archived with finalized: {error}"),
     }
 }
 

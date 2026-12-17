@@ -17,9 +17,9 @@ The terms of Jam Board, the Jam Board page and the workflow around them. An alia
 - **Review**: `/jam:review` reviews a coworker's PR and writes a PR comment. It starts a review session on a branch with no live session, or for the PR you name.
 - **Walk**: `/jam:walk-through` explains a code path or a change, one step at a time.
 
-**Live session**: A session that is not archived. A branch holds at most one live build or vibe session and one live review session.
+**Live session**: A session that is not finalized. A branch holds at most one live build or vibe session and one live review session.
 
-**Archived session**: A session with `archived: true`. The Jam Board page hides it. Archive a session to start a new one of its type on the same branch. Commit and archive also commits the session's Markdown files to the repo's spec folder.
+**Finalized session**: A build or vibe session with `finalized: true`, set by `/jam:finalize-session`. It stays at `done` and on the Jam Board page, and frees its branch for a new session.
 
 **Spec folder**: The folder of a repo, set by `specDir` in its `repos` entry, that receives the Markdown files of its committed sessions.
 
@@ -59,7 +59,7 @@ The terms of Jam Board, the Jam Board page and the workflow around them. An alia
 
 **Sidebar**: The left column of the worktree page while a session item is selected. It holds the session strip and the session timeline.
 
-**Session strip**: The facts of the selected session, as pills, and its archive button.
+**Session strip**: The facts of the selected session, as pills.
 
 **Session timeline**: The nodes of the selected session, top to bottom, with a label before each round.
 
@@ -71,9 +71,9 @@ The terms of Jam Board, the Jam Board page and the workflow around them. An alia
 
 **Follow-up question**: A question in a review round's comment about a finding of the last posted round that the PR author neither addressed nor answered. The factory asks it once.
 
-**Watch**: The server's record of a PR being reviewed in a linked worktree, including its submitted reviews and acknowledged commit and comment activity. Submitted reviews still count after their sessions are archived. The watch ends when the PR is merged or closed, or its worktree is removed.
+**Watch**: The server's record of a PR being reviewed in a linked worktree, including its submitted reviews and acknowledged commit and comment activity. Submitted reviews still count after their sessions are finalized. The watch ends when the PR is merged or closed, or its worktree is removed.
 
-**Reviewed chip**: The chip on a PR row and a worktree card when a review of the PR posted its comment through the Jam Board page from the PR's worktree, including an archived review. It turns orange with a bell when new commits or comments need attention. Dismissing the action mark in Jam Board acknowledges the activity.
+**Reviewed chip**: The chip on a PR row and a worktree card when a review of the PR posted its comment through the Jam Board page from the PR's worktree, including a finalized review. It turns orange with a bell when new commits or comments need attention. Dismissing the action mark in Jam Board acknowledges the activity.
 
 **Notification bell**: The orange bell that marks new commits or comments on a PR you review. It shows in the reviewed chip, on a PR row without one, and on a repo tile for any of its PRs.
 

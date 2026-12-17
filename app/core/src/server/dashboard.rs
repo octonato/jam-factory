@@ -163,7 +163,7 @@ mod tests {
         assert!(html.contains("'api/sessions'"));
         assert!(html.contains("`api/files/"));
         assert!(html.contains("`api/file/"));
-        assert!(html.contains("`api/archive/"));
+        assert!(!html.contains("api/archive/"));
         assert!(html.contains("`api/open/"));
         assert!(html.contains("`api/repos/github?path="));
         assert!(html.contains("`api/repos/github/cached?path="));
@@ -196,16 +196,11 @@ mod tests {
     }
 
     #[test]
-    fn session_strip_holds_the_archive_action() {
+    fn session_strip_has_no_archive_action() {
         let html = std::str::from_utf8(embedded("/dashboard.html").unwrap().bytes).unwrap();
-        let start = html.find("function sessionStripHtml(").unwrap();
-        let rest = &html[start..];
-        let end = rest.find("\nfunction ").unwrap_or(rest.len());
 
-        assert!(rest[..end].contains("actionButtons(STRIP_ACTIONS)"));
-        assert!(html.contains(
-            "const STRIP_ACTIONS = [\n  { action: 'archive', title: 'Archive (a)', icon: ACTION_ICONS.archive },\n]"
-        ));
+        assert!(!html.contains("STRIP_ACTIONS"));
+        assert!(!html.contains("function archiveSession("));
         assert!(!html.contains("const CARD_ACTIONS"));
         assert!(!html.contains("function sessionCardHtml("));
     }

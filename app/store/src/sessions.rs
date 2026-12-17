@@ -27,7 +27,7 @@ use crate::name::{Category, SessionRef, check_name};
 
 pub const SESSION_FILE: &str = "session.json";
 
-const ARCHIVED: &str = "archived";
+const FINALIZED: &str = "finalized";
 const CATEGORY: &str = "category";
 const COUNTS: &str = "counts";
 const ID: &str = "id";
@@ -43,14 +43,14 @@ const LESSON_ASSETS: [(&str, &str); 2] = [
     ("assets/quiz.js", LESSON_QUIZ),
 ];
 
-/// Filters sessions by org, repo, branch, category and archived state.
+/// Filters sessions by org, repo, branch, category and finalized state.
 #[derive(Debug, Clone, Default)]
 pub struct SessionFilter {
     pub org: Option<String>,
     pub repo: Option<String>,
     pub branch: Option<String>,
     pub category: Option<Category>,
-    pub include_archived: bool,
+    pub include_finalized: bool,
 }
 
 /// A session with its parsed `session.json`, or the reason it does not parse.
@@ -117,7 +117,7 @@ impl Store {
                         };
 
                         let file = branch_dir.join(&session).join(SESSION_FILE);
-                        entries.extend(load(entry, &file, filter.include_archived));
+                        entries.extend(load(entry, &file, filter.include_finalized));
                     }
                 }
             }
@@ -189,7 +189,7 @@ impl Store {
         let mut data = fields.clone();
         data.insert(ID.to_string(), Value::String(session.clone()));
         data.insert(CATEGORY.to_string(), Value::String(category.to_string()));
-        data.insert(ARCHIVED.to_string(), Value::Bool(false));
+        data.insert(FINALIZED.to_string(), Value::Bool(false));
         data.insert(
             UPDATED.to_string(),
             Value::String(now.format(UPDATED_FORMAT).to_string()),
@@ -214,7 +214,7 @@ impl Store {
         })
     }
 
-    /// Returns `exists` when `branch` holds a session of `category` that is not archived.
+    /// Returns `exists` when `branch` holds a session of `category` that is not finalized.
     fn refuse_live(
         &self,
         org: &str,
@@ -227,12 +227,12 @@ impl Store {
             repo: Some(repo.to_string()),
             branch: Some(branch.to_string()),
             category: Some(category),
-            include_archived: false,
+            include_finalized: false,
         };
 
         match self.list_sessions(&filter)?.first() {
             Some(live) => Err(StoreError::Exists(format!(
-                "Branch {branch} already holds the live {category} {}. Archive it first.",
+                "Branch {branch} already holds the live {category} {}.",
                 live.session
             ))),
             None => Ok(()),
@@ -266,10 +266,10 @@ impl Store {
         })
     }
 
-    /// Sets `archived: true` and `updated` in the `session.json` of `s`.
-    pub fn archive_session(&self, s: &SessionRef) -> Result<String, StoreError> {
+    /// Sets `finalized: true` and `updated` in the `session.json` of `s`.
+    pub fn finalize_session(&self, s: &SessionRef) -> Result<String, StoreError> {
         let mut fields = Map::new();
-        fields.insert(ARCHIVED.to_string(), Value::Bool(true));
+        fields.insert(FINALIZED.to_string(), Value::Bool(true));
 
         self.update_session(s, &fields)
     }
@@ -346,8 +346,8 @@ pub(crate) fn folders(dir: &Path, name: Option<&str>) -> Result<Vec<String>, Sto
     Ok(names)
 }
 
-/// Fills `entry` from the `session.json` at `file`. Returns `None` for a missing file or an unwanted archived session.
-fn load(mut entry: SessionEntry, file: &Path, include_archived: bool) -> Option<SessionEntry> {
+/// Fills `entry` from the `session.json` at `file`. Returns `None` for a missing file or an unwanted finalized session.
+fn load(mut entry: SessionEntry, file: &Path, include_finalized: bool) -> Option<SessionEntry> {
     let bytes = match files::read(file) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return None,
@@ -360,7 +360,7 @@ fn load(mut entry: SessionEntry, file: &Path, include_archived: bool) -> Option<
 
     match parse(&bytes) {
         Ok(data) => {
-            if data.get(ARCHIVED) == Some(&Value::Bool(true)) && !include_archived {
+            if data.get(FINALIZED) == Some(&Value::Bool(true)) && !include_finalized {
                 return None;
             }
 
@@ -499,24 +499,24 @@ mod tests {
     }
 
     #[test]
-    fn skips_archived_unless_asked() {
+    fn skips_finalized_unless_asked() {
         let (_root, store) = store();
         write_session(&store, &session("o", "r", "walk-live"), json!({}));
         write_session(
             &store,
             &session("o", "r", "walk-kept"),
-            json!({ "archived": false }),
+            json!({ "finalized": false }),
         );
         write_session(
             &store,
             &session("o", "r", "walk-old"),
-            json!({ "archived": true }),
+            json!({ "finalized": true }),
         );
 
         let listed = store.list_sessions(&SessionFilter::default()).unwrap();
         let all = store
             .list_sessions(&SessionFilter {
-                include_archived: true,
+                include_finalized: true,
                 ..SessionFilter::default()
             })
             .unwrap();
@@ -720,7 +720,7 @@ mod tests {
         assert_eq!(data["category"], "walk");
         assert_eq!(data["flow"], "walk");
         assert_eq!(data["branch"], "octonato/fix");
-        assert_eq!(data["archived"], false);
+        assert_eq!(data["finalized"], false);
         assert_eq!(data["updated"], "2026-11-04T09:12:30Z");
     }
 
@@ -758,7 +758,7 @@ mod tests {
                 "{error}"
             );
 
-            store.archive_session(&first.session).unwrap();
+            store.finalize_session(&first.session).unwrap();
 
             assert!(start(&store, category, at("09:14")).is_ok());
         }
@@ -839,7 +839,7 @@ mod tests {
             "review-pr42-20261104-0912-3f00486"
         );
 
-        store.archive_session(&first.session).unwrap();
+        store.finalize_session(&first.session).unwrap();
 
         let second = start_pr(&store, Category::Review, Some(42), at("09:12")).unwrap();
 
@@ -1013,25 +1013,25 @@ mod tests {
             store.update_session(&s, &update).unwrap_err().code(),
             "forbidden"
         );
-        assert_eq!(store.archive_session(&s).unwrap_err().code(), "forbidden");
+        assert_eq!(store.finalize_session(&s).unwrap_err().code(), "forbidden");
         assert_eq!(fs::read_to_string(&file).unwrap(), content);
         assert!(link.is_symlink());
     }
 
     #[test]
-    fn archive_sets_archived_and_updated() {
+    fn finalize_sets_finalized_and_updated() {
         let (_root, store) = store();
         let s = session("o", "r", "walk-1");
         write_session(&store, &s, json!({ "stage": "done" }));
 
-        let version = store.archive_session(&s).unwrap();
+        let version = store.finalize_session(&s).unwrap();
 
         let data = read_session(&store, &s);
         let listed = store.list_sessions(&SessionFilter::default()).unwrap();
 
         assert_eq!(store.read_file(&s, SESSION_FILE).unwrap().version, version);
         assert_eq!(data["stage"], "done");
-        assert_eq!(data["archived"], true);
+        assert_eq!(data["finalized"], true);
         assert!(is_utc_timestamp(data["updated"].as_str().unwrap()));
         assert!(listed.is_empty());
     }
@@ -1058,7 +1058,7 @@ mod tests {
 
             scope.spawn(|| {
                 for _ in 0..25 {
-                    store.archive_session(&s).unwrap();
+                    store.finalize_session(&s).unwrap();
                 }
             });
         });
@@ -1072,6 +1072,6 @@ mod tests {
             }
         }
 
-        assert_eq!(data["archived"], true);
+        assert_eq!(data["finalized"], true);
     }
 }

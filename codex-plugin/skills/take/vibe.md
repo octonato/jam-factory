@@ -85,7 +85,7 @@ Show me:
 - the assumptions, from `## Assumptions` in `request.md`, when it holds that section
 - the session, as `factory:{org}/{repo}/{branch}/{session id}/`
 
-Tell me that `$jam:review` reviews the branch, and `$jam:review --fix` also fixes the findings. Tell me that `$jam:finalize-session` walks the deferred entries, archives the session and finishes the branch.
+Tell me that `$jam:review` reviews the branch, and `$jam:review --fix` also fixes the findings. Tell me that `$jam:finalize-session` walks the deferred entries, finalizes the session and finishes the branch.
 
 ## Blocked
 

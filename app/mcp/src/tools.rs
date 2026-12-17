@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The MCP tools, each one store call, one config read, one worktree excerpt appended to a session file, one journal write, or one commit and archive of a session.
+//! The MCP tools, each one store call, one config read, one worktree excerpt appended to a session file, one journal write, or one commit of a session.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -74,9 +74,9 @@ pub struct ListSessionsArgs {
     /// Lists only the sessions of this category: `session`, `review`, `walk` or `lesson`.
     category: Option<String>,
 
-    /// Lists the archived sessions too.
+    /// Lists the finalized sessions too.
     #[serde(default)]
-    include_archived: bool,
+    include_finalized: bool,
 }
 
 /// The arguments of `start_session`.
@@ -336,7 +336,7 @@ impl FactoryServer {
                 repo: args.repo,
                 branch: args.branch,
                 category: args.category.as_deref().map(str::parse).transpose()?,
-                include_archived: args.include_archived,
+                include_finalized: args.include_finalized,
             };
 
             let sessions = store.list_sessions(&filter)?;
@@ -534,10 +534,10 @@ impl FactoryServer {
         .await
     }
 
-    #[tool(description = "Sets `archived: true` and `updated` in `session.json`.")]
-    async fn archive_session(&self, Parameters(args): Parameters<SessionArgs>) -> CallToolResult {
+    #[tool(description = "Sets `finalized: true` and `updated` in `session.json`.")]
+    async fn finalize_session(&self, Parameters(args): Parameters<SessionArgs>) -> CallToolResult {
         self.run(move |store| {
-            let version = store.archive_session(&args.session_ref()?)?;
+            let version = store.finalize_session(&args.session_ref()?)?;
             Ok(json!({ "version": version }))
         })
         .await
@@ -570,7 +570,7 @@ impl FactoryServer {
     }
 
     #[tool(
-        description = "Commits the session's Markdown files to `{specDir}/{date}-{branch}` on its branch, then archives it, as Jam Board's Commit and archive does. Returns the `folder`. Fails with `refused` when nothing changed, `commit_failed` when the changes were undone, `not_archived` when the commit stays but the session is live, and `forbidden` when the session's worktree is not a configured checkout."
+        description = "Commits the session's Markdown files to `{specDir}/{date}-{branch}` on its branch. Returns the `folder`. Fails with `refused` when nothing changed, `commit_failed` when the changes were undone, and `forbidden` when the session's worktree is not a configured checkout."
     )]
     async fn commit_session(&self, Parameters(args): Parameters<SessionArgs>) -> CallToolResult {
         let home = self.home.clone();
@@ -582,7 +582,7 @@ impl FactoryServer {
             let spec_dirs = spec_dirs(&home)?;
             let today = chrono::Local::now().format("%Y-%m-%d").to_string();
 
-            let folder = commit::commit_and_archive(store, &spec_dirs, &SystemGit, &s, &today)?;
+            let folder = commit::commit_session(store, &spec_dirs, &SystemGit, &s, &today)?;
             Ok(json!({ "folder": folder }))
         })
         .await
@@ -1193,7 +1193,7 @@ Clients cannot tell when to retry.
     }
 
     #[tokio::test]
-    async fn commit_session_commits_and_archives() {
+    async fn commit_session_commits_and_leaves_the_session_live() {
         let home = spec_home();
         let main = checkout(home.path(), "o/r");
         feature_branch(&main);
@@ -1211,7 +1211,7 @@ Clients cannot tell when to retry.
             git_out(&main, &["log", "-1", "--format=%s"]),
             "docs: add the session files of feature"
         );
-        assert_eq!(session_data(&server, &session)["archived"], true);
+        assert_eq!(session_data(&server, &session)["finalized"], false);
     }
 
     #[tokio::test]
@@ -1226,7 +1226,7 @@ Clients cannot tell when to retry.
 
         assert_eq!(reply(result).unwrap_err(), "refused");
         assert!(!main.join("specs").exists());
-        assert_eq!(session_data(&server, &session)["archived"], false);
+        assert_eq!(session_data(&server, &session)["finalized"], false);
     }
 
     #[tokio::test]
@@ -1246,7 +1246,7 @@ Clients cannot tell when to retry.
         assert_eq!(reply(result).unwrap_err(), "forbidden");
         assert_eq!(git_out(other.path(), &["rev-parse", "HEAD"]), before);
         assert!(!other.path().join("specs").exists());
-        assert_eq!(session_data(&server, &session)["archived"], false);
+        assert_eq!(session_data(&server, &session)["finalized"], false);
     }
 
     #[tokio::test]

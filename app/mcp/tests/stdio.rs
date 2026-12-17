@@ -32,10 +32,10 @@ const TOOLS: [&str; 17] = [
     "append_code",
     "append_diff",
     "append_file",
-    "archive_session",
     "commit_session",
     "delete_file",
     "edit_file",
+    "finalize_session",
     "journal_agent",
     "journal_dev",
     "list_files",
@@ -478,7 +478,7 @@ fn errors_carry_their_code() {
 }
 
 #[test]
-fn update_and_archive_change_session_json() {
+fn update_and_finalize_change_session_json() {
     let mut server = Server::start();
 
     let session = json!({ "id": "s", "stage": "spec", "counts": { "a": 1 } });
@@ -500,7 +500,7 @@ fn update_and_archive_change_session_json() {
     assert_eq!(data["counts"], json!({ "a": 1, "b": 2 }));
     assert!(data["updated"].is_string(), "{data}");
 
-    let archived = server.ok("archive_session", in_session(json!({})));
+    let finalized = server.ok("finalize_session", in_session(json!({})));
     let file = server
         .root()
         .join("o")
@@ -512,8 +512,8 @@ fn update_and_archive_change_session_json() {
     let data: Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
     let read = server.ok("read_file", in_session(json!({ "path": "session.json" })));
 
-    assert_eq!(read["version"], archived["version"]);
-    assert_eq!(data["archived"], true);
+    assert_eq!(read["version"], finalized["version"]);
+    assert_eq!(data["finalized"], true);
     assert_eq!(data["stage"], "plan");
 
     let missing = server.fail(
@@ -552,21 +552,21 @@ fn list_sessions_filters() {
         );
     }
 
-    let archived = server.ok("list_sessions", json!({ "org": "o1", "repo": "r2" }));
-    let id = archived["sessions"][0]["session"]
+    let finalized = server.ok("list_sessions", json!({ "org": "o1", "repo": "r2" }));
+    let id = finalized["sessions"][0]["session"]
         .as_str()
         .unwrap()
         .to_string();
     server.ok(
-        "archive_session",
+        "finalize_session",
         json!({ "org": "o1", "repo": "r2", "branch": "main", "session": id }),
     );
 
     let all = server.ok("list_sessions", json!({}));
-    let with_archived = server.ok("list_sessions", json!({ "include_archived": true }));
+    let with_finalized = server.ok("list_sessions", json!({ "include_finalized": true }));
     let org = server.ok(
         "list_sessions",
-        json!({ "org": "o1", "include_archived": true }),
+        json!({ "org": "o1", "include_finalized": true }),
     );
     let repo = server.ok("list_sessions", json!({ "repo": "r1" }));
     let branch = server.ok("list_sessions", json!({ "branch": "fix" }));
@@ -584,7 +584,7 @@ fn list_sessions_filters() {
     assert!(all_names[2].starts_with("o2/r1/fix/review-"), "{all}");
     assert_eq!(all["sessions"][1]["category"], "walk");
     assert_eq!(all["sessions"][1]["data"]["flow"], "walk");
-    assert_eq!(names(&with_archived).len(), 4);
+    assert_eq!(names(&with_finalized).len(), 4);
     assert_eq!(names(&org).len(), 3);
     assert_eq!(names(&repo).len(), 3);
     assert!(
@@ -645,7 +645,7 @@ fn start_session_creates_a_session_and_refuses_a_second_live_one() {
     assert_eq!(second["code"], "exists");
     assert!(second["message"].as_str().unwrap().contains(id), "{second}");
 
-    server.ok("archive_session", s);
+    server.ok("finalize_session", s);
     server.ok("start_session", start.clone());
 
     let mut bad = start;
@@ -742,6 +742,33 @@ fn startup_moves_old_sessions_into_their_branch() {
 }
 
 #[test]
+fn startup_replaces_archived_with_finalized() {
+    let home = Arc::new(tempfile::tempdir().unwrap());
+    let session = home
+        .path()
+        .join(".jam-factory/factory/o/r/sessions/fix/session-20261015-1402-3f00486");
+    fs::create_dir_all(&session).unwrap();
+    fs::write(
+        session.join("session.json"),
+        r#"{"flow": "vibe", "stage": "done", "archived": true}"#,
+    )
+    .unwrap();
+
+    let mut server = Server::start_on(home);
+    let live = server.ok("list_sessions", json!({ "org": "o", "repo": "r" }));
+    let all = server.ok(
+        "list_sessions",
+        json!({ "org": "o", "repo": "r", "include_finalized": true }),
+    );
+
+    assert!(names(&live).is_empty(), "{live}");
+    assert_eq!(
+        all["sessions"][0]["data"],
+        json!({ "flow": "vibe", "stage": "done", "finalized": true })
+    );
+}
+
+#[test]
 fn file_tools_refuse_a_missing_session() {
     let mut server = Server::start();
 
@@ -831,7 +858,7 @@ fn processes_update_sessions_without_loss() {
             let mut server = Server::start_on(home);
 
             for _ in 0..25 {
-                server.ok("archive_session", in_session(json!({})));
+                server.ok("finalize_session", in_session(json!({})));
             }
         });
     });
@@ -846,7 +873,7 @@ fn processes_update_sessions_without_loss() {
         }
     }
 
-    assert_eq!(data["archived"], true);
+    assert_eq!(data["finalized"], true);
 }
 
 #[test]

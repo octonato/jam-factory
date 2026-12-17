@@ -31,7 +31,7 @@ If I passed both flags, tell me they conflict and stop. Ignore anything else I g
 Find the session. Call `list_sessions` with `org`, `repo`, `branch` and `category: session`. When it lists a session, use its `session` value as the session id. List its files with `list_files`.
 
 - **No session, or a session without `session.json`**: call `list_sessions` with `category: review`. If it lists a live review at `triage` or `implement`, or `blocked` at one of them, use it as the session and go to **Resume**. If it lists another live review, tell me that `/jam:review` resumes it. Otherwise tell me the branch has no live session, and that `/jam:take` starts one. Stop.
-- **The session holds `session.json` with `archived: true`**: tell me the session is archived and stop.
+- **The session holds `session.json` with `finalized: true`**: tell me the session is finalized and stop.
 - **The session holds `session.json` and a pending feedback checkpoint**: `feedbackImport` is not null, or `list_files` lists `feedback-pending.md` or `round-{round + 1}/reviews/github-feedback.md`. Read the extension root's `skills/take/feedback.md` and follow **Resume import**.
 - **Anything else**: go to **Resume**.
 

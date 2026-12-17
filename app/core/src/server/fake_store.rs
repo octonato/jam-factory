@@ -118,8 +118,4 @@ impl Store for FakeStore {
 
         Ok("v1".to_string())
     }
-
-    fn archive_session(&self, _s: &SessionRef) -> Result<(), StoreError> {
-        unreachable!("archives no session")
-    }
 }

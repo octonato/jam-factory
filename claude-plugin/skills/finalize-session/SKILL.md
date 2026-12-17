@@ -1,13 +1,16 @@
 ---
 name: finalize-session
 disable-model-invocation: true
-description: "Finish the branch: walk through the session's deferred entries, archive the session with its spec files, then write the PR description or squash-merge into the base, as the repo's prEnabled says. Never pushes."
+description: "Finish the branch: walk through the session's deferred entries, commit its spec files and finalize the session, then write the PR description or squash-merge into the base, as the repo's prEnabled says. Never pushes."
+argument-hint: "[-m|--merge]"
 allowed-tools: Bash(git rev-parse *), Bash(git branch --show-current), Bash(git status *), Bash(git log *), Bash(date *), mcp__plugin_jam_jam-factory
 model: sonnet
 effort: medium
 ---
 
 Finish my current branch.
+
+What I gave you: $ARGUMENTS
 
 Worktree: !`git rev-parse --show-toplevel`
 
@@ -31,6 +34,14 @@ If the `jam-factory` tools are missing, tell me to run `just install` in the `ap
 
 Each change to `session.json`, such as "set `stage: implement`", is an `update_session` call.
 
+## Flags
+
+Take the flags out of what I gave you:
+
+- `-m` or `--merge`: squash-merge without asking me, as **Squash merge** says. It applies only when `prEnabled` is `false`.
+
+If I passed anything else, show me the usage `[-m|--merge]` and stop.
+
 ## Checks
 
 Stop with a message on the first check that fails.
@@ -47,8 +58,8 @@ Stop with a message on the first check that fails.
 
 Then follow the case that fits:
 
-- **No live session**: tell me in one line that the branch has no live session, and that you skip the deferred walk, the journal and the archive. Call `repo_config` as step 2 of **Archive** says. Go to **PR description** when `prEnabled` is `true` or absent, or to **Squash merge** when it is `false`.
-- **A live session**: read `tasks.md` with `read_file`. A `not_found` error means it holds no task. List the session's files with `list_files`. The session must hold `stage: done` and a null `feedbackImport`, `tasks.md` must hold no `open` or `failed` task, and the file list must hold neither `feedback-pending.md` nor `round-{session.round + 1}/reviews/github-feedback.md`. Captures in completed rounds do not block finalization. If any check fails, tell me what is not ready, tell me to run `/jam:resume`, and stop before **Deferred walk** or **Archive**. When all checks pass, tell me the session id in one line and go to **Deferred walk**.
+- **No live session**: tell me in one line that the branch has no live session, and that you skip the deferred walk, the journal and the finalize step. Call `repo_config` as step 2 of **Finalize** says. Go to **PR description** when `prEnabled` is `true` or absent, or to **Squash merge** when it is `false`.
+- **A live session**: read `tasks.md` with `read_file`. A `not_found` error means it holds no task. List the session's files with `list_files`. The session must hold `stage: done` and a null `feedbackImport`, `tasks.md` must hold no `open` or `failed` task, and the file list must hold neither `feedback-pending.md` nor `round-{session.round + 1}/reviews/github-feedback.md`. Captures in completed rounds do not block finalization. If any check fails, tell me what is not ready, tell me to run `/jam:resume`, and stop before **Deferred walk** or **Finalize**. When all checks pass, tell me the session id in one line and go to **Deferred walk**.
 
 ## Deferred walk
 
@@ -89,24 +100,26 @@ This section runs only with a live session. Make each journal call as **Journal*
 1. Call `journal_agent` with `deferred: true`. Pass one `discussion` bullet per entry we discussed in the walk: its title, my decision and the reason.
 2. Call `journal_dev` with a one-sentence `summary` of what the session did, from `spec.md`, or from `request.md` when the session holds no `spec.md`. Pass the URLs of the session's issue and of the branch's PR in `links`, when you know them. Pass no `round`.
 
-Go to **Archive**.
+Go to **Finalize**.
 
-## Archive
+## Finalize
 
 1. Read the session files the next steps need, with `read_file`: `spec.md`, or `request.md` when the session holds no `spec.md`, plus `deferred.md` and `decisions.md`. A `not_found` error means the file does not exist.
 2. Call `repo_config` with `org` and `repo`. A `not_found` error means the repo has no `repos` entry: it has no `specDir`, and `prEnabled` is absent. On any other error, show it and stop.
-3. With a `specDir`, call `commit_session`. Without one, call `archive_session`.
-4. On an error, show its code and message, and stop. When `commit_session` fails with `not_archived`, the commit stayed but the session is live. Tell me to archive the session on Jam Board with **Archive only**.
-5. Tell me in one line that the session is archived. Name the `folder` when `commit_session` returned one.
+3. With a `specDir`, call `commit_session`. On an error, show its code and message, and stop.
+4. Call `finalize_session`. On an error, show its code and message, and stop.
+5. Tell me in one line that the session is finalized. Name the `folder` when `commit_session` returned one.
 
 Go to **PR description** when `prEnabled` is `true` or absent, or to **Squash merge** when it is `false`.
 
 ## PR description
 
+With `--merge`, tell me in one line that it applies only when `prEnabled` is `false`, and go on.
+
 1. Draft a title and a description.
    - Read the repo's commit style from `git log --format=%s -20 {base}`. The title follows it.
    - The description is short. It holds what helps a reviewer: what the change does, the design decisions and assumptions from `spec.md` or `request.md`, and the deferred entries left, with their issues.
-   - With a session, draft both from the session files you read in **Archive**. Without one, draft them from `git log {base}..HEAD` and `git diff {base}...HEAD`.
+   - With a session, draft both from the session files you read in **Finalize**. Without one, draft them from `git log {base}..HEAD` and `git diff {base}...HEAD`.
 2. Write the draft as YAML, with the keys `title` and `description`. Quote the title. Write the description as a `|` block:
 
    ```yaml
@@ -128,7 +141,7 @@ Go to **PR description** when `prEnabled` is `true` or absent, or to **Squash me
    - `git -C {main checkout} status --porcelain` prints nothing.
 
    When a check fails, tell me what is wrong. Ask me for another path, or to fix it. Then check again.
-3. Show me the message in full, the current branch and the main checkout. Ask me with **AskUserQuestion**. Offer `Merge`, `Edit message` and `Don't merge`. On `Edit message`, apply my changes, show the message again and ask again. On `Don't merge`, tell me the branch is not merged and stop.
+3. Show me the message in full, the current branch and the main checkout. With `--merge`, go to step 4. Otherwise, ask me with **AskUserQuestion**. Offer `Merge`, `Edit message` and `Don't merge`. On `Edit message`, apply my changes, show the message again and ask again. On `Don't merge`, tell me the branch is not merged and stop.
 4. On `Merge`, in the main checkout:
    1. Run `git merge --squash {current branch}`, with the full branch name.
    2. Write the message to a file under `$TMPDIR`. Run `git commit -F {message file}`. Git uses my config. Delete the file after the commit.
@@ -139,8 +152,8 @@ Go to **PR description** when `prEnabled` is `true` or absent, or to **Squash me
 
 - You never push and never open a PR.
 - You never delete a branch or a worktree.
-- You merge only after I pick `Merge`.
+- You merge only after I pick `Merge`, or when I passed `--merge`.
 - Show the YAML and the commit message in full before you write the file or merge.
 - Ask every question with **AskUserQuestion**, in every mode. I may answer in chat instead.
 - Read and write the session's files only with the `jam-factory` tools, as `state.md` says.
-- Keep me posted with one short line per section. For example: `finalize-session: deferred walk done, 1 kept, 2 dismissed → archive`.
+- Keep me posted with one short line per section. For example: `finalize-session: deferred walk done, 1 kept, 2 dismissed → finalize`.

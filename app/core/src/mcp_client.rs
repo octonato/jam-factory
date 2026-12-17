@@ -154,14 +154,8 @@ impl Drop for McpStore {
 
 impl Store for McpStore {
     fn list_sessions(&self) -> Result<Vec<SessionEntry>, StoreError> {
-        let mut reply = self.call("list_sessions", Map::new())?;
-
-        field(&mut reply, "sessions")
-    }
-
-    fn list_sessions_including_archived(&self) -> Result<Vec<SessionEntry>, StoreError> {
         let mut arguments = Map::new();
-        arguments.insert("include_archived".to_string(), Value::Bool(true));
+        arguments.insert("include_finalized".to_string(), Value::Bool(true));
         let mut reply = self.call("list_sessions", arguments)?;
 
         field(&mut reply, "sessions")
@@ -213,12 +207,6 @@ impl Store for McpStore {
         let mut reply = self.call("write_file", arguments)?;
 
         field(&mut reply, "version")
-    }
-
-    fn archive_session(&self, s: &SessionRef) -> Result<(), StoreError> {
-        self.call("archive_session", session_args(s))?;
-
-        Ok(())
     }
 }
 
@@ -600,7 +588,7 @@ mod tests {
     }
 
     #[test]
-    fn watch_enumeration_includes_archives_without_changing_normal_session_listing() {
+    fn list_sessions_includes_finalized_sessions() {
         let Some(binary) = server_binary() else {
             eprintln!("skipped: jam-factory-mcp is not built");
             return;
@@ -614,16 +602,14 @@ mod tests {
         fs::create_dir_all(&session).unwrap();
         fs::write(
             session.join("session.json"),
-            json!({"flow":"review","pr":12,"archived":true}).to_string(),
+            json!({"flow":"review","pr":12,"finalized":true}).to_string(),
         )
         .unwrap();
         let store = McpStore::spawn_with_home(binary, Some(home.path().to_path_buf())).unwrap();
 
-        assert!(store.list_sessions().unwrap().is_empty());
-        let all = store.list_sessions_including_archived().unwrap();
+        let all = store.list_sessions().unwrap();
         assert_eq!(all.len(), 1);
-        assert_eq!(all[0].data.as_ref().unwrap()["archived"], true);
-        assert!(store.list_sessions().unwrap().is_empty());
+        assert_eq!(all[0].data.as_ref().unwrap()["finalized"], true);
     }
 
     #[test]

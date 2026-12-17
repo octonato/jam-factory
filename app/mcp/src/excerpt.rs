@@ -68,7 +68,7 @@ pub enum ExcerptError {
     /// The config file cannot be read or holds a bad value.
     Config(String),
 
-    /// The session was not committed and archived.
+    /// The session was not committed.
     Commit(CommitError),
 }
 
@@ -83,7 +83,6 @@ impl ExcerptError {
             ExcerptError::Config(_) => "bad_config",
             ExcerptError::Commit(CommitError::Refused(_)) => "refused",
             ExcerptError::Commit(CommitError::Failed(_)) => "commit_failed",
-            ExcerptError::Commit(CommitError::NotArchived(_)) => "not_archived",
         }
     }
 }
@@ -97,11 +96,9 @@ impl fmt::Display for ExcerptError {
             | ExcerptError::BadRange(message)
             | ExcerptError::BadPath(message)
             | ExcerptError::Config(message)
-            | ExcerptError::Commit(
-                CommitError::Refused(message)
-                | CommitError::Failed(message)
-                | CommitError::NotArchived(message),
-            ) => f.write_str(message),
+            | ExcerptError::Commit(CommitError::Refused(message) | CommitError::Failed(message)) => {
+                f.write_str(message)
+            }
         }
     }
 }
@@ -579,10 +576,6 @@ pub(crate) mod tests {
             (ExcerptError::Config("x".to_string()), "bad_config"),
             (CommitError::Refused("x".to_string()).into(), "refused"),
             (CommitError::Failed("x".to_string()).into(), "commit_failed"),
-            (
-                CommitError::NotArchived("x".to_string()).into(),
-                "not_archived",
-            ),
         ];
 
         for (error, code) in errors {

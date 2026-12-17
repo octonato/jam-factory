@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Moves sessions from `sessions/{id}` into `sessions/{branch}/{category}-{stamp}-migrated`.
+//! Moves sessions from `sessions/{id}` into `sessions/{branch}/{category}-{stamp}-migrated`, and replaces `archived` with `finalized`.
 
 use std::fs;
 use std::path::Path;
@@ -22,9 +22,11 @@ use serde_json::{Map, Value};
 
 use crate::error::StoreError;
 use crate::files::{self, LOCK_FILE, SESSIONS_DIR, Store};
-use crate::name::{Category, check_name};
-use crate::sessions::{self, SESSION_FILE};
+use crate::name::{Category, SessionRef, check_name};
+use crate::sessions::{self, SESSION_FILE, SessionFilter};
 
+const ARCHIVED: &str = "archived";
+const FINALIZED: &str = "finalized";
 const MIGRATE_LOCK: &str = ".migrate.lock";
 const MIGRATING: &str = ".migrating";
 const SUFFIX: &str = "migrated";
@@ -72,6 +74,52 @@ impl Store {
         }
 
         Ok(moved)
+    }
+
+    /// Replaces `archived` with `finalized` in each `session.json` that holds it. Returns the sessions it changed.
+    pub fn migrate_archived(&self) -> Result<Vec<SessionRef>, StoreError> {
+        let all = SessionFilter {
+            include_finalized: true,
+            ..SessionFilter::default()
+        };
+
+        let mut changed = Vec::new();
+
+        for entry in self.list_sessions(&all)? {
+            let holds_archived = entry
+                .data
+                .as_ref()
+                .and_then(Value::as_object)
+                .is_some_and(|data| data.contains_key(ARCHIVED));
+
+            if !holds_archived {
+                continue;
+            }
+
+            let s = SessionRef::new(&entry.org, &entry.repo, &entry.branch, &entry.session)?;
+            let dir = self.checked_dir(&s)?;
+            let _lock = self.lock(&s)?;
+
+            files::rewrite(&dir, SESSION_FILE, |current| {
+                let mut data = current
+                    .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+                    .and_then(|value| value.as_object().cloned())
+                    .ok_or_else(|| StoreError::BadJson(format!("{s} has no {SESSION_FILE}")))?;
+
+                if let Some(archived) = data.remove(ARCHIVED) {
+                    data.entry(FINALIZED).or_insert(archived);
+                }
+
+                let text = serde_json::to_string_pretty(&data)
+                    .map_err(|e| StoreError::BadJson(e.to_string()))?;
+
+                Ok(format!("{text}\n"))
+            })?;
+
+            changed.push(s);
+        }
+
+        Ok(changed)
     }
 }
 
@@ -302,6 +350,52 @@ mod tests {
             .join("o/r/sessions/odd/session-20261104-0912-migrated")
             .join(SESSION_FILE);
         assert_eq!(fs::read_to_string(file).unwrap(), "{ broken");
+    }
+
+    /// Writes a session of the current layout with `data` in its `session.json`.
+    fn branch_session(store: &Store, id: &str, data: Value) -> SessionRef {
+        let s = SessionRef::new("o", "r", "fix", id).unwrap();
+        let dir = store
+            .root()
+            .join("o/r")
+            .join(SESSIONS_DIR)
+            .join("fix")
+            .join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(SESSION_FILE), data.to_string()).unwrap();
+        s
+    }
+
+    fn data_of(store: &Store, s: &SessionRef) -> Value {
+        serde_json::from_str(&store.read_file(s, SESSION_FILE).unwrap().content).unwrap()
+    }
+
+    #[test]
+    fn replaces_archived_with_finalized() {
+        let (_root, store) = store();
+        let done = branch_session(
+            &store,
+            "session-1",
+            json!({ "stage": "done", "archived": true, "updated": "2026-10-15T14:02:11Z" }),
+        );
+        let live = branch_session(&store, "review-1", json!({ "archived": false }));
+        let new = branch_session(&store, "walk-1", json!({ "finalized": false }));
+
+        let changed = store.migrate_archived().unwrap();
+
+        assert_eq!(changed, [live.clone(), done.clone()]);
+        assert_eq!(
+            data_of(&store, &done),
+            json!({ "stage": "done", "finalized": true, "updated": "2026-10-15T14:02:11Z" })
+        );
+        assert_eq!(data_of(&store, &live), json!({ "finalized": false }));
+        assert_eq!(data_of(&store, &new), json!({ "finalized": false }));
+
+        assert!(store.migrate_archived().unwrap().is_empty());
+
+        let listed = store.list_sessions(&SessionFilter::default()).unwrap();
+        let names: Vec<&str> = listed.iter().map(|e| e.session.as_str()).collect();
+        assert_eq!(names, ["review-1", "walk-1"]);
     }
 
     #[test]

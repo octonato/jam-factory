@@ -309,7 +309,6 @@
   }
 
   .icon:hover { color: var(--accent); }
-  .icon[data-action="archive"]:hover { color: var(--critical); }
 
   .row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row .id { font-weight: 600; }
@@ -979,7 +978,6 @@
     <div class="buttons">
       <button value="cancel" id="modal-cancel">Cancel</button>
       <button value="ok" id="modal-ok">OK</button>
-      <button value="commit" id="modal-commit" hidden>Commit and archive</button>
     </div>
   </form>
 </dialog>
@@ -1088,7 +1086,6 @@ const RIGHT_MIN = 300
 
 const ACTION_ICONS = {
   github: '<path fill="currentColor" stroke="none" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/>',
-  archive: '<rect x="2" y="2.5" width="12" height="3" rx=".5"/><path d="M3 5.5v8h10v-8M6.5 8h3"/>',
 }
 // The icons of the session mark and the notification bell.
 const MARK_ICONS = {
@@ -1097,10 +1094,6 @@ const MARK_ICONS = {
 }
 // The label of each state of a session mark.
 const SESSION_STATES = { ongoing: 'ongoing', waiting: 'needs you', blocked: 'blocked', done: 'done' }
-// The icons of the session strip.
-const STRIP_ACTIONS = [
-  { action: 'archive', title: 'Archive (a)', icon: ACTION_ICONS.archive },
-]
 // The hover text of the GitHub link.
 const GITHUB_TITLE = 'Open on GitHub (o)'
 // The hover text of the green reviewed chip.
@@ -1170,7 +1163,6 @@ const SHORTCUTS = [
       { keys: ['⌘S'], text: 'Save the edited file' },
       { keys: ['Esc'], text: 'Save the edited file and stop editing' },
       { keys: ['s'], text: "Post the round's comment on the PR" },
-      { keys: ['a'], text: 'Archive the session' },
       { keys: ['o'], text: 'Open on GitHub' },
     ],
   },
@@ -1243,7 +1235,7 @@ let prFilter = ''
 let prPageFilter = ''
 // The watched PRs with new commits or comments, each as `{ repo, number, worktree, head }`.
 let notifications = []
-// The watched PRs with submitted reviews, including archived sessions, each as `{ repo, number, worktree }`.
+// The watched PRs with submitted reviews, including finalized sessions, each as `{ repo, number, worktree }`.
 let reviewedPrs = []
 let pendingDiffs = []
 
@@ -1448,13 +1440,13 @@ async function loadSessions() {
   const sessions = []
   const problems = []
 
-  for (const { org, repo, branch, session: id, category, data, committable, error } of entries) {
+  for (const { org, repo, branch, session: id, category, data, error } of entries) {
     if (error !== undefined) {
       problems.push(`${org}/${repo}/${branch}/${id}: ${error}`)
       continue
     }
 
-    sessions.push({ ...data, org, repo, branch, id, category, committable: committable === true, dir: `api/file/${org}/${repo}/${branch}/${id}/` })
+    sessions.push({ ...data, org, repo, branch, id, category, dir: `api/file/${org}/${repo}/${branch}/${id}/` })
   }
   return { sessions, problems }
 }
@@ -1856,14 +1848,6 @@ function lessonProgress(session) {
   return `${done}/${planned}`
 }
 
-// Returns one icon button per entry of `actions`.
-function actionButtons(actions) {
-  return actions.map(({ action, title, icon }) => `
-    <button type="button" class="icon" data-action="${action}" title="${title}">
-      <svg viewBox="0 0 16 16" aria-hidden="true">${icon}</svg>
-    </button>`).join('')
-}
-
 // Returns the GitHub icon link to `url`, which opens in a new tab.
 function githubLinkHtml(url) {
   return `
@@ -1875,17 +1859,6 @@ function githubLinkHtml(url) {
 // Opens `url` in a new tab.
 function openGithub(url) {
   window.open(url, '_blank', 'noopener')
-}
-
-function onCardAction(event) {
-  const button = event.target.closest('button[data-action]')
-  if (button?.dataset.action !== 'archive') return
-
-  const dir = button.closest('[data-dir]')?.dataset.dir
-  const session = state.sessions.find((s) => s.dir === dir)
-  if (!session) return
-
-  archiveSession(session)
 }
 
 // Returns the lowercased words of `query`.
@@ -2091,7 +2064,6 @@ function buildWorktreePage(path, item) {
   if (item === null) return
 
   resizeSessionPage(page)
-  $('session-card').addEventListener('click', onCardAction)
   $('timeline').addEventListener('click', onTimelineClick)
   $('splitter').addEventListener('pointerdown', onSplitterDown)
   $('viewer-head').addEventListener('click', onViewerHeadClick)
@@ -3535,7 +3507,7 @@ function firstStarted(runs) {
   return times.length > 0 ? new Date(Math.min(...times)) : null
 }
 
-// Returns the session strip: the facts of `session` and its `runs` as pills, then the archive button.
+// Returns the session strip: the facts of `session` and its `runs` as pills.
 function sessionStripHtml(session, runs) {
   const stage = session.stage === 'blocked' ? `blocked at ${phaseStage(session) ?? 'unknown'}` : session.stage ?? 'unknown'
   const flow = sessionFlow(session)
@@ -3545,6 +3517,7 @@ function sessionStripHtml(session, runs) {
 
   if (sessionRound(session) > 0) facts.push(`round ${sessionRound(session)}`)
   if (session.lastRound === true) facts.push('last round')
+  if (session.finalized === true) facts.push('finalized')
 
   const counts = { deferred: 0, issued: 0, ...session.counts }
   if (session.stage === 'done' && counts.deferred > counts.issued) {
@@ -3560,7 +3533,6 @@ function sessionStripHtml(session, runs) {
   return `
     <div class="facts" data-dir="${escape(session.dir)}">
       ${facts.map((fact) => `<span class="pill">${escape(fact)}</span>`).join('')}
-      <span class="actions">${actionButtons(STRIP_ACTIONS)}</span>
     </div>`
 }
 
@@ -3798,20 +3770,6 @@ async function ask(message) {
   return (await openModal(message, true)) === 'ok'
 }
 
-// Shows the archive choices for `session` in the modal, and resolves with 'commit', 'archive' or null.
-async function askArchive(session) {
-  $('modal-commit').hidden = false
-  $('modal-ok').textContent = 'Archive only'
-
-  const message = `Archive ${sessionName(session)}? The dashboard will no longer list it. Commit and archive also commits its Markdown files to the repo's spec folder.`
-  const answer = await openModal(message, true)
-  $('modal-commit').hidden = true
-  $('modal-ok').textContent = 'OK'
-
-  if (answer === 'commit') return 'commit'
-  return answer === 'ok' ? 'archive' : null
-}
-
 async function tell(message) {
   await openModal(message, false)
 }
@@ -3953,35 +3911,6 @@ function confirmDiscard(leave, stay = () => {}) {
 function routeShows(route, file) {
   const session = route.kind === 'session' ? state.sessions.find((s) => sessionHref(s) === sessionHref(route)) : undefined
   return session !== undefined && file.key === session.dir + (route.path ?? file.path)
-}
-
-// Archives `session` once the user confirms, or commits its Markdown files and archives it when the user picks that.
-// Then shows its worktree page, or the home page when it has no worktree.
-async function archiveSession(session) {
-  const name = sessionName(session)
-  let choice = null
-  if (session.committable) choice = await askArchive(session)
-  else if (await ask(`Archive ${name}? The dashboard will no longer list it.`)) choice = 'archive'
-  if (choice === null) return
-
-  const commit = choice === 'commit'
-  const action = commit ? 'commit and archive' : 'archive'
-  const url = commit ? `api/archive/${sessionPath(session)}/commit` : `api/archive/${sessionPath(session)}`
-
-  try {
-    const res = await fetch(url, { method: 'POST' })
-    const status = `${res.status} ${res.statusText}`
-    if (!res.ok) throw new Error(commit ? (await res.text()).trim() || status : status)
-  } catch (err) {
-    await tell(`Could not ${action} ${name}: ${err.message}`)
-    return
-  }
-
-  state.sessions = state.sessions.filter((entry) => entry.dir !== session.dir)
-  const path = sessionWorktree(session)
-  location.hash = path === null ? '#/' : worktreeHash(path)
-
-  poll()
 }
 
 // Opens `file` of the worktree of `session` in `tool`, at `line` when given.
@@ -4303,11 +4232,6 @@ function sessionKey(key, session) {
   }
 
   if (key === 'ArrowDown' || key === 'ArrowUp') return moveNode(session, key === 'ArrowDown' ? 1 : -1)
-
-  if (key === 'a') {
-    archiveSession(session)
-    return true
-  }
 
   if (key === SUBMIT_KEY) {
     if (sessionView.submit === null) return false

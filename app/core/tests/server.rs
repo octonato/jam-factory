@@ -30,7 +30,7 @@ use jam_factory_store::name::check_path;
 use jam_factory_store::sessions::SESSION_FILE;
 use jam_factory_store::{Category, FileRead, SessionEntry, SessionRef, StoreError};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 /// The content of a fake file and the number of times it was written.
 #[derive(Default)]
@@ -92,7 +92,7 @@ impl Store for FakeStore {
 
         let mut entries: Vec<SessionEntry> = sessions
             .iter()
-            .filter_map(|(s, files)| entry(s, &files.get(SESSION_FILE)?.content))
+            .filter_map(|(s, files)| Some(entry(s, &files.get(SESSION_FILE)?.content)))
             .collect();
         entries.sort_by(|a, b| (&a.org, &a.repo, &a.session).cmp(&(&b.org, &b.repo, &b.session)));
 
@@ -158,32 +158,16 @@ impl Store for FakeStore {
     ) -> Result<String, StoreError> {
         unreachable!("creates no file")
     }
-
-    fn archive_session(&self, s: &SessionRef) -> Result<(), StoreError> {
-        self.check()?;
-
-        let text = self
-            .read(s, SESSION_FILE)
-            .ok_or_else(|| not_found(s, SESSION_FILE))?;
-        let mut session: Map<String, Value> =
-            serde_json::from_str(&text).map_err(|e| StoreError::BadJson(e.to_string()))?;
-
-        session.insert("archived".to_string(), Value::Bool(true));
-        self.write(s, SESSION_FILE, &Value::Object(session).to_string());
-
-        Ok(())
-    }
 }
 
-/// The list entry of the session `s` with the `session.json` text `text`, or `None` when it is archived.
-fn entry(s: &SessionRef, text: &str) -> Option<SessionEntry> {
+/// The list entry of the session `s` with the `session.json` text `text`.
+fn entry(s: &SessionRef, text: &str) -> SessionEntry {
     let (data, error) = match serde_json::from_str::<Value>(text) {
-        Ok(data) if data["archived"] == true => return None,
         Ok(data) => (Some(data), None),
         Err(e) => (None, Some(e.to_string())),
     };
 
-    Some(SessionEntry {
+    SessionEntry {
         org: s.org().to_string(),
         repo: s.repo().to_string(),
         branch: s.branch().to_string(),
@@ -191,7 +175,7 @@ fn entry(s: &SessionRef, text: &str) -> Option<SessionEntry> {
         category: Category::of(s.session()).unwrap_or(Category::Session),
         data,
         error,
-    })
+    }
 }
 
 fn not_found(s: &SessionRef, path: &str) -> StoreError {
@@ -246,26 +230,10 @@ fn fixture() -> Fixture {
     Fixture { server, store }
 }
 
-const SESSION: &str = r#"{"id":"a","stage":"done","archived":false}"#;
+const SESSION: &str = r#"{"id":"a","stage":"done","finalized":false}"#;
 
 fn session_a() -> SessionRef {
     session("o", "stack", "a")
-}
-
-/// A repo list with no main checkouts, where `o/stack` has the spec folder `specs`.
-struct SpecRepos;
-
-impl RepoList for SpecRepos {
-    fn paths(&self) -> Result<Vec<PathBuf>, String> {
-        Ok(Vec::new())
-    }
-
-    fn spec_dirs(&self) -> Result<BTreeMap<String, String>, String> {
-        Ok(BTreeMap::from([(
-            "o/stack".to_string(),
-            "specs".to_string(),
-        )]))
-    }
 }
 
 /// A fixture whose store holds the session `o/stack/a`.
@@ -461,7 +429,7 @@ fn sessions_route_returns_the_entries() {
     f.store.write(
         &session("o", "stack", "old"),
         SESSION_FILE,
-        r#"{"archived":true}"#,
+        r#"{"finalized":true}"#,
     );
 
     let reply = get(f.port(), "/api/sessions");
@@ -478,59 +446,17 @@ fn sessions_route_returns_the_entries() {
             {
                 "org": "o", "repo": "stack", "branch": "main", "session": "a", "category": "session",
                 "data": serde_json::from_str::<Value>(SESSION).unwrap(),
-                "committable": false,
+            },
+            {
+                "org": "o", "repo": "stack", "branch": "main", "session": "old", "category": "session",
+                "data": { "finalized": true },
             },
             {
                 "org": "p", "repo": "web", "branch": "main", "session": "b", "category": "session",
                 "error": error,
-                "committable": false,
             },
         ] })
     );
-}
-
-#[test]
-fn sessions_route_flags_committable_sessions() {
-    let store = Arc::new(FakeStore::default());
-    store.write(&session_a(), SESSION_FILE, SESSION);
-    store.write(
-        &session("o", "stack", "b"),
-        SESSION_FILE,
-        r#"{"flow":"walk"}"#,
-    );
-    store.write(
-        &session("p", "web", "c"),
-        SESSION_FILE,
-        r#"{"flow":"build"}"#,
-    );
-    let server = start(store, Arc::new(SpecRepos), 0).unwrap();
-
-    let reply = get(server.port(), "/api/sessions");
-
-    assert_eq!(reply.status, 200);
-
-    let flags: Vec<Value> = reply.json()["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|session| session["committable"].clone())
-        .collect();
-    assert_eq!(flags, [json!(true), json!(false), json!(false)]);
-}
-
-#[test]
-fn commit_route_refuses_a_repo_without_a_spec_folder() {
-    let f = session_fixture();
-
-    let reply = post(f.port(), "/api/archive/o/stack/main/a/commit");
-
-    assert_eq!(reply.status, 409);
-    assert_eq!(
-        reply.header("Content-Type"),
-        Some("text/plain; charset=utf-8")
-    );
-    assert!(reply.text().contains("specDir"), "{}", reply.text());
-    assert_eq!(f.session_json(), SESSION);
 }
 
 #[test]
@@ -669,75 +595,6 @@ fn odd_names_round_trip() {
     );
     assert_eq!(file.status, 200);
     assert_eq!(file.text(), "hi");
-
-    let archived = post(f.port(), "/api/archive/caf%C3%A9/a%20b%25c/main/s%201");
-    assert_eq!(archived.status, 204);
-    assert_eq!(
-        f.store.read(&odd, SESSION_FILE).unwrap(),
-        r#"{"id":"s 1","archived":true}"#
-    );
-}
-
-#[test]
-fn archive_route_archives() {
-    let f = session_fixture();
-
-    let reply = post(f.port(), "/api/archive/o/stack/main/a");
-
-    assert_eq!(reply.status, 204);
-    assert!(reply.body.is_empty());
-    assert_eq!(
-        f.session_json(),
-        r#"{"id":"a","stage":"done","archived":true}"#
-    );
-
-    let sessions = get(f.port(), "/api/sessions").json();
-    assert_eq!(sessions, json!({ "sessions": [] }));
-}
-
-#[test]
-fn archive_accepts_same_origin() {
-    let f = session_fixture();
-    let origin = format!("http://127.0.0.1:{}", f.port());
-
-    let reply = request(
-        f.port(),
-        "POST",
-        "/api/archive/o/stack/main/a",
-        &[("Origin", &origin)],
-    );
-
-    assert_eq!(reply.status, 204);
-}
-
-#[test]
-fn archive_rejects_bad_names() {
-    let f = session_fixture();
-
-    for target in [
-        "/api/archive/o/%2e%2e/main/a",
-        "/api/archive/o/stack/main/..",
-        "/api/archive/o/stack/main/.",
-        "/api/archive/o/stack/main/a%2F..%2Fa",
-        "/api/archive/o/stack/main/a%5Cb",
-        "/api/archive/o//main/a",
-        "/api/archive/o/%FF/main/a",
-    ] {
-        let reply = post(f.port(), target);
-
-        assert_eq!(reply.status, 404, "{target}");
-        assert_eq!(f.session_json(), SESSION, "{target}");
-    }
-}
-
-#[test]
-fn archive_rejects_extra_segments() {
-    let f = session_fixture();
-
-    let reply = post(f.port(), "/api/archive/o/stack/main/a/extra");
-
-    assert_eq!(reply.status, 404);
-    assert_eq!(f.session_json(), SESSION);
 }
 
 #[test]
@@ -759,14 +616,9 @@ fn unknown_session_is_404() {
         assert_eq!(reply.status, 404, "{target}");
     }
 
-    for target in [
-        "/api/archive/o/stack/main/nope",
-        "/api/open/zed/o/stack/main/nope",
-    ] {
-        let reply = post(f.port(), target);
+    let reply = post(f.port(), "/api/open/zed/o/stack/main/nope");
 
-        assert_eq!(reply.status, 404, "{target}");
-    }
+    assert_eq!(reply.status, 404);
 }
 
 #[test]
@@ -779,8 +631,6 @@ fn store_failure_is_500_with_the_message() {
         ("GET", "/api/sessions"),
         ("GET", "/api/files/o/stack/main/a"),
         ("GET", "/api/file/o/stack/main/a/session.json"),
-        ("POST", "/api/archive/o/stack/main/a"),
-        ("POST", "/api/archive/o/stack/main/a/commit"),
         ("POST", "/api/open/zed/o/stack/main/a"),
     ] {
         let reply = request(f.port(), method, target, &[]);
@@ -791,20 +641,8 @@ fn store_failure_is_500_with_the_message() {
 }
 
 #[test]
-fn archive_bad_json_is_500() {
-    let f = session_fixture();
-    f.store.write(&session_a(), SESSION_FILE, "not json");
-
-    let reply = post(f.port(), "/api/archive/o/stack/main/a");
-
-    assert_eq!(reply.status, 500);
-    assert!(!reply.body.is_empty());
-    assert_eq!(f.session_json(), "not json");
-}
-
-#[test]
 fn foreign_host_is_403() {
-    let f = session_fixture();
+    let f = spec_fixture();
 
     for host in [
         format!("evil.example:{}", f.port()),
@@ -815,65 +653,66 @@ fn foreign_host_is_403() {
 
         let sessions = send(f.port(), "GET", "/api/sessions", &headers);
         let dashboard = send(f.port(), "GET", "/dashboard.html", &headers);
-        let archive = send(f.port(), "POST", "/api/archive/o/stack/main/a", &headers);
+        let write = send_body(
+            f.port(),
+            "PUT",
+            SPEC,
+            &[("Host", host.as_str()), ("If-Match", "\"v1\"")],
+            "new",
+        );
 
         assert_eq!(sessions.status, 403, "{host}");
         assert_eq!(dashboard.status, 403, "{host}");
-        assert_eq!(archive.status, 403, "{host}");
-        assert_eq!(f.session_json(), SESSION, "{host}");
+        assert_eq!(write.status, 403, "{host}");
+        assert_eq!(f.spec(), "old", "{host}");
     }
 }
 
 #[test]
 fn missing_host_is_403() {
-    let f = session_fixture();
+    let f = spec_fixture();
 
     let get = send(f.port(), "GET", "/api/sessions", &[]);
-    let post = send(f.port(), "POST", "/api/archive/o/stack/main/a", &[]);
+    let write = send_body(f.port(), "PUT", SPEC, &[("If-Match", "\"v1\"")], "new");
 
     assert_eq!(get.status, 403);
-    assert_eq!(post.status, 403);
-    assert_eq!(f.session_json(), SESSION);
+    assert_eq!(write.status, 403);
+    assert_eq!(f.spec(), "old");
 }
 
 #[test]
 fn foreign_origin_post_is_403() {
     let f = session_fixture();
 
-    for target in [
-        "/api/archive/o/stack/main/a",
-        "/api/archive/o/stack/main/a/commit",
+    let reply = request(
+        f.port(),
+        "POST",
         "/api/open/zed/o/stack/main/a",
-    ] {
-        let reply = request(
-            f.port(),
-            "POST",
-            target,
-            &[("Origin", "http://evil.example")],
-        );
+        &[("Origin", "http://evil.example")],
+    );
 
-        assert_eq!(reply.status, 403, "{target}");
-        assert_eq!(f.session_json(), SESSION, "{target}");
-    }
+    assert_eq!(reply.status, 403);
+    assert_eq!(f.session_json(), SESSION);
 }
 
 #[test]
 fn local_hosts_are_served() {
     for name in ["localhost", "127.0.0.1"] {
-        let f = session_fixture();
+        let f = spec_fixture();
         let host = format!("{name}:{}", f.port());
         let origin = format!("http://{host}");
 
         let get = send(f.port(), "GET", "/api/sessions", &[("Host", &host)]);
-        let post = send(
+        let write = send_body(
             f.port(),
-            "POST",
-            "/api/archive/o/stack/main/a",
-            &[("Host", &host), ("Origin", &origin)],
+            "PUT",
+            SPEC,
+            &[("Host", &host), ("Origin", &origin), ("If-Match", "\"v1\"")],
+            "new",
         );
 
         assert_eq!(get.status, 200, "{host}");
-        assert_eq!(post.status, 204, "{host}");
+        assert_eq!(write.status, 200, "{host}");
     }
 }
 
@@ -929,7 +768,11 @@ fn wrong_method_is_405() {
 fn post_elsewhere_is_404() {
     let f = session_fixture();
 
-    for target in ["/api/sessions", "/dashboard.html", "/archive/stack/a"] {
+    for target in [
+        "/api/sessions",
+        "/dashboard.html",
+        "/api/archive/o/stack/main/a",
+    ] {
         let reply = post(f.port(), target);
 
         assert_eq!(reply.status, 404, "{target}");
@@ -1078,7 +921,6 @@ fn put_elsewhere_is_404() {
         "/api/sessions",
         "/api/files/o/stack/main/a",
         "/api/file/o/stack/main/a",
-        "/api/archive/o/stack/main/a",
         "/dashboard.html",
     ] {
         let reply = put(f.port(), target, &[("If-Match", "\"v1\"")], "new");
