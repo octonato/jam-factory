@@ -1090,7 +1090,7 @@ test('the shortcuts dialog lists every page key', () => {
 
   const expected = [
     ['Worktree page', [github, '⌘S']],
-    ['Session item', [github, submit, 'a', 'w']],
+    ['Session item', [github, submit, 'w']],
     ['PRs page', [github, 'Enter', '/']],
     ['PR page', [github]],
   ]
@@ -1103,7 +1103,7 @@ test('the shortcuts dialog lists no removed key', () => {
   const app = dashboard()
   const keys = plain(app.run('SHORTCUTS')).flatMap((section) => section.rows.flatMap((row) => row.keys))
 
-  for (const key of ['g', 'e', 'i', 't', 'r', 'u', 'c', 'b', 'd', 'x', '⌘T', '⌘G', '⌘N', '⌘0', '⇧⌘G', '⌘Enter']) {
+  for (const key of ['a', 'g', 'e', 'i', 't', 'r', 'u', 'c', 'b', 'd', 'x', '⌘T', '⌘G', '⌘N', '⌘0', '⇧⌘G', '⌘Enter']) {
     assert.ok(!keys.includes(key), `the shortcuts list ${key}`)
   }
   assert.ok(!plain(app.run('SHORTCUTS')).some((section) => section.title === 'Standalone window'))
