@@ -71,6 +71,7 @@ A file of a session is written `factory:{org}/{repo}/{branch}/{session}/{path}`.
   tasks.md
   decisions.md
   deferred.md
+  pr.md                        # the PR draft, when the branch goes through a PR
   runs.jsonl
   journal.json                 # the session's journal block state; only the journal tools write it
   feedback-pending.md          # only while staging a feedback import
@@ -90,7 +91,7 @@ A file of a session is written `factory:{org}/{repo}/{branch}/{session}/{path}`.
 
 Without `--fix`, a review session writes only `session.json`, `request.md`, `runs.jsonl` and the round folders. Its round folders add `submit.md`, the PR comment, and `submitted.md` once Jam Board posts it. With `--fix`, a round holds `triage.md` instead, and the session adds `tasks.md`, `decisions.md` and `deferred.md`. `skills/review/submit.md` defines its format.
 
-A vibe session writes only `session.json`, `request.md`, `tasks.md` and `runs.jsonl`, until `$jam:review` or `$jam:feedback` adds a round.
+A vibe session writes only `session.json`, `request.md`, `tasks.md` and `runs.jsonl`, until `$jam:review` or `$jam:feedback` adds a round, or `$jam:finalize-session` adds `pr.md`.
 
 A walk session writes only the files `skills/walk-through/state.md` lists.
 
@@ -206,15 +207,33 @@ A vibe session holds one task, `T1`, with the source `request`. Its text points 
 - location: {path:line, as the report gave it}
 - issue: {URL | none}
 - reviewed: yes
+- reason: {text}
 
 {The problem, as the report stated it.}
 
 **Suggested fix:** {as the report gave it}
 ```
 
-The line `- reviewed: yes` is optional. `$jam:finalize-session` adds it when I keep the entry or open an issue for it.
+The lines `- reviewed: yes` and `- reason:` are optional. `$jam:finalize-session` adds both when I keep the entry or open an issue for it. `- reason:` holds why I kept the entry deferred or turned it into an issue.
 
 An entry or task ID is never reused, including after `$jam:finalize-session` removes the entry.
+
+## pr.md
+
+```markdown
+# PR: {id}
+
+- title: {title}
+
+## Description
+
+{description}
+```
+
+- The title is one line.
+- The description is everything after the `## Description` line and one blank line, to the end of the file.
+- `$jam:take` writes it at **Done**. `$jam:finalize-session` reuses it or writes it again.
+- `commit_session` never commits it.
 
 ## round-N/triage.md
 

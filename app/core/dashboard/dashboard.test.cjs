@@ -1870,6 +1870,89 @@ test('a post without a record shows the reply as is', async () => {
   assert.deepEqual(app.context.messages, [posted])
 })
 
+test('postedReviewUrl gives the https URL of a 200 reply, or null', () => {
+  const app = dashboard()
+  const url = 'https://github.com/o/r/pull/42#pullrequestreview-7'
+  const posted = (status, body) => app.run(`postedReviewUrl(${status}, ${JSON.stringify(body)})`)
+
+  assert.equal(posted(200, JSON.stringify({ url, posted: '2026-12-05T18:02:11Z' })), url)
+  assert.equal(posted(200, JSON.stringify({ url: 'http://github.com/o/r/pull/42' })), null)
+  assert.equal(posted(200, JSON.stringify({ url: 'javascript:alert(1)' })), null)
+  assert.equal(posted(200, JSON.stringify({ url: 42 })), null)
+  assert.equal(posted(200, JSON.stringify({})), null)
+  assert.equal(posted(200, 'null'), null)
+  assert.equal(posted(200, 'not json'), null)
+  assert.equal(posted(201, JSON.stringify({ url })), null)
+  assert.equal(posted(500, JSON.stringify({ url })), null)
+})
+
+// Makes `window.open` of `app` return a tab that records its location and whether it closed.
+function blankTab(app) {
+  const tab = { opener: app.window, location: null, closed: false, close() { this.closed = true } }
+  app.window.open = function (...args) {
+    this.opened.push(args)
+    return tab
+  }
+  return tab
+}
+
+test('Submit opens a tab on confirm and points it at the posted review', async () => {
+  const { app } = await submitApp()
+  const tab = blankTab(app)
+
+  clickSubmit(app)
+  closeModal(app, 'cancel')
+  await settle()
+  assert.deepEqual(app.window.opened, [])
+
+  clickSubmit(app)
+  closeModal(app, 'ok')
+  await settle()
+  assert.deepEqual(plain(app.window.opened), [['', '_blank']])
+  assert.equal(tab.opener, null)
+  assert.equal(tab.location, 'https://github.com/o/r/pull/42#pullrequestreview-7')
+  assert.equal(tab.closed, false)
+  assert.deepEqual(app.context.messages, [])
+})
+
+test('Submit closes the tab when the post fails or names no https URL', async () => {
+  const posted = 'Posted https://github.com/o/r/pull/42#pullrequestreview-7, but could not write submitted.md: disk full'
+  const cases = [
+    [() => response('Round 1 was already posted', false, { status: 409 }), ["Could not post round 1's comment: Round 1 was already posted"]],
+    [() => response(posted, false, { status: 500 }), [posted]],
+    [() => response(JSON.stringify({ url: 'http://github.com/o/r/pull/42' })), []],
+    [() => response('not json'), []],
+  ]
+
+  for (const [reply, messages] of cases) {
+    const { app, posts } = await submitApp({ reply })
+    const tab = blankTab(app)
+
+    clickSubmit(app)
+    closeModal(app, 'ok')
+    await settle()
+    assert.deepEqual(posts, [submitUrl])
+    assert.equal(tab.closed, true)
+    assert.equal(tab.location, null)
+    assert.deepEqual(app.context.messages, messages)
+  }
+})
+
+test('a blocked tab leaves Submit posting as before', async () => {
+  const { app, posts } = await submitApp()
+  app.window.open = function (...args) {
+    this.opened.push(args)
+    return null
+  }
+
+  clickSubmit(app)
+  closeModal(app, 'ok')
+  await settle()
+  assert.deepEqual(plain(app.window.opened), [['', '_blank']])
+  assert.deepEqual(posts, [submitUrl])
+  assert.deepEqual(app.context.messages, [])
+})
+
 test('s posts only while Submit shows', async () => {
   const { app } = await submitApp()
   assert.ok(press(app, 's'))
@@ -3780,6 +3863,172 @@ test('the worktree card shows the cached PR until the fresh list lands', async (
 
   const failed = await prsApp(prRepos(), prsJson([], 'offline'), worktreeHashOf(fixLogin.path), prsJson(stale))
   assert.match(worktreeCardText(failed), /CI running · approved/)
+})
+
+// Returns a `pr.md` text with `title` and `description`.
+const prDraftText = (title = 'feat: open the PR form', description = 'Adds an **Open PR** button.\n') =>
+  `# PR: s1\n\n- title: ${title}\n\n## Description\n\n${description}`
+
+// The PR form of `prDraftText()` from `main` to the branch of `fixLogin`.
+const prFormUrl = 'https://github.com/acme/foo/compare/main...alice%2Ffix-login?expand=1&title=feat%3A%20open%20the%20PR%20form&body=Adds%20an%20**Open%20PR**%20button.'
+
+test('parsePrDraft reads the title and the description', () => {
+  const app = dashboard()
+  const parse = (text) => plain(app.run(`parsePrDraft(${JSON.stringify(text)})`))
+
+  assert.deepEqual(parse(prDraftText()), { title: 'feat: open the PR form', description: 'Adds an **Open PR** button.' })
+  assert.deepEqual(parse('- title: T\r\n\r\n## Description\r\n\r\nBody\r\n'), { title: 'T', description: 'Body' })
+
+  assert.equal(parse('# PR: s1\n\n## Description\n\nAdds a button.\n'), null)
+  assert.equal(parse('# PR: s1\n\n## Description\n\n- title: feat: too late\n'), null)
+  assert.equal(parse('# PR: s1\n\n- title: feat: open the PR form\n\nAdds a button.\n'), null)
+  assert.equal(parse(''), null)
+
+  const description = '## What\n\n- Adds the `Open PR` button.\n- Opens [GitHub](https://github.com).\n\n```js\nopenGithub(url)\n```\n\n## Description\n\nKept.'
+  assert.deepEqual(parse(prDraftText('fix: one  two', `${description}\n`)), { title: 'fix: one  two', description })
+})
+
+test('prDraftUrl fills the compare page of the repo on GitHub, or gives null without a base or a branch', () => {
+  const app = dashboard()
+  const url = (repo, base, branch, draft) => app.run(`prDraftUrl(${JSON.stringify(repo)}, ${JSON.stringify(base)}, ${JSON.stringify(branch)}, ${JSON.stringify(draft)})`)
+  const repo = { org: 'o', repo: 'r', path: mainPath }
+  const draft = { title: 'fix: a & b #1', description: 'Line one\nLine two' }
+
+  assert.equal(
+    url(repo, 'main', 'octonato/fix a#1', draft),
+    'https://github.com/o/r/compare/main...octonato%2Ffix%20a%231?expand=1&title=fix%3A%20a%20%26%20b%20%231&body=Line%20one%0ALine%20two',
+  )
+  assert.equal(url({ ...repo, github: 'Acme/R' }, 'main', 'fix', draft).split('?')[0], 'https://github.com/Acme/R/compare/main...fix')
+
+  for (const [base, branch] of [[null, 'fix'], [undefined, 'fix'], ['', 'fix'], ['main', null], ['main', '']]) {
+    assert.equal(url(repo, base, branch, draft), null, `${base} ${branch}`)
+  }
+})
+
+test('showOpenPr holds only for a build or vibe session with pr.md, in a repo with PRs enabled, without a PR of its branch', () => {
+  const app = dashboard()
+  const show = (fields, repoFields = {}, files = ['session.json', 'pr.md'], hasPr = false) => {
+    app.context.args = { session: { ...session, ...fields }, repo: { org: 'o', repo: 'r', path: mainPath, ...repoFields }, files, hasPr }
+    return app.run('showOpenPr(args.session, args.repo, args.files, args.hasPr)')
+  }
+
+  assert.equal(show({}), true)
+  assert.equal(show({ flow: undefined }), true)
+  assert.equal(show({ flow: 'vibe' }), true)
+  assert.equal(show({}, { prEnabled: true }), true)
+
+  assert.equal(show({}, { prEnabled: false }), false)
+  assert.equal(show({}, {}, ['session.json']), false)
+  assert.equal(show({}, {}, undefined, true), false)
+  assert.equal(show({ flow: 'review', category: 'review', pr: 12 }), false)
+  assert.equal(show({ flow: 'walk' }), false)
+})
+
+test('worktreeHasPr holds for an open PR of the branch, or a PR of the branch in any state', () => {
+  const app = dashboard()
+  const repo = { org: 'o', repo: 'r', path: mainPath }
+  const worktree = { path: worktreePath, branch: 'feature' }
+  const has = () => app.run(`worktreeHasPr(${JSON.stringify(repo)}, ${JSON.stringify(worktree)})`)
+
+  assert.equal(has(), false)
+
+  app.run(`worktreePrUrl = { path: ${JSON.stringify(worktreePath)}, url: null }`)
+  assert.equal(has(), false)
+
+  app.run(`worktreePrUrl = { path: '/elsewhere', url: 'https://github.com/o/r/pull/3' }`)
+  assert.equal(has(), false)
+
+  app.run(`worktreePrUrl = { path: ${JSON.stringify(worktreePath)}, url: 'https://github.com/o/r/pull/3' }`)
+  assert.equal(has(), true)
+
+  app.run('worktreePrUrl = null')
+  app.run(`worktreePrs = { path: ${JSON.stringify(mainPath)}, prs: [{ number: 7, branch: 'feature', url: 'https://github.com/o/r/pull/7' }], fresh: true }`)
+  assert.equal(has(), true)
+})
+
+// Returns `prRepos()` with `prEnabled` on `acme/foo`.
+const prEnabledRepos = (prEnabled) => {
+  const repos = prRepos()
+  repos.repos[0].prEnabled = prEnabled
+  return repos
+}
+
+// The URL of the `pr.md` of `prFormApp`'s session.
+const prDraftFileUrl = 'api/file/acme/foo/fix-login/s1/pr.md'
+
+// Returns a dashboard on `s1`, a session of `acme/foo` on the worktree `fixLogin` with `fields`, after one poll of an api
+// that answers `api/repos` with `repos`, lists `files`, serves `draft` as `pr.md`, lists `prs` as the open PRs and
+// gives `branchPr` as the PR of the branch in any state.
+async function prFormApp({ fields = {}, repos = prRepos(), files = ['session.json', 'pr.md'], draft = prDraftText(), prs = [], branchPr = null } = {}) {
+  const shown = { ...session, org: 'acme', repo: 'foo', branch: 'fix-login', id: 's1', dir: 'api/file/acme/foo/fix-login/s1/', worktree: fixLogin.path, base: 'main', ...fields }
+  const app = dashboard({
+    fetcher: (url) => {
+      if (url === 'api/repos') return response(JSON.stringify(repos))
+      if (url === 'api/sessions') return sessionsReply([sessionEntry(shown)])
+      if (url === 'api/files/acme/foo/fix-login/s1') return filesReply(files)
+      if (url === prDraftFileUrl) return response(draft)
+      if (url.startsWith('api/prs')) return prsJson(prs)()
+      if (url.startsWith('api/worktrees/pr?')) return response(JSON.stringify({ url: branchPr }))
+      return response('', false, { status: 404 })
+    },
+  })
+  app.context.location.hash = '#/acme/foo/fix-login/s1'
+  await app.run('poll()')
+  await settle()
+  return app
+}
+
+// Clicks the Open PR button of the viewer head.
+function clickOpenPr(app) {
+  const target = { closest: (selector) => (selector === 'button[data-action="open-pr"]' ? {} : null) }
+  app.elements.get('viewer-head').dispatch('click', { target })
+}
+
+test('the viewer head of a build or vibe session with pr.md offers Open PR, which opens the filled PR form in a new tab', async () => {
+  for (const fields of [{}, { flow: 'vibe' }]) {
+    const app = await prFormApp({ fields })
+
+    assert.match(viewerHead(app), /<button type="button" class="open-pr" data-action="open-pr" title="Open the PR form on GitHub">Open PR<\/button>/)
+    assert.equal(app.run('sessionView.prForm'), prFormUrl)
+
+    clickOpenPr(app)
+    assert.deepEqual(plain(app.window.opened), [[prFormUrl, '_blank', 'noopener']])
+  }
+
+  assert.match(html, /\.viewer-head \.submit,\s*\.viewer-head \.open-pr \{/)
+})
+
+test('the viewer head offers no Open PR without a parsed pr.md, with PRs disabled, with a PR of the branch, without a base, or for a review', async () => {
+  const cases = [
+    { files: ['session.json'] },
+    { draft: '# PR: s1\n\n- title: feat: no description\n' },
+    { repos: prEnabledRepos(false) },
+    { prs: prList },
+    { prs: [], branchPr: 'https://github.com/acme/foo/pull/12' },
+    { fields: { base: undefined } },
+    { fields: { flow: 'review', pr: 12 } },
+  ]
+
+  for (const options of cases) {
+    const app = await prFormApp(options)
+
+    assert.doesNotMatch(viewerHead(app), /data-action="open-pr"/, JSON.stringify(options))
+    assert.equal(app.run('sessionView.prForm'), null)
+
+    clickOpenPr(app)
+    assert.deepEqual(app.window.opened, [])
+  }
+})
+
+test('pr.md is fetched only while the viewer head can offer Open PR', async () => {
+  for (const options of [{ files: ['session.json'] }, { repos: prEnabledRepos(false) }, { fields: { flow: 'review', pr: 12 } }]) {
+    const app = await prFormApp(options)
+    assert.ok(!app.calls.includes(prDraftFileUrl), JSON.stringify(options))
+  }
+
+  const app = await prFormApp({ repos: prEnabledRepos(true) })
+  assert.ok(app.calls.includes(prDraftFileUrl))
+  assert.equal(app.run('sessionView.prForm'), prFormUrl)
 })
 
 test('a PR row holds only the GitHub link of its PR, and a worktree row holds no icon', async () => {

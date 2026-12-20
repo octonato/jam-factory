@@ -25,6 +25,8 @@ The terms of Jam Board, the Jam Board page and the workflow around them. An alia
 
 **PR setting**: The choice, set by `prEnabled` in a repo's `repos` entry, of how its branches reach the base. With `true`, the default, a branch goes through a PR. With `false`, `/jam:finalize-session` squash-merges it into the base.
 
+**PR draft**: The PR title and description the factory writes to a session's `pr.md` when the branch goes through a PR. The terminal and the Jam Board page open GitHub's new-PR form filled with it.
+
 **Deferred walk**: The step of `/jam:finalize-session` that goes through the session's deferred findings, one by one. For each one, I decide to fix it, dismiss it, keep it or open an issue for it. A kept finding is marked reviewed, and later walks skip it.
 
 ## Journal
@@ -67,7 +69,7 @@ The terms of Jam Board, the Jam Board page and the workflow around them. An alia
 
 **Viewer**: The pane right of the sidebar. It shows the file of the selected node.
 
-**Submit**: The Jam Board page action that posts a review round's PR comment on GitHub as a comment review. It records the post in `round-N/submitted.md`.
+**Submit**: The Jam Board page action that posts a review round's PR comment on GitHub as a comment review. It records the post in `round-N/submitted.md` and opens the posted review on GitHub.
 
 **Follow-up question**: A question in a review round's comment about a finding of the last posted round that the PR author neither addressed nor answered. The factory asks it once.
 

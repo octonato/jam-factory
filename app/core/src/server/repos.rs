@@ -54,6 +54,11 @@ pub trait RepoList: Send + Sync {
         Ok(BTreeMap::new())
     }
 
+    /// The `prEnabled` of each local `org/repo` in the config, or the reason they cannot be read.
+    fn pr_enabled(&self) -> Result<BTreeMap<String, bool>, String> {
+        Ok(BTreeMap::new())
+    }
+
     /// The file that keeps the watches, or `None` to keep them in memory only.
     fn watches_file(&self) -> Option<PathBuf> {
         None
@@ -125,6 +130,15 @@ impl RepoList for ConfigRepos {
             .collect())
     }
 
+    fn pr_enabled(&self) -> Result<BTreeMap<String, bool>, String> {
+        let entries = self.entries()?;
+
+        Ok(entries
+            .into_iter()
+            .map(|entry| (entry.key, entry.pr_enabled))
+            .collect())
+    }
+
     fn watches_file(&self) -> Option<PathBuf> {
         Some(self.home.join(CONFIG_DIR).join("watches.json"))
     }
@@ -179,6 +193,8 @@ pub struct Repo {
     pub repo: String,
     pub github: String,
     pub name: Option<String>,
+    #[serde(rename = "prEnabled")]
+    pub pr_enabled: bool,
     pub path: String,
     pub branch: Option<String>,
     pub error: Option<String>,
@@ -244,6 +260,7 @@ fn repo(path: &Path) -> Repo {
     Repo {
         github: format!("{org}/{repo}"),
         name: None,
+        pr_enabled: true,
         org,
         repo,
         path: path.display().to_string(),
@@ -319,13 +336,14 @@ pub fn find_main(repos: &dyn RepoList, path: &Path) -> Option<Repo> {
         .map(|main| repo(main))
 }
 
-/// The main checkouts of `repos` with their GitHub names and their names, as `{"error": null | "<config error>", "repos": [...]}`.
+/// The main checkouts of `repos` with their GitHub names, their names and their PR settings, as `{"error": null | "<config error>", "repos": [...]}`.
 pub fn repos_json(repos: &dyn RepoList) -> Value {
     let listed = repos.paths().and_then(|paths| {
         let github = repos.github_repos()?;
         let names = repos.names()?;
+        let pr_enabled = repos.pr_enabled()?;
 
-        Ok(with_config(list(&paths), &github, &names))
+        Ok(with_config(list(&paths), &github, &names, &pr_enabled))
     });
 
     match listed {
@@ -334,11 +352,12 @@ pub fn repos_json(repos: &dyn RepoList) -> Value {
     }
 }
 
-/// The repos `listed`, each with the GitHub name that `github` and the name that `names` give its local `org/repo`, if any.
+/// The repos `listed`, each with the GitHub name that `github`, the name that `names` and the PR setting that `pr_enabled` give its local `org/repo`, if any.
 fn with_config(
     mut listed: Vec<Repo>,
     github: &BTreeMap<String, String>,
     names: &BTreeMap<String, String>,
+    pr_enabled: &BTreeMap<String, bool>,
 ) -> Vec<Repo> {
     for repo in &mut listed {
         let key = format!("{}/{}", repo.org, repo.repo);
@@ -348,6 +367,7 @@ fn with_config(
         }
 
         repo.name = names.get(&key).cloned();
+        repo.pr_enabled = pr_enabled.get(&key).copied().unwrap_or(true);
     }
 
     listed
@@ -515,6 +535,7 @@ mod tests {
                 repo: "r".to_string(),
                 github: "o/r".to_string(),
                 name: None,
+                pr_enabled: true,
                 path: main.display().to_string(),
                 branch: Some("main".to_string()),
                 error: None,
@@ -637,6 +658,30 @@ mod tests {
         assert_eq!(
             repos.names(),
             Ok(BTreeMap::from([("x/y".to_string(), "Why".to_string())]))
+        );
+    }
+
+    #[test]
+    fn config_repos_maps_pr_enabled_with_its_default() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".jam-factory").join("config.json");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(
+            &config,
+            r#"{"repos": {"x/y": {"location": "/q/x/y/main", "prEnabled": false}, "a/b": {"location": "/q/a/b/main"}}}"#,
+        )
+        .unwrap();
+
+        let repos = ConfigRepos {
+            home: home.path().to_path_buf(),
+        };
+
+        assert_eq!(
+            repos.pr_enabled(),
+            Ok(BTreeMap::from([
+                ("a/b".to_string(), true),
+                ("x/y".to_string(), false),
+            ]))
         );
     }
 
@@ -771,6 +816,44 @@ mod tests {
         };
 
         assert_eq!(repos_json(&repos)["repos"][0]["name"], Value::Null);
+    }
+
+    #[test]
+    fn repos_json_lists_pr_enabled() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".jam-factory").join("config.json");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(
+            &config,
+            r#"{"repos": {"x/y": {"location": "/q/x/y/main", "prEnabled": false}, "a/b": {"location": "/q/a/b/main"}}}"#,
+        )
+        .unwrap();
+
+        let repos = ConfigRepos {
+            home: home.path().to_path_buf(),
+        };
+
+        let listed = repos_json(&repos);
+        let pr_enabled = |org: &str| {
+            let repo = listed["repos"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|repo| repo["org"] == org)
+                .unwrap();
+
+            repo["prEnabled"].clone()
+        };
+
+        assert_eq!(pr_enabled("x"), false);
+        assert_eq!(pr_enabled("a"), true);
+    }
+
+    #[test]
+    fn a_repo_without_an_entry_is_pr_enabled() {
+        let repos = FixedRepos(vec![PathBuf::from("/x/y/main")]);
+
+        assert_eq!(repos_json(&repos)["repos"][0]["prEnabled"], true);
     }
 
     #[test]

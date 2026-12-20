@@ -1,4 +1,4 @@
-description = "Finish the branch: walk through the session's deferred entries, commit its spec files and finalize the session, then write the PR description or squash-merge into the base, as the repo's prEnabled says. Never pushes."
+description = "Finish the branch: walk through the session's deferred entries, commit its spec files and finalize the session, then show the PR draft and its link, or squash-merge into the base, as the repo's prEnabled says. Never pushes."
 prompt = '''
 Activate and follow the `finalize-session` skill. Treat the following text as the arguments supplied with the invocation:
 

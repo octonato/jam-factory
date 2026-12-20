@@ -570,7 +570,7 @@ impl FactoryServer {
     }
 
     #[tool(
-        description = "Commits the session's Markdown files to `{specDir}/{date}-{branch}` on its branch. Returns the `folder`. Fails with `refused` when nothing changed, `commit_failed` when the changes were undone, and `forbidden` when the session's worktree is not a configured checkout."
+        description = "Commits the session's Markdown files, except its root `pr.md`, to `{specDir}/{date}-{branch}` on its branch. Returns the `folder`. Fails with `refused` when nothing changed, `commit_failed` when the changes were undone, and `forbidden` when the session's worktree is not a configured checkout."
     )]
     async fn commit_session(&self, Parameters(args): Parameters<SessionArgs>) -> CallToolResult {
         let home = self.home.clone();

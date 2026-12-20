@@ -31,6 +31,9 @@ use crate::sessions::{SESSION_FILE, SessionEntry};
 /// The flows whose sessions can be committed.
 const FLOWS: [&str; 2] = ["build", "vibe"];
 
+/// The session file that holds the PR draft.
+const PR_FILE: &str = "pr.md";
+
 /// Lists and reads the files of a session.
 pub trait SessionFiles {
     /// Lists the relative paths of the files in the session `s`.
@@ -123,7 +126,7 @@ pub fn folder_name(
     }
 }
 
-/// Commits the Markdown files of the session `s` to `{specDir}/{today}-{branch}` in its worktree, and gives the committed folder.
+/// Commits the Markdown files of the session `s`, except its root `pr.md`, to `{specDir}/{today}-{branch}` in its worktree, and gives the committed folder.
 pub fn commit_session(
     files: &dyn SessionFiles,
     spec_dirs: &BTreeMap<String, String>,
@@ -234,7 +237,7 @@ fn target(
     })
 }
 
-/// The paths and contents of the `.md` files of the session `s`, without dot files.
+/// The paths and contents of the `.md` files of the session `s`, without dot files and the root `pr.md`.
 fn markdown_files(
     files: &dyn SessionFiles,
     s: &SessionRef,
@@ -245,7 +248,7 @@ fn markdown_files(
 
     paths
         .into_iter()
-        .filter(|path| is_markdown(path))
+        .filter(|path| is_markdown(path) && path != PR_FILE)
         .map(|path| {
             let file = files.read_file(s, &path).map_err(failed)?;
             Ok((path, file.content))
@@ -767,6 +770,33 @@ mod tests {
             .join("specs/2026-11-27-feature/round-1/reviews/independent-review.md");
         assert_eq!(fs::read_to_string(review).unwrap(), "# Review");
 
+        assert_eq!(status(&f.worktree), "");
+    }
+
+    #[test]
+    fn skips_the_root_pr_draft() {
+        let Some(f) = fixture() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let mut store = f.build_store();
+
+        for path in ["pr.md", "round-1/pr.md"] {
+            store.files.insert(path.to_string(), "# PR".to_string());
+        }
+
+        assert_eq!(run(&store, spec_dirs()), Ok(()));
+
+        assert_eq!(
+            changes(&f.worktree),
+            strings(&[
+                "A\tspecs/2026-11-27-feature/request.md",
+                "A\tspecs/2026-11-27-feature/round-1/pr.md",
+                "A\tspecs/2026-11-27-feature/round-1/reviews/independent-review.md",
+                "A\tspecs/2026-11-27-feature/spec.md",
+            ])
+        );
+        assert!(!f.worktree.join("specs/2026-11-27-feature/pr.md").exists());
         assert_eq!(status(&f.worktree), "");
     }
 

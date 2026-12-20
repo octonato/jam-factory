@@ -813,7 +813,8 @@
   .viewer-head .warn { color: var(--critical); font-size: 0.85rem; }
   .viewer-head .posted { margin-left: auto; color: var(--muted); font-size: 0.85rem; }
 
-  .viewer-head .submit {
+  .viewer-head .submit,
+  .viewer-head .open-pr {
     margin-left: auto;
     padding: 2px 10px;
     color: var(--ink-2);
@@ -824,7 +825,8 @@
     cursor: pointer;
   }
 
-  .viewer-head .submit:hover:enabled { border-color: var(--accent); }
+  .viewer-head .submit:hover:enabled,
+  .viewer-head .open-pr:hover { border-color: var(--accent); }
   .viewer-head .submit:disabled { color: var(--muted); cursor: default; }
 
   .markdown { font-family: var(--serif); line-height: 1.55; overflow-wrap: break-word; }
@@ -929,6 +931,7 @@
   .diff-bar button,
   #modal button,
   .viewer-head .submit,
+  .viewer-head .open-pr,
   .markdown th:not(.diff *) {
     font-family: var(--sans);
     font-size: 0.75rem;
@@ -1210,7 +1213,8 @@ const cachedGithubLoads = new Set()
 let dashboardView = { el: null, tiles: '' }
 // The shown session item. `submit` is the round whose comment the viewer head offers to post, or null.
 // `posted` is the `url` and `posted` fields of the posted round whose comment the viewer shows, or null.
-let sessionView = { dir: null, card: '', timeline: '', head: '', nodes: [], selected: -1, submit: null, posted: null }
+// `prForm` is the URL of GitHub's new-PR form that the viewer head offers to open, or null.
+let sessionView = { dir: null, card: '', timeline: '', head: '', nodes: [], selected: -1, submit: null, posted: null, prForm: null }
 // The shown worktree page, where `item` is the dir of the selected session, or null without a session.
 let worktreeView = { path: null, el: null, item: null, card: '', bar: '' }
 let prsView = { path: null, el: null, card: '', list: '' }
@@ -1369,6 +1373,26 @@ async function loadSubmitted(dir, files) {
   })
   await Promise.all(reads)
   return submitted
+}
+
+// Returns the `title` and `description` of a `pr.md` text, or null when it lacks the `## Description` line or a `- title:` line before it.
+// The description is the text after the `## Description` line and one blank line, without trailing whitespace.
+function parsePrDraft(text) {
+  const heading = String(text).match(/^## Description[ \t]*$/m)
+  if (heading === null) return null
+
+  const head = heading.input.slice(0, heading.index)
+  const title = head.match(/^- title:[ \t]*(.+?)[ \t]*$/m)?.[1]
+  if (title === undefined) return null
+
+  const body = heading.input.slice(heading.index + heading[0].length)
+  return { title, description: body.replace(/^\r?\n([ \t]*\r?\n)?/, '').trimEnd() }
+}
+
+// Returns the PR draft in the `pr.md` of the session in `dir`, or null when it cannot be fetched or does not parse.
+async function loadPrDraft(dir) {
+  const text = await fetchText(encodePath(`${dir}pr.md`)).catch(() => null)
+  return text === null ? null : parsePrDraft(text)
 }
 
 // Returns the summary of a `walk.json` text and its steps with an integer `n` and a string `title`, or null when it has no `steps` array.
@@ -1936,6 +1960,15 @@ function worktreeGithubUrl(repo, worktree) {
   return `https://github.com/${encodePath(githubOwnerName(repo))}`
 }
 
+// Returns the URL of GitHub's new-PR form of `repo` from `base` to `branch`, filled with `draft`, or null without a base or a branch.
+function prDraftUrl(repo, base, branch, draft) {
+  if (!base || !branch) return null
+
+  const compare = `${encodeURIComponent(base)}...${encodeURIComponent(branch)}`
+  const query = `expand=1&title=${encodeURIComponent(draft.title)}&body=${encodeURIComponent(draft.description)}`
+  return `https://github.com/${encodePath(githubOwnerName(repo))}/compare/${compare}?${query}`
+}
+
 // Returns the open PR of `repo` on the branch of `worktree`, or undefined.
 function worktreePr(repo, worktree) {
   if (worktreePrs?.path !== repo.path) return undefined
@@ -2069,7 +2102,7 @@ function buildWorktreePage(path, item) {
   $('viewer-head').addEventListener('click', onViewerHeadClick)
   $('view').addEventListener('click', onDiffToggle)
   $('view').addEventListener('click', onCitationClick)
-  sessionView = { dir: item, card: '', timeline: '', head: '', nodes: [], selected: -1, submit: null, posted: null }
+  sessionView = { dir: item, card: '', timeline: '', head: '', nodes: [], selected: -1, submit: null, posted: null, prForm: null }
   lastView = { key: null, path: null, text: null, version: null }
 }
 
@@ -3678,6 +3711,12 @@ function submitButtonHtml(session) {
   return `<button type="button" class="submit" data-action="submit" title="Post the comment on PR #${session.pr} (s)"${disabled}>Submit</button>`
 }
 
+// Returns the Open PR button, or '' when `sessionView.prForm` is null.
+function openPrButtonHtml() {
+  if (sessionView.prForm === null) return ''
+  return '<button type="button" class="open-pr" data-action="open-pr" title="Open the PR form on GitHub">Open PR</button>'
+}
+
 // Returns the posted time of `sessionView.posted` and, for an `https://` URL, its link on GitHub, or '' when it is null.
 function postedHtml() {
   if (sessionView.posted === null) return ''
@@ -3687,17 +3726,22 @@ function postedHtml() {
   return `<span class="posted">${escape(postedNote(posted) ?? 'posted')}${link}</span>`
 }
 
-// Draws the viewer head of `session` on `open`: the head of the selected node, then the Submit button or the posted round.
+// Draws the viewer head of `session` on `open`: the head of the selected node, then the Submit button, the Open PR button or the posted round.
 function drawViewerHead(session, open) {
-  const head = viewerHeadHtml(sessionView.nodes[sessionView.selected], open) + submitButtonHtml(session) + postedHtml()
+  const head = viewerHeadHtml(sessionView.nodes[sessionView.selected], open) + submitButtonHtml(session) + openPrButtonHtml() + postedHtml()
   if (sessionView.head === head) return
 
   $('viewer-head').innerHTML = head
   sessionView.head = head
 }
 
-// Posts the comment of the round the Submit button offers.
+// Opens the PR form the Open PR button offers, or posts the comment of the round the Submit button offers.
 function onViewerHeadClick(event) {
+  if (event.target.closest('button[data-action="open-pr"]') && sessionView.prForm !== null) {
+    openGithub(sessionView.prForm)
+    return
+  }
+
   const button = event.target.closest('button[data-action="submit"]')
   if (!button || sessionView.submit === null) return
 
@@ -3707,26 +3751,55 @@ function onViewerHeadClick(event) {
   submitRound(session, sessionView.submit)
 }
 
-// Posts the comment of `round` of `session` on its PR once the user confirms, tells the user when it fails or posts without a record, then reloads the files and review status.
+// Returns the review URL of a submit reply with `status` and `body`, or null unless it is a 200 holding an `https://` URL.
+function postedReviewUrl(status, body) {
+  if (status !== 200) return null
+
+  let value
+  try {
+    value = JSON.parse(body)
+  } catch {
+    return null
+  }
+
+  const url = stringOrNull(value?.url)
+  return url !== null && url.startsWith('https://') ? url : null
+}
+
+// Posts the comment of `round` of `session` on its PR once the user confirms, opens the posted review in a new tab, tells the user when it fails or posts without a record, then reloads the files and review status.
 async function submitRound(session, round) {
   if (submitting) return
   if (!(await ask(`Post round ${round}'s comment on PR #${session.pr}?`))) return
 
+  const tab = window.open('', '_blank')
+  if (tab) tab.opener = null
+
   submitting = true
   if (sessionView.submit === round) drawViewerHead(session, `round-${round}/submit.md`)
 
+  let url = null
+  let message = null
   try {
     const res = await fetch(`api/submit/${sessionPath(session)}?round=${round}`, { method: 'POST' })
 
-    if (!res.ok) {
+    if (res.ok) {
+      url = postedReviewUrl(res.status, await res.text().catch(() => ''))
+    } else {
       const text = (await res.text()).trim()
       if (!text.startsWith('Posted')) throw new Error(text || `${res.status} ${res.statusText}`)
 
-      await tell(text)
+      message = text
     }
   } catch (err) {
-    await tell(`Could not post round ${round}'s comment: ${err.message}`)
+    message = `Could not post round ${round}'s comment: ${err.message}`
   }
+
+  if (tab) {
+    if (url === null) tab.close()
+    else tab.location = url
+  }
+
+  if (message !== null) await tell(message)
 
   submitting = false
   await poll()
@@ -4061,6 +4134,32 @@ function postedRound(submitted, open) {
   return round === undefined ? null : submitted[round] ?? null
 }
 
+// Returns true for a build or vibe `session` whose `files` hold `pr.md`, in `repo` with `prEnabled` not `false`, when `hasPr` is false.
+function showOpenPr(session, repo, files, hasPr) {
+  const flow = sessionFlow(session)
+  if (flow !== 'build' && flow !== 'vibe') return false
+
+  return files.includes('pr.md') && repo.prEnabled !== false && !hasPr
+}
+
+// Returns true when Jam Board knows a PR of the branch of `worktree` of `repo`: its open PR, or its PR in any state.
+function worktreeHasPr(repo, worktree) {
+  if (worktreePrUrl?.path === worktree.path && worktreePrUrl.url !== null) return true
+  return worktreePr(repo, worktree) !== undefined
+}
+
+// Returns the URL of GitHub's new-PR form filled with the `pr.md` of `session`, or null when its worktree is not listed, `showOpenPr` is false, or `pr.md` does not load or parse.
+async function loadPrForm(session, files) {
+  const found = findWorktree(sessionWorktree(session))
+  if (found === null) return null
+
+  const { repo, worktree } = found
+  if (!showOpenPr(session, repo, files, worktreeHasPr(repo, worktree))) return null
+
+  const draft = await loadPrDraft(session.dir)
+  return draft === null ? null : prDraftUrl(repo, session.base, worktree.branch, draft)
+}
+
 // Shows `session` on its item of the worktree page: its strip, its timeline, and `file` or its default file in the viewer.
 async function renderSessionContent(session, file) {
   const seq = renderSeq
@@ -4069,6 +4168,7 @@ async function renderSessionContent(session, file) {
   const runs = await loadRuns(session.dir, files)
   const outcomes = await loadOutcomes(session.dir, files)
   const submitted = await loadSubmitted(session.dir, files)
+  const prForm = await loadPrForm(session, files)
   const walk = sessionFlow(session) === 'walk' ? await loadWalk(session.dir, files) : null
   const track = sessionFlow(session) === 'lesson' ? await loadTrack(session.dir, files) : null
   if (seq !== renderSeq) return
@@ -4099,6 +4199,7 @@ async function renderSessionContent(session, file) {
   const round = postableRound(session, files)
   sessionView.submit = editing === null && round !== null && open === `round-${round}/submit.md` ? round : null
   sessionView.posted = postedRound(submitted, open)
+  sessionView.prForm = prForm
   drawViewerHead(session, open)
 
   await showFile(session, files, open, seq)

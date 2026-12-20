@@ -1,6 +1,6 @@
 ---
 name: finalize-session
-description: Finish the branch: walk through the session's deferred entries, commit its spec files and finalize the session, then write the PR description or squash-merge into the base, as the repo's prEnabled says. Never pushes.
+description: Finish the branch: walk through the session's deferred entries, commit its spec files and finalize the session, then show the PR draft and its link, or squash-merge into the base, as the repo's prEnabled says. Never pushes.
 allowed-tools: Bash(git rev-parse *), Bash(git branch --show-current), Bash(git status *), Bash(git log *), Bash(date *), mcp__jam-factory
 ---
 
@@ -64,6 +64,8 @@ Read `deferred.md` with `read_file`. A `not_found` error means it holds no entry
 - **No entry to cover**: ask me nothing. Go to **Write the journal**.
 - **N entries to cover**: ask me with **request_user_input** whether to walk through the N entries. Offer `Walk` and `Skip`. Ask in every mode. Only my answer skips the walk. On `Skip`, go to **Write the journal**.
 
+Track whether the walk covered at least one entry. It did when I picked `Walk`. **PR description** needs it.
+
 For each entry, in order:
 
 1. Show its ID, title, location, problem and suggested fix.
@@ -82,8 +84,8 @@ Add each task or entry at the end of its file with `append_file`. When the file 
 
 - **`Fix`**: add an `open` task to `tasks.md`, with `commit: none`. Its title is the entry's title, and its source is `deferred E{k}`. Its text holds the problem, the location, the suggested fix and our notes. Remove the entry from `deferred.md`.
 - **`Dismiss`**: add an entry to `decisions.md`. Take its title, `round`, `location` and problem from the deferred entry. The reason is my reason. If I gave none, use your assessment and say so: `per assessment: {reason}`. Remove the entry from `deferred.md`.
-- **`Keep`**: add the line `- reviewed: yes` after the entry's `- issue:` line.
-- **`Issue`**: draft the issue as the plugin root's `skills/gh-issue-create/SKILL.md` says, with the entry as my input. Show me the draft, then open it with `gh issue create --web`. Ask me for the issue's URL once I submit it. Set the entry's `issue` to that URL, or leave `none` when I give none. Add the line `- reviewed: yes` after its `- issue:` line.
+- **`Keep`**: add the lines `- reviewed: yes` and `- reason: {reason}` after the entry's `- issue:` line. The reason is my reason for keeping the entry deferred. If I gave none, use your assessment and say so: `per assessment: {reason}`.
+- **`Issue`**: draft the issue as the plugin root's `skills/gh-issue-create/SKILL.md` says, with the entry as my input. Show me the draft, then open it with `gh issue create --web`. Ask me for the issue's URL once I submit it. Set the entry's `issue` to that URL, or leave `none` when I give none. Add the lines `- reviewed: yes` and `- reason: {reason}` after its `- issue:` line. The reason is my reason for turning the entry into an issue. If I gave none, use your assessment and say so: `per assessment: {reason}`.
 
 Change `deferred.md` with `edit_file`. Include the entry's `### E{k}` heading in `old_str`. To remove an entry, pass the whole entry, from its heading to the line before the next heading, as `old_str`, and an empty `new_str`.
 
@@ -100,7 +102,7 @@ Go to **Finalize**.
 
 ## Finalize
 
-1. Read the session files the next steps need, with `read_file`: `spec.md`, or `request.md` when the session holds no `spec.md`, plus `deferred.md` and `decisions.md`. A `not_found` error means the file does not exist.
+1. Read the session files the next steps need, with `read_file`: `spec.md`, or `request.md` when the session holds no `spec.md`, plus `deferred.md`, `decisions.md` and `pr.md`. A `not_found` error means the file does not exist.
 2. Call `repo_config` with `org` and `repo`. A `not_found` error means the repo has no `repos` entry: it has no `specDir`, and `prEnabled` is absent. On any other error, show it and stop.
 3. With a `specDir`, call `commit_session`. On an error, show its code and message, and stop.
 4. Call `finalize_session`. On an error, show its code and message, and stop.
@@ -112,25 +114,29 @@ Go to **PR description** when `prEnabled` is `true` or absent, or to **Squash me
 
 With `--merge`, tell me in one line that it applies only when `prEnabled` is `false`, and go on.
 
-1. Draft a title and a description.
-   - Read the repo's commit style from `git log --format=%s -20 {base}`. The title follows it.
-   - The description is short. It holds what helps a reviewer: what the change does, the design decisions and assumptions from `spec.md` or `request.md`, and the deferred entries left, with their issues.
+1. Pick the draft:
+   - **`deferred.md` holds an entry with a `- reason:` line, or the deferred walk covered at least one entry in this run**: redraft it.
+   - **Otherwise, when the session holds `pr.md`**: reuse its title and description.
+   - **No `pr.md`, or no live session**: draft it.
+2. To draft or redraft, write a title and a description:
+   - Read the repo's commit style from `git log --format=%s -20 {base}`. The title follows it, on one line.
+   - The description is short. It holds what helps a reviewer: what the change does, the design decisions and assumptions from `spec.md` or `request.md`, and the deferred entries left, with their issues. For each deferred entry with a `- reason:` line, the description gives that reason.
    - With a session, draft both from the session files you read in **Finalize**. Without one, draft them from `git log {base}..HEAD` and `git diff {base}...HEAD`.
-2. Write the draft as YAML, with the keys `title` and `description`. Quote the title. Write the description as a `|` block:
+3. Build the PR link. It opens GitHub's new-PR form, filled with the draft:
 
-   ```yaml
-   title: "feat(skills): add /jam:finalize-session"
-   description: |
-     Adds /jam:finalize-session ...
-   ```
+   `https://github.com/{github}/compare/{base}...{branch}?expand=1&title={title}&body={description}`
 
-3. Show me the YAML in full. When `.nogit/pr-description.yaml` exists in the worktree, tell me that the write replaces it. Ask me with **request_user_input** to approve it or ask for changes. Apply my changes and show the YAML again, until I approve it.
-4. Write it to `.nogit/pr-description.yaml` in the worktree with a file edit. Create `.nogit/` when missing.
-5. Tell me the file's path. I open the PR.
+   - `{github}`: the `github` that `repo_config` returned, or `{org}/{repo}` without one.
+   - `{base}`: the base, as **Checks** found it.
+   - `{branch}`: the full name of the current branch, such as `octonato/rate-limit`.
+   - Percent-encode each value. A `/` in the branch becomes `%2F`, a space `%20` and a newline `%0A`.
+4. Show me the title, the description and the PR link in full. Ask me with **request_user_input** to approve the draft or ask for changes. Apply my changes and show all three again, until I approve.
+5. With a live session, save the approved draft to `pr.md` with `write_file`, as `state.md` shows. When the session holds `pr.md`, pass the version you read in **Finalize** as `expected_version`. The session is finalized by now, and the tools still accept the write. Skip the save when `pr.md` already holds the approved draft. Without a live session, skip the save.
+6. End with the PR link on its own line. Tell me to push the branch, then open the link.
 
 ## Squash merge
 
-1. Draft the squash commit message: a title in the repo's commit style and a short body. Draft it from the same sources as step 1 of **PR description**.
+1. Draft the squash commit message: a title in the repo's commit style and a short body. Draft it from the same sources as step 2 of **PR description**.
 2. Find the main checkout: the `location` from `repo_config`, or the `main` folder next to the worktree when the repo has no `repos` entry. Check it:
    - The folder exists.
    - `git -C {main checkout} branch --show-current` prints the base.
@@ -149,7 +155,7 @@ With `--merge`, tell me in one line that it applies only when `prEnabled` is `fa
 - You never push and never open a PR.
 - You never delete a branch or a worktree.
 - You merge only after I pick `Merge`, or when I passed `--merge`.
-- Show the YAML and the commit message in full before you write the file or merge.
+- Show the PR draft and the commit message in full before you save `pr.md` or merge.
 - Ask every question with **request_user_input**, in every mode. I may answer in chat instead.
 - Read and write the session's files only with the `jam-factory` tools, as `state.md` says.
 - Keep me posted with one short line per section. For example: `finalize-session: deferred walk done, 1 kept, 2 dismissed → finalize`.
