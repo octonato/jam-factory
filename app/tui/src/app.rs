@@ -22,6 +22,7 @@ use ratatui::layout::{Position, Rect};
 
 use crate::board::{Board, Item, RepoRow, Row};
 use crate::branch::Reset;
+use crate::client::Page;
 use crate::filter::{Filter, Typed, issue_matches, pr_matches, row_matches};
 use crate::help::Help;
 use crate::hidden::Hidden;
@@ -98,8 +99,8 @@ pub enum Action {
     Rex { author: String, row: Box<Row> },
     /// Runs `claude /jam:review` in a new tab of the Rex session of `row`, labelled with `author`.
     Review { author: String, row: Box<Row> },
-    /// Opens the worktree page of `worktree` in the browser.
-    Page { worktree: String },
+    /// Opens a dashboard page in the browser.
+    Page(Page),
     /// Opens on GitHub the PR of the branch of `worktree`, open, closed or merged.
     BranchPr { worktree: String },
     /// Opens `url` in the browser.
@@ -622,7 +623,7 @@ impl App {
         }
 
         if let Some(modal) = self.issue_modal.take() {
-            return self.issue_key(modal, key.code);
+            return self.issue_key(modal, key);
         }
 
         self.board_key(key).or_else(|| self.first_issues_listing())
@@ -643,8 +644,8 @@ impl App {
 
     /// Scrolls `modal` with the arrows, `j` and `k`, stopping when its last body line shows. `Esc` closes it,
     /// `o` opens its issue on GitHub, and any other key keeps it open.
-    fn issue_key(&mut self, mut modal: IssueModal, code: KeyCode) -> Option<Action> {
-        let delta = match code {
+    fn issue_key(&mut self, mut modal: IssueModal, key: KeyEvent) -> Option<Action> {
+        let delta = match key.code {
             KeyCode::Esc => return None,
             KeyCode::Up | KeyCode::Char('k') => -1,
             KeyCode::Down | KeyCode::Char('j') => 1,
@@ -654,7 +655,8 @@ impl App {
         let end = ui::issue_end(&modal.issue, self.area);
         modal.top = modal.top.saturating_add_signed(delta).min(end);
 
-        let action = (code == KeyCode::Char('o')).then(|| Action::Browse {
+        let browse = key.code == KeyCode::Char('o') && key.modifiers.is_empty();
+        let action = browse.then(|| Action::Browse {
             url: modal.issue.url.clone(),
         });
 
@@ -766,7 +768,7 @@ impl App {
             KeyCode::Char('q') => self.dialog = Some(Dialog::Quit),
             KeyCode::Char('?') => self.help = Some(Help::default()),
             KeyCode::Enter if issues => self.open_issue(),
-            code if prs => return self.tab_action(code),
+            code if prs => return self.tab_action(code, key.modifiers),
             code => return self.item_action(code, key.modifiers),
         }
 
@@ -813,17 +815,17 @@ impl App {
         None
     }
 
-    /// The action of `code` on the selected line of the active tab of pane 3.
-    fn tab_action(&mut self, code: KeyCode) -> Option<Action> {
+    /// The action of `code` with `modifiers` on the selected line of the active tab of pane 3.
+    fn tab_action(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Option<Action> {
         match self.tab {
-            Tab::Prs => self.selected_pr_action(code),
-            Tab::Issues => self.selected_issue_action(code),
+            Tab::Prs => self.selected_pr_action(code, modifiers),
+            Tab::Issues => self.selected_issue_action(code, modifiers),
         }
     }
 
-    /// The action of `code` on the selected PR of the PRs tab: `c` checks it out, `r` checks it out and reviews it,
-    /// and `o` opens it on GitHub.
-    fn selected_pr_action(&self, code: KeyCode) -> Option<Action> {
+    /// The action of `code` with `modifiers` on the selected PR of the PRs tab: `c` checks it out, `r` checks it out and reviews it,
+    /// `o` opens it on GitHub, and `⌘o` opens its dashboard page.
+    fn selected_pr_action(&self, code: KeyCode, modifiers: KeyModifiers) -> Option<Action> {
         let repo = self.selected_repo()?;
         let index = self.selected(Pane::Prs)?;
         let prs = self.shown_prs();
@@ -831,21 +833,27 @@ impl App {
 
         match code {
             KeyCode::Char(key @ ('c' | 'r')) => Some(checkout(repo, pr, key == 'r')),
-            KeyCode::Char('o') => Some(Action::Browse {
+            KeyCode::Char('o') if modifiers.contains(KeyModifiers::SUPER) => {
+                Some(Action::Page(Page::Pr {
+                    main: repo.main.clone(),
+                    number: pr.number,
+                }))
+            }
+            KeyCode::Char('o') if modifiers.is_empty() => Some(Action::Browse {
                 url: repo.pr_url(pr.number),
             }),
             _ => None,
         }
     }
 
-    /// The action of `code` on the selected issue of the Issues tab: `o` opens it on GitHub,
+    /// The action of `code` with `modifiers` on the selected issue of the Issues tab: `o` opens it on GitHub,
     /// and `t` asks for the name of its worktree, with its slug filled in.
-    fn selected_issue_action(&mut self, code: KeyCode) -> Option<Action> {
+    fn selected_issue_action(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Option<Action> {
         let repo = self.selected_repo()?;
         let issue = self.selected_issue()?;
 
         match code {
-            KeyCode::Char('o') => Some(Action::Browse {
+            KeyCode::Char('o') if modifiers.is_empty() => Some(Action::Browse {
                 url: issue.url.clone(),
             }),
             KeyCode::Char('t') => {
@@ -932,7 +940,7 @@ impl App {
 
     /// Applies `code` with `modifiers` on the main line of `repo`: `Enter` selects the repo in the Repos pane, lists the content of the active tab
     /// and focuses pane 3, `Esc` in the Repos pane dismisses its new PR mark, `t` asks for the name of a new worktree,
-    /// `f` opens a Rex floating shell in the main checkout, and `o` opens the repo on GitHub.
+    /// `f` opens a Rex floating shell in the main checkout, `o` opens the repo on GitHub, and `⌘o` opens its PRs page of the dashboard.
     fn main_action(
         &mut self,
         repo: &RepoRow,
@@ -940,6 +948,11 @@ impl App {
         modifiers: KeyModifiers,
     ) -> Option<Action> {
         match code {
+            KeyCode::Char('o') if modifiers.contains(KeyModifiers::SUPER) => {
+                return Some(Action::Page(Page::Prs {
+                    main: repo.main.clone(),
+                }));
+            }
             KeyCode::Char('o') if modifiers.is_empty() => {
                 return Some(Action::Browse {
                     url: repo.github_url(),
@@ -1002,8 +1015,8 @@ impl App {
                 label: rex::last_segment(&row.branch).to_string(),
                 folder: worktree,
             }),
-            KeyCode::Char('o') if command => Some(Action::BranchPr { worktree }),
-            KeyCode::Char('o') if modifiers.is_empty() => Some(Action::Page { worktree }),
+            KeyCode::Char('o') if command => Some(Action::Page(Page::Worktree { worktree })),
+            KeyCode::Char('o') if modifiers.is_empty() => Some(Action::BranchPr { worktree }),
             KeyCode::Enter if !command => Some(Action::Rex {
                 author: row.author.clone(),
                 row: Box::new(row),
@@ -1643,7 +1656,6 @@ mod tests {
         }
 
         assert_eq!(app.key(command(Enter)), None);
-        assert_eq!(app.key(command(Char('o'))), None);
         assert_eq!(app.key(option(Char('o'))), None);
         assert_eq!(app.focus(), Pane::Repos);
     }
@@ -1661,6 +1673,23 @@ mod tests {
                 Some(Action::Browse {
                     url: "https://github.com/gh-o/r".to_string(),
                 })
+            );
+        }
+    }
+
+    #[test]
+    fn command_o_on_a_main_line_opens_its_prs_page() {
+        let mut app = app(with_repo(board(&["a"], &[]), None));
+
+        for pane in ['1', '2'] {
+            app.key(press(Char(pane)));
+            app.key(press(Up));
+
+            assert_eq!(
+                app.key(command(Char('o'))),
+                Some(Action::Page(Page::Prs {
+                    main: MAIN.to_string(),
+                }))
             );
         }
     }
@@ -1903,6 +1932,22 @@ mod tests {
                 url: "https://github.com/gh-o/r/pull/8".to_string(),
             })
         );
+        assert_eq!(app.focus(), Pane::Prs);
+    }
+
+    #[test]
+    fn command_o_in_the_prs_pane_opens_the_pr_page() {
+        let mut app = prs_app();
+        app.key(press(Down));
+
+        assert_eq!(
+            app.key(command(Char('o'))),
+            Some(Action::Page(Page::Pr {
+                main: MAIN.to_string(),
+                number: 8,
+            }))
+        );
+        assert_eq!(app.key(option(Char('o'))), None);
         assert_eq!(app.focus(), Pane::Prs);
     }
 
@@ -2150,15 +2195,15 @@ mod tests {
         );
         assert_eq!(
             app.key(press(Char('o'))),
-            Some(Action::Page {
+            Some(Action::BranchPr {
                 worktree: worktree("a"),
             })
         );
         assert_eq!(
             app.key(command(Char('o'))),
-            Some(Action::BranchPr {
+            Some(Action::Page(Page::Worktree {
                 worktree: worktree("a"),
-            })
+            }))
         );
         assert_eq!(app.notice(), None);
         assert_eq!(app.key(press(Char('b'))), None);
@@ -2207,7 +2252,7 @@ mod tests {
             })
         );
         assert_eq!(
-            app.key(command(Char('o'))),
+            app.key(press(Char('o'))),
             Some(Action::BranchPr {
                 worktree: worktree("b"),
             })
@@ -2229,7 +2274,7 @@ mod tests {
     }
 
     #[test]
-    fn command_o_opens_the_pr_of_a_fork_checkout_from_its_worktree() {
+    fn o_opens_the_pr_of_a_fork_checkout_from_its_worktree() {
         let fork = Pr {
             branch: "bob/patch-1".to_string(),
             ..pr(12, "bob")
@@ -2245,7 +2290,7 @@ mod tests {
         let mut app = app(with_repo(board, None));
 
         assert_eq!(
-            app.key(command(Char('o'))),
+            app.key(press(Char('o'))),
             Some(Action::BranchPr {
                 worktree: worktree("patch-1"),
             })
@@ -3802,6 +3847,18 @@ mod tests {
         assert_eq!(app.issues_filter(), None);
         assert_eq!(shown_issues(&app), vec![3, 4, 9]);
         assert_eq!(app.selected(Pane::Prs), Some(2));
+    }
+
+    #[test]
+    fn command_o_on_an_issue_does_nothing() {
+        let mut app = issues_app();
+
+        assert_eq!(app.key(command(Char('o'))), None);
+
+        app.key(press(Enter));
+
+        assert_eq!(app.key(command(Char('o'))), None);
+        assert_eq!(modal_issue(&app), Some(3));
     }
 
     #[test]

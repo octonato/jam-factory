@@ -247,7 +247,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::client::Api;
+    use crate::client::{Api, Page};
     use crate::feed::Update;
     use crate::model::{Issue, Marks, PrsReply, RepoGithub, ReposReply, WorktreeStats};
 
@@ -460,7 +460,7 @@ mod tests {
             unreachable!()
         }
 
-        fn page_url(&self, _: &str) -> String {
+        fn page_url(&self, _: &Page) -> String {
             unreachable!()
         }
     }

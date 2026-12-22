@@ -358,6 +358,7 @@ fn spawn_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::Page;
     use crate::model::{
         Issue, Marks, PrsReply, Repo, RepoGithub, ReposReply, Worktree, WorktreeStats,
     };
@@ -543,7 +544,7 @@ mod tests {
         fn remove(&self, _: &str, _: bool) -> Result<(), String> {
             unreachable!()
         }
-        fn page_url(&self, _: &str) -> String {
+        fn page_url(&self, _: &Page) -> String {
             unreachable!()
         }
     }

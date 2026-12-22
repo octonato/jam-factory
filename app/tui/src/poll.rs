@@ -175,7 +175,7 @@ mod tests {
 
     use super::*;
     use crate::agents::AgentState;
-    use crate::client::Api;
+    use crate::client::{Api, Page};
     use crate::feed::{Feed, Update};
     use crate::model::{
         Ci, Issue, Mark, Marks, Pr, PrsReply, Repo, RepoGithub, ReposReply, Review, Worktree,
@@ -291,7 +291,7 @@ mod tests {
         fn remove(&self, _: &str, _: bool) -> Result<(), String> {
             unreachable!()
         }
-        fn page_url(&self, _: &str) -> String {
+        fn page_url(&self, _: &Page) -> String {
             unreachable!()
         }
     }

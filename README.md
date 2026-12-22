@@ -214,7 +214,16 @@ To create a worktree, press `t` on a main line of Jam Board. Enter the worktree 
 
 The Jam Board page opens on its home page. The home page shows one tile per repo in `repos`, in the key order of the file. A tile shows the repo's GitHub name, its latest release or newest tag, and its counts of open PRs, worktrees and sessions that are not done. The session icon takes the color of the most urgent state. Click a tile to open its PRs page. A repo whose checkout has an error shows only the error. Click the title in the header to return to the home page.
 
-To open a worktree's page from Jam Board, press `o` on its row. Jam Board opens the page in your default browser. Press `⌘o` on the row to open the branch's PR on GitHub. Jam Board runs `gh pr view --web` in the worktree, so it finds the PR in any state: open, closed or merged. `gh` finds a checked-out PR from a fork too. When `gh` fails, for example because the branch has no PR, Jam Board shows its error.
+In Jam Board, `o` opens the selected line on GitHub and `⌘o` opens its page on the Jam Board page. Both open in your default browser:
+
+| Line | `o` | `⌘o` |
+|---|---|---|
+| Worktree | the branch's PR | the worktree page |
+| Main line | the repo | the PRs page of the repo |
+| PR | the PR | the PR page, or the worktree page when the PR is checked out |
+| Issue | the issue | nothing |
+
+For a worktree, Jam Board runs `gh pr view --web` in the worktree, so it finds the PR in any state: open, closed or merged. `gh` finds a checked-out PR from a fork too. When `gh` fails, for example because the branch has no PR, Jam Board shows its error.
 
 To open a worktree's page from a terminal, run `jb` in the worktree, or pass its path or a folder inside it. `jb` opens the page in your default browser. The worktree must be a linked worktree of a checkout in `repos`:
 

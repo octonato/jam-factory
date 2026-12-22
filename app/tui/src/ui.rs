@@ -39,7 +39,7 @@ const KEYS: [(&str, &str); 17] = [
     ("i", "intellij"),
     ("g", "lazygit"),
     ("f", "float"),
-    ("o", "board"),
+    ("o", "github"),
     ("r", "review"),
     ("R", "refresh"),
     ("d", "delete"),
@@ -1175,7 +1175,7 @@ mod tests {
     use crate::hidden::Hidden;
     use crate::model::{Review, WorktreeStats};
 
-    const KEY_LIST: &str = "zed: e | intellij: i | lazygit: g | float: f | board: o | review: r | refresh: R | delete: d | hide: h | hidden: H | active: a | terminal: w | dismiss: esc | reload: ⌘r | filter: / | help: ? | quit: q";
+    const KEY_LIST: &str = "zed: e | intellij: i | lazygit: g | float: f | github: o | review: r | refresh: R | delete: d | hide: h | hidden: H | active: a | terminal: w | dismiss: esc | reload: ⌘r | filter: / | help: ? | quit: q";
 
     const QUIT_TEXT: &str = " Quit jam-board?  Confirm (q), Cancel (n/Esc) ";
 

@@ -99,7 +99,7 @@ fn run_with_env(
         Action::Delete { worktree, force } => api
             .remove(worktree, *force)
             .map(|()| Outcome::Deleted(worktree.clone())),
-        Action::Page { worktree } => open_url(runner, &api.page_url(worktree)).map(done),
+        Action::Page(page) => open_url(runner, &api.page_url(page)).map(done),
         Action::BranchPr { worktree } => Ok(open_branch_pr(runner, worktree)),
         Action::Browse { url } => open_url(runner, url).map(done),
         Action::Float { label, folder } => {
@@ -229,6 +229,7 @@ mod tests {
     use super::*;
     use crate::app::NewWorktree;
     use crate::branch::Reset;
+    use crate::client::Page;
     use crate::model::{
         Ci, Issue, Marks, Pr, PrsReply, RepoGithub, ReposReply, Review, WorktreeStats,
     };
@@ -398,8 +399,8 @@ mod tests {
             Ok(())
         }
 
-        fn page_url(&self, worktree: &str) -> String {
-            format!("http://board{worktree}")
+        fn page_url(&self, page: &Page) -> String {
+            format!("http://board/{page:?}")
         }
     }
 
@@ -473,18 +474,22 @@ mod tests {
     }
 
     #[test]
-    fn page_opens_the_worktree_page_in_the_browser() {
+    fn page_opens_the_dashboard_page_in_the_browser() {
         let api = StubApi::default();
         let runner = StubRunner::default();
-        let action = Action::Page {
-            worktree: "/w".to_string(),
+        let page = Page::Pr {
+            main: "/s".to_string(),
+            number: 7,
         };
 
-        assert_eq!(run(&action, &api, &runner), Ok(Outcome::Done));
+        assert_eq!(
+            run(&Action::Page(page.clone()), &api, &runner),
+            Ok(Outcome::Done)
+        );
 
         assert_eq!(
             *runner.calls.lock().unwrap(),
-            vec![("open".to_string(), vec!["http://board/w".to_string()])]
+            vec![("open".to_string(), vec![api.page_url(&page)])]
         );
         assert!(api.calls.lock().unwrap().is_empty());
     }

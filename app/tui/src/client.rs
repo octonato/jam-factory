@@ -32,6 +32,17 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(120);
 /// The most headers a reply may have.
 const MAX_HEADERS: usize = 32;
 
+/// A page of the dashboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Page {
+    /// The page of a worktree.
+    Worktree { worktree: String },
+    /// The PRs page of the main checkout `main`.
+    Prs { main: String },
+    /// The page of the PR `number` of the main checkout `main`.
+    Pr { main: String, number: u64 },
+}
+
 /// The calls the TUI makes to `jam-factory-server`.
 pub trait Api: Send + Sync {
     /// The main checkouts with their linked worktrees.
@@ -70,8 +81,8 @@ pub trait Api: Send + Sync {
     /// Removes the linked `worktree` and its branch. Without `force`, the server refuses an unmerged worktree.
     fn remove(&self, worktree: &str, force: bool) -> Result<(), String>;
 
-    /// The URL of the dashboard page of `worktree`.
-    fn page_url(&self, worktree: &str) -> String;
+    /// The URL of the dashboard page `page`.
+    fn page_url(&self, page: &Page) -> String;
 }
 
 /// An `Api` that calls the server on `127.0.0.1:{port}`, with one connection per call.
@@ -226,12 +237,14 @@ impl Api for Client {
         )
     }
 
-    fn page_url(&self, worktree: &str) -> String {
-        format!(
-            "http://127.0.0.1:{}/dashboard.html#/worktree/{}",
-            self.port,
-            encode(worktree)
-        )
+    fn page_url(&self, page: &Page) -> String {
+        let route = match page {
+            Page::Worktree { worktree } => format!("worktree/{}", encode(worktree)),
+            Page::Prs { main } => format!("prs/{}", encode(main)),
+            Page::Pr { main, number } => format!("pr/{}/{number}", encode(main)),
+        };
+
+        format!("http://127.0.0.1:{}/dashboard.html#/{route}", self.port)
     }
 }
 
@@ -724,10 +737,30 @@ mod tests {
     }
 
     #[test]
-    fn the_page_url_encodes_the_worktree() {
+    fn the_page_url_encodes_the_path_of_each_page() {
+        let client = Client::new(8731);
+        let worktree = Page::Worktree {
+            worktree: "/w/a b".to_string(),
+        };
+        let prs = Page::Prs {
+            main: "/s/a b".to_string(),
+        };
+        let pr = Page::Pr {
+            main: "/s/a b".to_string(),
+            number: 7,
+        };
+
         assert_eq!(
-            Client::new(8731).page_url("/w/a b"),
+            client.page_url(&worktree),
             "http://127.0.0.1:8731/dashboard.html#/worktree/%2Fw%2Fa%20b"
+        );
+        assert_eq!(
+            client.page_url(&prs),
+            "http://127.0.0.1:8731/dashboard.html#/prs/%2Fs%2Fa%20b"
+        );
+        assert_eq!(
+            client.page_url(&pr),
+            "http://127.0.0.1:8731/dashboard.html#/pr/%2Fs%2Fa%20b/7"
         );
     }
 
