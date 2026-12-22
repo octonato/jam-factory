@@ -732,7 +732,7 @@ The examples below use Claude Code and Antigravity syntax: `/jam:take`, `/jam:re
 | `/jam:checks` | Run the session checks — comment-reviewer (comment rules) and proof-reader (plain-English rules) in parallel over the changed code — and report located findings. Changes nothing; /jam:checks-fix applies them. |
 | `/jam:checks-fix` | Run the session checks — comment-reviewer and proof-reader in parallel — then apply every finding through the fixer agent. Add -i/--interactive to pick which findings to apply. |
 | `/jam:gh-issue-create` | Create a GitHub issue from a natural language description. Opens in browser for review before submission. |
-| `/jam:resolve-conflicts` | Resolve git merge conflicts — apply the clear ones with a brief rationale, ask about the ambiguous ones. Add -i/--interactive to get a report on why the conflicts exist and approve each chunk before it is applied. |
+| `/jam:resolve-conflicts` | Resolve git merge conflicts — apply the clear ones with a brief rationale, ask about the ambiguous ones. During a rebase, keep rebasing until it ends. Add -i/--interactive to get a report on why the conflicts exist and approve each chunk before it is applied. |
 | `/jam:save` | Summarize the research/analysis from this session into .nogit/ |
 | `/jam:subagent` | Spawn a background agent to run a task in parallel while the user keeps working — it stays alive and accessible for the user to open, read, and interact with; the main thread gets only a short launch/finish note, never the agent's report. Pass a plain task, or another slash command (e.g. /jam:subagent /jam:walk-through 247 -r) to run that command in the background. |
 

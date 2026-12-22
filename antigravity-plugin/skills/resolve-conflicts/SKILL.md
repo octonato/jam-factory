@@ -1,6 +1,6 @@
 ---
 name: resolve-conflicts
-description: Resolve git merge conflicts — apply the clear ones with a brief rationale, ask about the ambiguous ones. Add -i/--interactive to get a report on why the conflicts exist and approve each chunk before it is applied.
+description: Resolve git merge conflicts — apply the clear ones with a brief rationale, ask about the ambiguous ones. During a rebase, keep rebasing until it ends. Add -i/--interactive to get a report on why the conflicts exist and approve each chunk before it is applied.
 ---
 
 Resolve git merge conflicts in the current repository.
@@ -15,9 +15,15 @@ Strip flags out of the arguments supplied with the invocation before reading the
 
 ## Find the conflicts
 
-1. Run `git status` to identify all files with merge conflicts.
-2. If there are no conflicts, inform the user and stop.
-3. If the guidance names a file, limit the scope to that file.
+1. Identify the operation. Resolve each path with `git rev-parse --git-path <name>`, which also works in a linked worktree:
+   - Rebase: `rebase-merge` or `rebase-apply` exists.
+   - Merge: `MERGE_HEAD` exists.
+   - Cherry-pick: `CHERRY_PICK_HEAD` exists.
+2. Run `git status` to identify all files with merge conflicts.
+3. If there are no conflicts:
+   - During a rebase, go to **Wrap up**. It continues the rebase.
+   - Otherwise, inform the user and stop.
+4. If the guidance names a file, limit the scope to that file.
 
 ## Default mode
 
@@ -39,10 +45,10 @@ Then go to **Wrap up**.
 
 Before touching any file, explain why the conflicts exist.
 
-1. Identify the operation and the two sides:
-   - Merge: `.git/MERGE_HEAD` exists. `ours` is `HEAD`, `theirs` is `MERGE_HEAD`.
-   - Rebase: `.git/rebase-merge` or `.git/rebase-apply` exists. `ours` is the branch being rebased onto, `theirs` is the commit being replayed (`REBASE_HEAD`).
-   - Cherry-pick: `.git/CHERRY_PICK_HEAD` exists. `theirs` is that commit.
+1. Name the two sides of the operation that **Find the conflicts** identified:
+   - Merge: `ours` is `HEAD`, `theirs` is `MERGE_HEAD`.
+   - Rebase: `ours` is the branch being rebased onto, `theirs` is the commit being replayed (`REBASE_HEAD`).
+   - Cherry-pick: `theirs` is `CHERRY_PICK_HEAD`.
 2. Find the merge base of the two sides with `git merge-base`.
 3. For the conflicted files, list the commits on each side since the merge base:
    - `git log --oneline <base>..<theirs> -- <files>`
@@ -118,10 +124,28 @@ Approve, or tell me what to change.
 
 After the last chunk in a file, remove any remaining conflict markers, show the resolved region once, and stage the file with `git add`.
 
+After the last file, go to **Wrap up**.
+
 ## Wrap up
+
+### Merge or cherry-pick
 
 1. Run `git diff --staged` to show the user a summary of the final resolution.
 2. Ask the user if they want to commit or review further. Never commit — that's mine.
+
+### Rebase
+
+Keep rebasing until the rebase ends:
+
+1. On the first pass, record `<onto>`, the commit the rebase replays onto. It is the content of the file at `git rev-parse --git-path rebase-merge/onto`, or `rebase-apply/onto`.
+2. Run `git diff --staged --stat` to show the files the resolution changed.
+3. Run `GIT_EDITOR=true git rebase --continue`. It keeps the commit message of the replayed commit.
+4. Read the outcome:
+   - **The rebase finished**: go to step 5.
+   - **It stopped on new conflicts**: say which commit it is replaying, in one line. Go back to **Find the conflicts**, in the same mode.
+   - **It stopped for another reason**, such as an `edit` or `break` step, or a commit the resolution left empty: show git's message and ask the user how to go on. Never run `git rebase --skip` or `git rebase --abort` without the user's approval.
+5. Run `git log --oneline <onto>..HEAD` to show the rebased commits.
+6. Run `git status` to confirm the rebase ended and the working tree is clean.
 
 ## Guidelines
 
@@ -131,3 +155,4 @@ After the last chunk in a file, remove any remaining conflict markers, show the 
 - Always explain your reasoning for each resolution so the user can verify.
 - Never silently drop changes from either side.
 - In interactive mode, never apply a chunk before I approve it.
+- During a rebase, `git rebase --continue` is the only commit this command makes.
