@@ -124,14 +124,8 @@ pub enum Action {
         pr: Box<Pr>,
         review: bool,
     },
-    /// Creates a worktree.
+    /// Creates a worktree and opens its Rex session.
     NewWorktree(NewWorktree),
-    /// Creates the worktree `name` of the main checkout `main` with the note of the issue `number`.
-    NewIssueWorktree {
-        main: String,
-        number: u64,
-        name: String,
-    },
     /// Lists the PRs of every repo now.
     RefreshPrs,
     /// Lists the PRs of the main checkout `main` now.
@@ -144,28 +138,15 @@ pub enum Action {
     Quit,
 }
 
-/// The worktree `name` to create in the main checkout `main` of `org/repo`, for the issue `issue` if any.
+/// The worktree `name` by `author` to create in the main checkout `main` of `org/repo`, for the issue `issue` if any.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewWorktree {
     pub main: String,
     pub org: String,
     pub repo: String,
+    pub author: String,
     pub name: String,
     pub issue: Option<u64>,
-}
-
-impl NewWorktree {
-    /// The action that creates the worktree: `NewIssueWorktree` for an issue, and `NewWorktree` otherwise.
-    fn action(self) -> Action {
-        match self.issue {
-            Some(number) => Action::NewIssueWorktree {
-                main: self.main,
-                number,
-                name: self.name,
-            },
-            None => Action::NewWorktree(self),
-        }
-    }
 }
 
 /// What a finished action asks the TUI to show.
@@ -221,7 +202,7 @@ impl Dialog {
                 worktree, force, ..
             } => Action::Delete { worktree, force },
             Dialog::Reset(reset) => Action::ResetBranch(reset),
-            Dialog::NewWorktree(new) => new.action(),
+            Dialog::NewWorktree(new) => Action::NewWorktree(new),
         }
     }
 }
@@ -707,7 +688,7 @@ impl App {
             KeyCode::Enter if !new.name.trim().is_empty() => {
                 new.name = new.name.trim().to_string();
 
-                return Some(new.action());
+                return Some(Action::NewWorktree(new));
             }
             KeyCode::Esc => return None,
             KeyCode::Backspace => {
@@ -872,6 +853,7 @@ impl App {
                     main: repo.main.clone(),
                     org: repo.org.clone(),
                     repo: repo.repo.clone(),
+                    author: self.user.clone(),
                     name: issue.slug.clone(),
                     issue: Some(issue.number),
                 };
@@ -990,6 +972,7 @@ impl App {
                     main: repo.main.clone(),
                     org: repo.org.clone(),
                     repo: repo.repo.clone(),
+                    author: self.user.clone(),
                     name: String::new(),
                     issue: None,
                 }));
@@ -1970,6 +1953,7 @@ mod tests {
             main: MAIN.to_string(),
             org: "o".to_string(),
             repo: "r".to_string(),
+            author: USER.to_string(),
             name: name.to_string(),
             issue: None,
         };
@@ -3846,6 +3830,7 @@ mod tests {
             main: MAIN.to_string(),
             org: "o".to_string(),
             repo: "r".to_string(),
+            author: USER.to_string(),
             name: name.to_string(),
             issue: Some(4),
         })
@@ -3871,14 +3856,12 @@ mod tests {
         }
 
         assert_eq!(app.dialog(), Some(&issue_worktree("issue-x ")));
-        assert_eq!(
-            app.key(press(Enter)),
-            Some(Action::NewIssueWorktree {
-                main: MAIN.to_string(),
-                number: 4,
-                name: "issue-x".to_string(),
-            })
-        );
+
+        let Dialog::NewWorktree(new) = issue_worktree("issue-x") else {
+            unreachable!()
+        };
+
+        assert_eq!(app.key(press(Enter)), Some(Action::NewWorktree(new)));
         assert_eq!(app.dialog(), None);
     }
 

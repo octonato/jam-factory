@@ -19,17 +19,20 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use jam_board::hidden;
+use jam_board::rex::QuickTerminal;
 use jam_board::run::run;
 use jam_factory_store::root::{resolve_github_user, resolve_port};
 
-fn main() -> ExitCode {
-    let result = env::home_dir()
-        .ok_or_else(|| "Cannot find the home folder".to_string())
-        .and_then(|home| {
-            let (port, user) = config(&home)?;
+/// The flag that keeps the Rex quick terminal hidden after a switch.
+const HIDE_QUICK_TERMINAL: &str = "--hide-quick-terminal";
 
-            run(port, user, hidden::file(&home))
-        });
+fn main() -> ExitCode {
+    let result = quick_terminal(env::args().skip(1)).and_then(|quick_terminal| {
+        let home = env::home_dir().ok_or("Cannot find the home folder")?;
+        let (port, user) = config(&home)?;
+
+        run(port, user, hidden::file(&home), quick_terminal)
+    });
 
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -38,6 +41,23 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// What to do with the Rex quick terminal after a switch, from the command-line arguments `args`.
+fn quick_terminal(args: impl Iterator<Item = String>) -> Result<QuickTerminal, String> {
+    let mut quick_terminal = QuickTerminal::Reopen;
+
+    for arg in args {
+        if arg != HIDE_QUICK_TERMINAL {
+            return Err(format!(
+                "unknown argument {arg}. Usage: jam-board [{HIDE_QUICK_TERMINAL}]"
+            ));
+        }
+
+        quick_terminal = QuickTerminal::Hide;
+    }
+
+    Ok(quick_terminal)
 }
 
 /// The server port and the GitHub user from the config of the home folder `home`.
@@ -61,6 +81,30 @@ mod tests {
         let dir = home.join(".jam-factory");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("config.json"), text).unwrap();
+    }
+
+    fn args(args: &[&str]) -> impl Iterator<Item = String> {
+        args.iter()
+            .map(|arg| arg.to_string())
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    #[test]
+    fn the_quick_terminal_reopens_without_the_flag_and_stays_hidden_with_it() {
+        assert_eq!(quick_terminal(args(&[])), Ok(QuickTerminal::Reopen));
+        assert_eq!(
+            quick_terminal(args(&["--hide-quick-terminal"])),
+            Ok(QuickTerminal::Hide)
+        );
+    }
+
+    #[test]
+    fn an_unknown_argument_is_an_error() {
+        assert_eq!(
+            quick_terminal(args(&["--nope"])),
+            Err("unknown argument --nope. Usage: jam-board [--hide-quick-terminal]".to_string())
+        );
     }
 
     #[test]

@@ -73,7 +73,7 @@ pub const SECTIONS: [Section; 8] = [
         keys: &[
             ("enter", "Focus pane 3 and list its active tab"),
             ("esc", "Dismiss the new PR mark, in the Repos pane"),
-            ("t", "Create a worktree"),
+            ("t", "Create a worktree and open its Rex session"),
             (
                 "f",
                 "Open a shell in the main checkout, in a Rex floating pane",
@@ -103,7 +103,10 @@ pub const SECTIONS: [Section; 8] = [
             ("↑ ↓ k j", "Select an issue"),
             ("enter", "Open the issue in the issue modal"),
             ("o", "Open the issue on GitHub"),
-            ("t", "Create a worktree for the issue"),
+            (
+                "t",
+                "Create a worktree for the issue and open its Rex session",
+            ),
             ("/", "Filter the issues"),
             ("esc", "Remove the filter"),
         ],

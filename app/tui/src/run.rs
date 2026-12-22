@@ -41,6 +41,7 @@ use crate::feed::{Feed, Update};
 use crate::hidden::{self, Hidden};
 use crate::poll;
 use crate::refresh::{self, Refresher};
+use crate::rex::QuickTerminal;
 use crate::runner::SystemRunner;
 use crate::stats::{self, StatsRequest};
 use crate::ui::{self, Hits};
@@ -52,8 +53,13 @@ const KEY_WAIT: Duration = Duration::from_millis(250);
 static ENHANCED_KEYS: AtomicBool = AtomicBool::new(false);
 
 /// Runs the TUI for the GitHub user `user`, using the server at `port`, until the user quits.
-/// `hidden_file` keeps the hidden worktrees.
-pub fn run(port: u16, user: String, hidden_file: PathBuf) -> Result<(), String> {
+/// `hidden_file` keeps the hidden worktrees. `quick_terminal` says what to do with the Rex quick terminal after a switch.
+pub fn run(
+    port: u16,
+    user: String,
+    hidden_file: PathBuf,
+    quick_terminal: QuickTerminal,
+) -> Result<(), String> {
     install_panic_hook();
 
     let result = open_terminal().and_then(|mut terminal| {
@@ -62,6 +68,7 @@ pub fn run(port: u16, user: String, hidden_file: PathBuf) -> Result<(), String> 
             Arc::new(Client::new(port)),
             user,
             &hidden_file,
+            quick_terminal,
         )
     });
 
@@ -130,6 +137,7 @@ fn event_loop(
     api: Arc<dyn Api>,
     user: String,
     hidden_file: &Path,
+    quick_terminal: QuickTerminal,
 ) -> Result<(), String> {
     let (cache, requests) = mpsc::channel();
     let (sender, updates) = mpsc::channel();
@@ -160,6 +168,7 @@ fn event_loop(
             spawn_action(
                 listing,
                 Arc::clone(&api),
+                quick_terminal,
                 cache.clone(),
                 result_sender.clone(),
             );
@@ -191,6 +200,7 @@ fn event_loop(
                 action => spawn_action(
                     action,
                     Arc::clone(&api),
+                    quick_terminal,
                     cache.clone(),
                     result_sender.clone(),
                 ),
@@ -318,11 +328,12 @@ fn lazygit(terminal: &mut DefaultTerminal, app: &mut App, worktree: &str) -> Res
 fn spawn_action(
     action: Action,
     api: Arc<dyn Api>,
+    quick_terminal: QuickTerminal,
     cache: Sender<()>,
     results: Sender<Result<Outcome, String>>,
 ) {
     thread::spawn(move || {
-        let result = actions::run(&action, api.as_ref(), &SystemRunner);
+        let result = actions::run(&action, api.as_ref(), &SystemRunner, quick_terminal);
 
         let changes_board = matches!(
             action,
@@ -334,13 +345,11 @@ fn spawn_action(
                 | Action::ResetBranch(_)
                 | Action::Checkout { .. }
                 | Action::NewWorktree(_)
-                | Action::NewIssueWorktree { .. }
         );
 
-        let refresh = result.is_ok() && changes_board;
         let _ = results.send(result);
 
-        if refresh {
+        if changes_board {
             let _ = cache.send(());
         }
     });

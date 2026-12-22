@@ -22,27 +22,65 @@ use crate::board::Row;
 use crate::branch::{self, Check};
 use crate::client::Api;
 use crate::model::is_temp_worktree;
-use crate::rex;
+use crate::rex::{self, QuickTerminal};
 use crate::runner::Runner;
 
 /// The command a review tab runs.
 const REVIEW: [&str; 2] = ["claude", "/jam:review"];
 
-/// Runs `action` with `api` and `runner`. Does nothing for `Lazygit`, `RefreshPrs`, `SaveHidden` and `Quit`.
-pub fn run(action: &Action, api: &dyn Api, runner: &dyn Runner) -> Result<Outcome, String> {
+/// Runs `action` with `api` and `runner`, and applies `quick_terminal` after a Rex switch.
+/// Does nothing for `Lazygit`, `RefreshPrs`, `SaveHidden` and `Quit`.
+pub fn run(
+    action: &Action,
+    api: &dyn Api,
+    runner: &dyn Runner,
+    quick_terminal: QuickTerminal,
+) -> Result<Outcome, String> {
     let home = std::env::home_dir();
     let block = std::env::var("REX_BLOCK").ok();
+    let env = Env {
+        home: home.as_deref(),
+        block: block.as_deref(),
+        quick_terminal,
+    };
 
-    run_with_env(action, api, runner, home.as_deref(), block.as_deref())
+    run_with_env(action, api, runner, &env)
 }
 
-/// Runs `action` with the home folder `home` and the Rex block `block` of the TUI.
+/// The home folder, the Rex block of the TUI, and what to do with the quick terminal after a switch.
+struct Env<'a> {
+    home: Option<&'a Path>,
+    block: Option<&'a str>,
+    quick_terminal: QuickTerminal,
+}
+
+impl<'a> Env<'a> {
+    /// The context of the Rex session `label` of `worktree` in `main`, with the first window `window`.
+    fn context(
+        &self,
+        label: &'a str,
+        window: &'a str,
+        worktree: &'a str,
+        main: &'a str,
+    ) -> rex::SessionContext<'a> {
+        rex::SessionContext {
+            label,
+            window,
+            worktree,
+            main,
+            home: self.home,
+            block: self.block,
+            quick_terminal: self.quick_terminal,
+        }
+    }
+}
+
+/// Runs `action` in the environment `env`.
 fn run_with_env(
     action: &Action,
     api: &dyn Api,
     runner: &dyn Runner,
-    home: Option<&Path>,
-    block: Option<&str>,
+    env: &Env<'_>,
 ) -> Result<Outcome, String> {
     match action {
         Action::Open { tool, worktree } => api.open(tool, worktree).map(done),
@@ -65,30 +103,18 @@ fn run_with_env(
         Action::BranchPr { worktree } => Ok(open_branch_pr(runner, worktree)),
         Action::Browse { url } => open_url(runner, url).map(done),
         Action::Float { label, folder } => {
-            rex::open_floating(runner, block, label, folder).map(done)
+            rex::open_floating(runner, env.block, label, folder).map(done)
         }
         Action::Rex { author, row } => {
             let (label, window) = session(author, row);
 
-            let context = rex::SessionContext {
-                label: &label,
-                window,
-                worktree: &row.worktree,
-                main: &row.main,
-                home,
-            };
+            let context = env.context(&label, window, &row.worktree, &row.main);
             rex::open_session(runner, &context).map(done)
         }
         Action::Review { author, row } => {
             let (label, window) = session(author, row);
 
-            let context = rex::SessionContext {
-                label: &label,
-                window,
-                worktree: &row.worktree,
-                main: &row.main,
-                home,
-            };
+            let context = env.context(&label, window, &row.worktree, &row.main);
             rex::run_in_session(runner, &context, "review", &REVIEW).map(done)
         }
         Action::CheckBranch { worktree, branch } => {
@@ -128,13 +154,7 @@ fn run_with_env(
             let label = rex::label(&pr.author, org, repo, &pr.branch);
             let window = rex::last_segment(&pr.branch);
 
-            let context = rex::SessionContext {
-                label: &label,
-                window,
-                worktree: &worktree,
-                main,
-                home,
-            };
+            let context = env.context(&label, window, &worktree, main);
             if *review {
                 rex::run_in_session(runner, &context, "review", &REVIEW)
             } else {
@@ -142,12 +162,13 @@ fn run_with_env(
             }
             .map(done)
         }
-        Action::NewWorktree(new) => api
-            .add_worktree(&new.main, &new.name, None)
-            .map(|_| Outcome::Done),
-        Action::NewIssueWorktree { main, number, name } => api
-            .add_worktree(main, name, Some(*number))
-            .map(|_| Outcome::Done),
+        Action::NewWorktree(new) => {
+            let worktree = api.add_worktree(&new.main, &new.name, new.issue)?;
+            let label = rex::label(&new.author, &new.org, &new.repo, &new.name);
+
+            let context = env.context(&label, &new.name, &worktree, &new.main);
+            rex::open_session(runner, &context).map(done)
+        }
         Action::Lazygit { .. } | Action::RefreshPrs | Action::SaveHidden(_) | Action::Quit => {
             Ok(Outcome::Done)
         }
@@ -214,8 +235,20 @@ mod tests {
 
     fn run(action: &Action, api: &dyn Api, runner: &dyn Runner) -> Result<Outcome, String> {
         let home = tempfile::tempdir().unwrap();
-        run_with_env(action, api, runner, Some(home.path()), Some("b1"))
+        let env = Env {
+            home: Some(home.path()),
+            block: Some("b1"),
+            quick_terminal: QuickTerminal::Reopen,
+        };
+
+        run_with_env(action, api, runner, &env)
     }
+
+    /// The `target.resolve` reply that places the TUI's block `b1` in a session of the main window.
+    const MAIN_WINDOW: (&str, &str) = (
+        "target.resolve",
+        r#"{"results":[{"query":"b1","status":"resolved","target":{"kind":"session","label":"jam-board"}}]}"#,
+    );
 
     /// A runner that records its calls. It returns the stdout of the first reply whose key matches an arg.
     #[derive(Default)]
@@ -266,6 +299,8 @@ mod tests {
         prs_failure: Option<&'static str>,
         /// The error of the issue listing.
         issues_failure: Option<&'static str>,
+        /// The error of a worktree creation.
+        add_failure: Option<&'static str>,
     }
 
     impl Api for StubApi {
@@ -327,7 +362,11 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("add {main} {name} {issue:?}"));
-            Ok(format!("/s/o/r/{name}"))
+
+            match self.add_failure {
+                Some(failure) => Err(failure.to_string()),
+                None => Ok(format!("/s/o/r/{name}")),
+            }
         }
 
         fn open(&self, tool: &str, worktree: &str) -> Result<(), String> {
@@ -562,6 +601,7 @@ mod tests {
                     "client.list",
                     r#"{"clients":[{"client_id":"c1","connection_state":"connected","info":{"platform":"macos"}}]}"#,
                 ),
+                MAIN_WINDOW,
             ],
             ..StubRunner::default()
         };
@@ -662,6 +702,7 @@ mod tests {
                     "client.list",
                     r#"{"clients":[{"client_id":"c1","connection_state":"connected","info":{"platform":"macos"}}]}"#,
                 ),
+                MAIN_WINDOW,
             ],
             ..StubRunner::default()
         }
@@ -753,39 +794,72 @@ mod tests {
         );
     }
 
-    #[test]
-    fn new_worktree_creates_the_worktree_without_a_rex_session() {
-        let api = StubApi::default();
-        let runner = StubRunner::default();
-        let action = Action::NewWorktree(NewWorktree {
+    /// The creation of the worktree `name` by alice in `o/r`, for the issue `issue` if any.
+    fn new_worktree(name: &str, issue: Option<u64>) -> Action {
+        Action::NewWorktree(NewWorktree {
             main: "/s/o/r/main".to_string(),
             org: "o".to_string(),
             repo: "r".to_string(),
-            name: "fix".to_string(),
-            issue: None,
-        });
-
-        assert_eq!(run(&action, &api, &runner), Ok(Outcome::Done));
-
-        assert_eq!(*api.calls.lock().unwrap(), vec!["add /s/o/r/main fix None"]);
-        assert!(runner.calls.lock().unwrap().is_empty());
+            author: "alice".to_string(),
+            name: name.to_string(),
+            issue,
+        })
     }
 
     #[test]
-    fn new_issue_worktree_creates_the_worktree_with_the_issue_and_without_a_rex_session() {
+    fn new_worktree_creates_the_worktree_and_opens_its_rex_session() {
         let api = StubApi::default();
-        let runner = StubRunner::default();
-        let action = Action::NewIssueWorktree {
-            main: "/s/o/r/main".to_string(),
-            number: 12,
-            name: "add-issues-12".to_string(),
-        };
+        let runner = empty_rex();
 
-        assert_eq!(run(&action, &api, &runner), Ok(Outcome::Done));
+        assert_eq!(
+            run(&new_worktree("fix", None), &api, &runner),
+            Ok(Outcome::Done)
+        );
+
+        assert_eq!(*api.calls.lock().unwrap(), vec!["add /s/o/r/main fix None"]);
+
+        let calls = runner.calls.lock().unwrap();
+        let create: serde_json::Value = serde_json::from_str(&calls[1].1[3]).unwrap();
+
+        assert_eq!(create["label"], "alice@o/r/fix");
+        assert_eq!(create["initial_windows"][0]["window_label"], "fix");
+        assert_eq!(
+            create["initial_windows"][0]["layout"]["block"]["options"]["cwd"],
+            "/s/o/r/fix"
+        );
+        assert_eq!(
+            calls.last().unwrap().1,
+            vec!["-C", "c1", "do", "session.select", "session_id=s1"]
+        );
+    }
+
+    #[test]
+    fn new_worktree_passes_the_issue() {
+        let api = StubApi::default();
+        let runner = empty_rex();
+
+        assert_eq!(
+            run(&new_worktree("add-issues-12", Some(12)), &api, &runner),
+            Ok(Outcome::Done)
+        );
 
         assert_eq!(
             *api.calls.lock().unwrap(),
             vec!["add /s/o/r/main add-issues-12 Some(12)"]
+        );
+    }
+
+    #[test]
+    fn a_failed_worktree_creation_opens_no_rex_session() {
+        let api = StubApi {
+            add_failure: Some("git failed"),
+            ..StubApi::default()
+        };
+        let runner = empty_rex();
+
+        assert_eq!(
+            run(&new_worktree("fix", None), &api, &runner),
+            Err("git failed".to_string())
         );
         assert!(runner.calls.lock().unwrap().is_empty());
     }
@@ -866,6 +940,7 @@ mod tests {
                     "client.list",
                     r#"{"clients":[{"client_id":"c1","connection_state":"connected","info":{"platform":"macos"}}]}"#,
                 ),
+                MAIN_WINDOW,
             ],
             ..StubRunner::default()
         };
@@ -937,14 +1012,12 @@ mod tests {
                 replies: vec![("session.list", r#"{"sessions":[]}"#)],
                 ..StubRunner::default()
             };
-            let error = run_with_env(
-                &action,
-                &StubApi::default(),
-                &runner,
-                Some(home.path()),
-                None,
-            )
-            .unwrap_err();
+            let env = Env {
+                home: Some(home.path()),
+                block: None,
+                quick_terminal: QuickTerminal::Reopen,
+            };
+            let error = run_with_env(&action, &StubApi::default(), &runner, &env).unwrap_err();
             assert!(error.contains(template.to_str().unwrap()), "{error}");
             assert_eq!(runner.calls.lock().unwrap().len(), 1);
         }

@@ -42,6 +42,12 @@ const NO_AUTOSTART: &str = "--autostart=false";
 /// The bounds of a floating pane, as `[x, y, w, h]` fractions of its window.
 const FLOATING_BOUNDS: [f64; 4] = [0.1, 0.1, 0.8, 0.8];
 
+/// The label of the Rex session that holds the quick terminal.
+const QUICK_TERMINAL: &str = "quick-terminal";
+
+/// The Rex app action that shows or hides the quick terminal.
+const TOGGLE_QUICK_TERMINAL: &str = "client.quick_terminal.toggle";
+
 /// A Rex ID, given as a string or a number.
 #[derive(Deserialize, serde::Serialize, Debug, Clone, PartialEq)]
 #[serde(untagged)]
@@ -70,6 +76,24 @@ struct Sessions {
 struct Session {
     session_id: Id,
     label: Option<String>,
+}
+
+/// The reply of `target.resolve`.
+#[derive(Deserialize)]
+struct Resolved {
+    results: Vec<Resolution>,
+}
+
+/// The result of one `target.resolve` query.
+#[derive(Deserialize)]
+struct Resolution {
+    target: Option<Target>,
+}
+
+/// What a `target.resolve` query matched.
+#[derive(Deserialize)]
+struct Target {
+    label: String,
 }
 
 /// The reply of `session.create`.
@@ -111,6 +135,15 @@ struct Focused {
     _revision: u64,
 }
 
+/// What the TUI does with the Rex quick terminal after it switches the main window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum QuickTerminal {
+    /// Shows the quick terminal again.
+    Reopen,
+    /// Leaves the quick terminal hidden.
+    Hide,
+}
+
 /// The selected checkout and the configuration scope for opening its session.
 pub struct SessionContext<'a> {
     pub label: &'a str,
@@ -118,6 +151,9 @@ pub struct SessionContext<'a> {
     pub worktree: &'a str,
     pub main: &'a str,
     pub home: Option<&'a Path>,
+    /// The Rex block of the TUI.
+    pub block: Option<&'a str>,
+    pub quick_terminal: QuickTerminal,
 }
 
 /// Focus is retained only for a newly created template, until any review tab starts.
@@ -127,7 +163,7 @@ struct Opened {
 }
 
 impl Opened {
-    fn finish(&self, runner: &dyn Runner, label: &str) -> Result<(), String> {
+    fn finish(&self, runner: &dyn Runner, context: &SessionContext<'_>) -> Result<(), String> {
         if let Some(block) = &self.focus {
             let _: Focused = call_in_session(
                 runner,
@@ -137,7 +173,7 @@ impl Opened {
             )
             .map_err(|error| partial_failure(&self.session, "final focus", error))?;
         }
-        select_session(runner, label, &self.session)
+        select_session(runner, context, &self.session)
     }
 }
 
@@ -207,7 +243,7 @@ pub fn session_labels(runner: &dyn Runner) -> Result<HashSet<String>, String> {
 
 /// Opens the selected worktree's Rex session, applying its template only on creation.
 pub fn open_session(runner: &dyn Runner, context: &SessionContext<'_>) -> Result<(), String> {
-    find_or_create_session(runner, context)?.finish(runner, context.label)
+    find_or_create_session(runner, context)?.finish(runner, context)
 }
 
 /// Starts a command in an extra tab. A new template's final focus follows this tab.
@@ -242,7 +278,7 @@ pub fn run_in_session(
         }
     })?;
 
-    opened.finish(runner, context.label)
+    opened.finish(runner, context)
 }
 
 /// Opens a focused floating shell labelled `label` in `folder`, over the Rex window that holds the block `block`.
@@ -316,23 +352,72 @@ fn find_or_create_session(
     }
 }
 
-/// Switches a connected Rex app to the session `session`, labelled `label`.
-fn select_session(runner: &dyn Runner, label: &str, session: &Id) -> Result<(), String> {
+/// Switches the main window of a connected Rex app to the session `session`.
+/// From the quick terminal, it hides the quick terminal first, and shows it again unless `context` says to hide it.
+fn select_session(
+    runner: &dyn Runner,
+    context: &SessionContext<'_>,
+    session: &Id,
+) -> Result<(), String> {
+    let label = context.label;
     let client = app_client(runner)?
         .ok_or_else(|| format!("Rex session {label} exists, but no Rex app is connected"))?;
 
-    let args = [
+    let quick = match context.block {
+        Some(block) => in_quick_terminal(runner, block)?,
+        None => false,
+    };
+
+    if quick {
+        perform(runner, &client, TOGGLE_QUICK_TERMINAL, &[])?;
+    }
+
+    perform(
+        runner,
+        &client,
+        "session.select",
+        &[format!("session_id={session}")],
+    )?;
+
+    if quick && context.quick_terminal == QuickTerminal::Reopen {
+        perform(runner, &client, TOGGLE_QUICK_TERMINAL, &[])?;
+    }
+
+    Ok(())
+}
+
+/// Whether the Rex block `block` is in the quick terminal.
+fn in_quick_terminal(runner: &dyn Runner, block: &str) -> Result<bool, String> {
+    let reply: Resolved = call(
+        runner,
+        "target.resolve",
+        json!({ "kinds": ["session"], "queries": [block] }),
+    )?;
+
+    let label = reply
+        .results
+        .into_iter()
+        .next()
+        .and_then(|result| result.target)
+        .map(|target| target.label);
+
+    Ok(label.as_deref() == Some(QUICK_TERMINAL))
+}
+
+/// Asks the Rex app `client` to perform `action` with the `KEY=VALUE` arguments `args`.
+fn perform(runner: &dyn Runner, client: &Id, action: &str, args: &[String]) -> Result<(), String> {
+    let mut command = vec![
         "-C".to_string(),
         client.to_string(),
         "do".to_string(),
-        "session.select".to_string(),
-        format!("session_id={session}"),
+        action.to_string(),
     ];
+    command.extend_from_slice(args);
 
     runner
-        .run("rex", &args)
+        .run("rex", &command)
         .map(|_| ())
-        .map_err(|error| format!("rex do session.select failed: {error}"))
+        .map_err(|error| format!("rex do {action} failed: {error}"))
 }
 
 /// The ID of the first session labelled `label`.
@@ -559,6 +644,8 @@ mod tests {
                 worktree,
                 main: "/main",
                 home: Some(home.path()),
+                block: None,
+                quick_terminal: QuickTerminal::Reopen,
             },
         )
     }
@@ -580,6 +667,8 @@ mod tests {
                 worktree,
                 main: "/main",
                 home: Some(home.path()),
+                block: None,
+                quick_terminal: QuickTerminal::Reopen,
             },
             tab,
             command,
@@ -873,6 +962,99 @@ mod tests {
         }
     }
 
+    /// The calls of opening the existing session `s1` from the TUI in the block `b1`, whose session is labelled `pane_session`.
+    fn open_from_block(pane_session: &str, quick_terminal: QuickTerminal) -> Vec<Vec<String>> {
+        let sessions = r#"{"sessions":[{"session_id":"s1","label":"me@o/r/feat"}]}"#;
+        let resolved = json!({
+            "results": [{
+                "query": "b1",
+                "status": "resolved",
+                "target": { "kind": "session", "session_id": "s9", "label": pane_session }
+            }]
+        })
+        .to_string();
+        let runner = StubRunner::new(&[
+            ("session.list", sessions),
+            (
+                "client.list",
+                clients(&[("c1", "connected", "macos")]).as_str(),
+            ),
+            ("target.resolve", resolved.as_str()),
+        ]);
+        let home = tempfile::tempdir().unwrap();
+        let context = SessionContext {
+            label: LABEL,
+            window: "feat",
+            worktree: "/w/feat",
+            main: "/main",
+            home: Some(home.path()),
+            block: Some("b1"),
+            quick_terminal,
+        };
+
+        assert_eq!(super::open_session(&runner, &context), Ok(()));
+
+        runner.calls()
+    }
+
+    /// The `target.resolve` call of the session that holds the block `b1`.
+    fn resolve_block() -> Vec<String> {
+        words(&[
+            "rex",
+            "api",
+            "call",
+            "target.resolve",
+            r#"{"kinds":["session"],"queries":["b1"]}"#,
+        ])
+    }
+
+    /// The call that shows or hides the quick terminal of the client `c1`.
+    fn toggle() -> Vec<String> {
+        words(&["rex", "-C", "c1", "do", "client.quick_terminal.toggle"])
+    }
+
+    #[test]
+    fn the_quick_terminal_hides_while_the_main_window_switches_then_shows_again() {
+        assert_eq!(
+            open_from_block("quick-terminal", QuickTerminal::Reopen),
+            vec![
+                list_sessions(),
+                list_clients(),
+                resolve_block(),
+                toggle(),
+                select("c1", "s1"),
+                toggle(),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_quick_terminal_stays_hidden_when_asked() {
+        assert_eq!(
+            open_from_block("quick-terminal", QuickTerminal::Hide),
+            vec![
+                list_sessions(),
+                list_clients(),
+                resolve_block(),
+                toggle(),
+                select("c1", "s1"),
+            ]
+        );
+    }
+
+    #[test]
+    fn another_window_switches_without_touching_the_quick_terminal() {
+        assert_eq!(
+            open_from_block("jam-board", QuickTerminal::Reopen),
+            vec![
+                list_sessions(),
+                list_clients(),
+                resolve_block(),
+                select("c1", "s1"),
+            ]
+        );
+    }
+
     #[test]
     fn session_labels_lists_the_labels() {
         let sessions = r#"{"sessions":[{"session_id":"s1","label":"me@o/r/a"},{"session_id":2}]}"#;
@@ -1120,6 +1302,8 @@ mod tests {
                 worktree: &self.worktree,
                 main: &self.main,
                 home: Some(self.home.path()),
+                block: None,
+                quick_terminal: QuickTerminal::Reopen,
             }
         }
     }
