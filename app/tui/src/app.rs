@@ -99,6 +99,8 @@ pub enum Action {
     Rex { author: String, row: Box<Row> },
     /// Runs `claude /jam:review` in a new tab of the Rex session of `row`, labelled with `author`.
     Review { author: String, row: Box<Row> },
+    /// Runs `claude` in a new tab of the Rex session of `row`, labelled with `author`.
+    Claude { author: String, row: Box<Row> },
     /// Opens a dashboard page in the browser.
     Page(Page),
     /// Opens on GitHub the PR of the branch of `worktree`, open, closed or merged.
@@ -1025,6 +1027,10 @@ impl App {
                 author: row.author.clone(),
                 row: Box::new(row),
             }),
+            KeyCode::Char('c') if !command => Some(Action::Claude {
+                author: row.author.clone(),
+                row: Box::new(row),
+            }),
             KeyCode::Char('R') => Some(Action::CheckBranch {
                 worktree,
                 branch: row.branch,
@@ -1544,6 +1550,7 @@ mod tests {
             Char('g'),
             Char('o'),
             Char('r'),
+            Char('c'),
             Char('R'),
             Char('d'),
             Enter,
@@ -1647,6 +1654,7 @@ mod tests {
             Char('i'),
             Char('g'),
             Char('r'),
+            Char('c'),
             Char('R'),
             Char('d'),
             Esc,
@@ -2218,9 +2226,17 @@ mod tests {
             app.key(press(Char('r'))),
             Some(Action::Review {
                 author: USER.to_string(),
+                row: Box::new(mine.clone()),
+            })
+        );
+        assert_eq!(
+            app.key(press(Char('c'))),
+            Some(Action::Claude {
+                author: USER.to_string(),
                 row: Box::new(mine),
             })
         );
+        assert_eq!(app.key(command(Char('c'))), None);
         assert_eq!(
             app.key(press(Char('R'))),
             Some(Action::CheckBranch {
@@ -2267,6 +2283,13 @@ mod tests {
         assert_eq!(
             app.key(press(Char('r'))),
             Some(Action::Review {
+                author: "alice".to_string(),
+                row: Box::new(review.clone()),
+            })
+        );
+        assert_eq!(
+            app.key(press(Char('c'))),
+            Some(Action::Claude {
                 author: "alice".to_string(),
                 row: Box::new(review),
             })

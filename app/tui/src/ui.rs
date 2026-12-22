@@ -34,13 +34,14 @@ use crate::help::{self, Help};
 use crate::model::{Ci, Issue, Pr};
 
 /// The keys the footer lists on a worktree row, with their labels.
-const KEYS: [(&str, &str); 17] = [
+const KEYS: [(&str, &str); 18] = [
     ("e", "zed"),
     ("i", "intellij"),
     ("g", "lazygit"),
     ("f", "float"),
     ("o", "github"),
     ("r", "review"),
+    ("c", "claude"),
     ("R", "refresh"),
     ("d", "delete"),
     ("h", "hide"),
@@ -1175,7 +1176,7 @@ mod tests {
     use crate::hidden::Hidden;
     use crate::model::{Review, WorktreeStats};
 
-    const KEY_LIST: &str = "zed: e | intellij: i | lazygit: g | float: f | github: o | review: r | refresh: R | delete: d | hide: h | hidden: H | active: a | terminal: w | dismiss: esc | reload: ⌘r | filter: / | help: ? | quit: q";
+    const KEY_LIST: &str = "zed: e | intellij: i | lazygit: g | float: f | github: o | review: r | claude: c | refresh: R | delete: d | hide: h | hidden: H | active: a | terminal: w | dismiss: esc | reload: ⌘r | filter: / | help: ? | quit: q";
 
     const QUIT_TEXT: &str = " Quit jam-board?  Confirm (q), Cancel (n/Esc) ";
 
@@ -2623,7 +2624,7 @@ mod tests {
 
     #[test]
     fn the_footer_shows_the_keys_and_the_version() {
-        let screen = render_sized(&app(Some(board())), 220, 32);
+        let screen = render_sized(&app(Some(board())), 240, 32);
 
         let footer = screen.last().unwrap();
         assert!(footer.contains(KEY_LIST), "{footer}");
@@ -2850,7 +2851,7 @@ mod tests {
         let mut app = app(Some(board()));
         app.key(press(KeyCode::Char('?')));
 
-        let screen = render_sized(&app, 140, 70);
+        let screen = render_sized(&app, 140, 75);
 
         assert_eq!(lines_with(&screen, " Help ").len(), 1);
 
@@ -2876,7 +2877,7 @@ mod tests {
         let mut app = app(Some(board()));
         app.key(press(KeyCode::Char('?')));
 
-        let screen = render_sized(&app, 140, 45);
+        let screen = render_sized(&app, 140, 50);
 
         let zed = column(line_with(&screen, "Open in Zed"), "Open in Zed");
         let quit = column(line_with(&screen, "Quit, after"), "Quit, after");

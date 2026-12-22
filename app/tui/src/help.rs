@@ -48,7 +48,14 @@ pub const SECTIONS: [Section; 8] = [
             ("f", "Open a shell in it, in a Rex floating pane"),
             ("o", "Open the branch's PR on GitHub"),
             ("⌘o", "Open its Jam Board page in the browser"),
-            ("r", "Run /jam:review in a new tab of its Rex session"),
+            (
+                "r",
+                "Run /jam:review in a new tab of its Rex session, or in a new session",
+            ),
+            (
+                "c",
+                "Run Claude in a new tab of its Rex session, or in a new session",
+            ),
             ("R", "Fetch the upstream and compare the branch with it"),
             ("d", "Delete the worktree and its branch"),
             (
@@ -173,7 +180,7 @@ mod tests {
 
     #[test]
     fn line_count_holds_titles_keys_and_blank_lines() {
-        assert_eq!(line_count(), 52 + 8 + 7);
+        assert_eq!(line_count(), 53 + 8 + 7);
     }
 
     #[test]

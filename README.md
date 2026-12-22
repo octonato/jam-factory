@@ -262,7 +262,7 @@ Then invoke the factory with a description: `/jam:take Add rate limiting` in Cla
 
 ### Rex session templates
 
-Jam Board TUI can create reusable Rex layouts when you press Enter on a worktree, create a worktree, check out a PR or start a review. Set `rexTemplate` on each repo that uses the file. The configured main checkout selects the template; every terminal starts in the selected worktree's root. These two repos share the same template, even though their checkouts live in different folders:
+Jam Board TUI can create reusable Rex layouts when you press Enter on a worktree, create a worktree, check out a PR, start a review or start Claude. Set `rexTemplate` on each repo that uses the file. The configured main checkout selects the template; every terminal starts in the selected worktree's root. These two repos share the same template, even though their checkouts live in different folders:
 
 ```json
 {
@@ -318,7 +318,7 @@ A complete template with nested splits, a floating terminal and initial focus on
 
 `command` is a nonempty executable-and-arguments array. Rex receives each argument exactly, including spaces and empty arguments after the executable, using its login-shell environment. Jam Board performs no shell interpolation: `"$HOME"` remains a literal argument. To use shell syntax, explicitly request a shell, for example `["sh", "-c", "printf '%s\\n' hello"]`. Omit `command` to open the default login shell. Every pane uses the worktree's absolute path as its working directory and its id as its label.
 
-Without `rexTemplate`, the TUI creates the usual single shell. A matching existing Rex session is reused without reading the template or reapplying focus, even if the file is now missing or invalid. For a new session, the whole file and worktree directory are checked before creation. Rex creates the tiled window, adds floating layers in file order, then explicitly focuses the requested pane before selecting the session in Rex.app. A review still starts its extra review tab; final template focus follows that command.
+Without `rexTemplate`, `r` and `c` on a worktree create a session whose only tab runs Claude, and Enter creates one with a single shell. A matching existing Rex session is reused without reading the template or reapplying focus, even if the file is now missing or invalid. Opening a session with no tabs, such as after Claude exits, adds a shell in the worktree. For a new session, the whole file and worktree directory are checked before creation. Rex creates the tiled window, adds floating layers in file order, then explicitly focuses the requested pane before selecting the session in Rex.app. A review still starts its extra review tab, and `c` adds its Claude tab the same way; final template focus follows that command.
 
 If a later layer or final focus fails, the TUI reports the failed step and surviving session id. Programs already started keep running. It does not destroy the session, retry creation or switch Rex.app to a partial setup. Reopening that session uses its current layout.
 

@@ -16,7 +16,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use jam_factory_store::root::resolve_repo_entries;
 
@@ -96,7 +96,7 @@ struct Target {
     label: String,
 }
 
-/// The reply of `session.create`.
+/// The reply of `session.create` and of `rex new`.
 #[derive(Deserialize)]
 struct Created {
     session_id: Id,
@@ -129,6 +129,13 @@ struct InspectedBlock {
     window_id: Id,
 }
 
+/// The reply of `rex session inspect`. A session with no tabs has no `windows`.
+#[derive(Deserialize)]
+struct InspectedSession {
+    #[serde(default)]
+    windows: Vec<Value>,
+}
+
 #[derive(Deserialize)]
 struct Focused {
     #[serde(rename = "revision")]
@@ -156,7 +163,7 @@ pub struct SessionContext<'a> {
     pub quick_terminal: QuickTerminal,
 }
 
-/// Focus is retained only for a newly created template, until any review tab starts.
+/// Focus is retained only for a newly created template, until any command tab starts.
 struct Opened {
     session: Id,
     focus: Option<Id>,
@@ -242,19 +249,68 @@ pub fn session_labels(runner: &dyn Runner) -> Result<HashSet<String>, String> {
 }
 
 /// Opens the selected worktree's Rex session, applying its template only on creation.
+/// An existing session with no tabs gets a shell tab.
 pub fn open_session(runner: &dyn Runner, context: &SessionContext<'_>) -> Result<(), String> {
-    find_or_create_session(runner, context)?.finish(runner, context)
+    if let Some(session) = find_session(runner, context.label)? {
+        if !has_tabs(runner, &session)? {
+            add_shell(runner, context, &session)?;
+        }
+
+        return select_session(runner, context, &session);
+    }
+
+    match template_path(context)? {
+        Some(path) => create_template_session(runner, context, &path)?.finish(runner, context),
+        None => {
+            let session = create_session(runner, context.label, context.window, context.worktree)?;
+
+            select_session(runner, context, &session)
+        }
+    }
 }
 
-/// Starts a command in an extra tab. A new template's final focus follows this tab.
+/// Starts a command in a new tab. Without a template, a missing session is created with only this tab.
+/// A new template's final focus follows this tab.
 pub fn run_in_session(
     runner: &dyn Runner,
     context: &SessionContext<'_>,
     tab: &str,
     command: &[&str],
 ) -> Result<(), String> {
-    let opened = find_or_create_session(runner, context)?;
-    let session_arg = opened.session.to_string();
+    if let Some(session) = find_session(runner, context.label)? {
+        run_in_tab(runner, context, &session, tab, command)
+            .map_err(|error| format!("rex run failed: {error}"))?;
+
+        return select_session(runner, context, &session);
+    }
+
+    match template_path(context)? {
+        Some(path) => {
+            let opened = create_template_session(runner, context, &path)?;
+            let step = format!("{tab} command (rex run)");
+
+            run_in_tab(runner, context, &opened.session, tab, command)
+                .map_err(|error| partial_failure(&opened.session, &step, error))?;
+
+            opened.finish(runner, context)
+        }
+        None => {
+            let session = create_command_session(runner, context, tab, command)?;
+
+            select_session(runner, context, &session)
+        }
+    }
+}
+
+/// Runs `command` in a new tab of `session`, labelled `tab`.
+fn run_in_tab(
+    runner: &dyn Runner,
+    context: &SessionContext<'_>,
+    session: &Id,
+    tab: &str,
+    command: &[&str],
+) -> Result<(), String> {
+    let session_arg = session.to_string();
     let args: Vec<String> = [
         "run",
         "-s",
@@ -270,15 +326,7 @@ pub fn run_in_session(
     .map(|arg| arg.to_string())
     .collect();
 
-    runner.run("rex", &args).map_err(|error| {
-        if opened.focus.is_some() {
-            partial_failure(&opened.session, "review command (rex run)", error)
-        } else {
-            format!("rex run failed: {error}")
-        }
-    })?;
-
-    opened.finish(runner, context)
+    runner.run("rex", &args).map(|_| ())
 }
 
 /// Opens a focused floating shell labelled `label` in `folder`, over the Rex window that holds the block `block`.
@@ -318,38 +366,19 @@ pub fn open_floating(
     Ok(())
 }
 
-fn find_or_create_session(
-    runner: &dyn Runner,
-    context: &SessionContext<'_>,
-) -> Result<Opened, String> {
-    if let Some(session) = find_session(runner, context.label)? {
-        return Ok(Opened {
-            session,
-            focus: None,
-        });
-    }
-
-    // Reuse deliberately precedes all home/config/template access.
+/// The template file of the main checkout, if any.
+fn template_path(context: &SessionContext<'_>) -> Result<Option<PathBuf>, String> {
     let home = context
         .home
         .ok_or("Cannot find home folder for Rex configuration")?;
     let entries = resolve_repo_entries(home).map_err(|error| error.to_string())?;
-    let path = entries
-        .iter()
-        .find(|entry| entry.location == Path::new(context.main))
-        .and_then(|entry| entry.rex_template.as_deref());
 
-    match path {
-        Some(path) => create_template_session(runner, context, path),
-        None => {
-            create_session(runner, context.label, context.window, context.worktree).map(|session| {
-                Opened {
-                    session,
-                    focus: None,
-                }
-            })
-        }
-    }
+    let path = entries
+        .into_iter()
+        .find(|entry| entry.location == Path::new(context.main))
+        .and_then(|entry| entry.rex_template);
+
+    Ok(path)
 }
 
 /// Switches the main window of a connected Rex app to the session `session`.
@@ -456,6 +485,74 @@ fn create_session(
     let reply: Created = call(runner, "session.create", args)?;
 
     Ok(reply.session_id)
+}
+
+/// Creates the session of `context` with one tab labelled `tab`, which runs `command` in the worktree, and gives its ID.
+fn create_command_session(
+    runner: &dyn Runner,
+    context: &SessionContext<'_>,
+    tab: &str,
+    command: &[&str],
+) -> Result<Id, String> {
+    let args: Vec<String> = [
+        "new",
+        context.label,
+        "--window",
+        tab,
+        "--cwd",
+        context.worktree,
+        "--json",
+        "--",
+    ]
+    .iter()
+    .chain(command)
+    .map(|arg| arg.to_string())
+    .collect();
+
+    let reply = runner
+        .run("rex", &args)
+        .map_err(|error| format!("rex new failed: {error}"))?;
+    let created: Created =
+        serde_json::from_str(&reply).map_err(|error| format!("Bad reply to rex new: {error}"))?;
+
+    Ok(created.session_id)
+}
+
+/// Whether `session` holds at least one tab.
+fn has_tabs(runner: &dyn Runner, session: &Id) -> Result<bool, String> {
+    let inspect = ["session", "inspect", &session.to_string(), "--json"].map(str::to_string);
+
+    let reply = runner
+        .run("rex", &inspect)
+        .map_err(|error| format!("rex session inspect failed: {error}"))?;
+    let inspected: InspectedSession = serde_json::from_str(&reply)
+        .map_err(|error| format!("Bad reply to rex session inspect: {error}"))?;
+
+    Ok(!inspected.windows.is_empty())
+}
+
+/// Adds a shell tab in the worktree to `session`, labelled with the window of `context`.
+fn add_shell(
+    runner: &dyn Runner,
+    context: &SessionContext<'_>,
+    session: &Id,
+) -> Result<(), String> {
+    let args = [
+        "window",
+        "new",
+        context.window,
+        "-s",
+        &session.to_string(),
+        "-c",
+        context.worktree,
+        "--json",
+    ]
+    .map(str::to_string);
+
+    runner
+        .run("rex", &args)
+        .map(|_| ())
+        .map_err(|error| format!("rex window new failed: {error}"))
 }
 
 /// All errors after creation retain the session and its already-running programs.
@@ -735,6 +832,13 @@ mod tests {
         words(&["rex", "api", "call", "client.list", r#"{"kinds":["app"]}"#])
     }
 
+    fn inspect(session: &str) -> Vec<String> {
+        words(&["rex", "session", "inspect", session, "--json"])
+    }
+
+    /// A `rex session inspect` reply of a session with one tab.
+    const ONE_TAB: &str = r#"{"session_id":"s1","windows":[{"window_id":"w1"}]}"#;
+
     fn select(client: &str, session: &str) -> Vec<String> {
         words(&[
             "rex",
@@ -761,7 +865,11 @@ mod tests {
     /// The client the Rex app gets switched with, after `client.list` gives `reply`.
     fn chosen_client(reply: &str) -> Option<String> {
         let sessions = r#"{"sessions":[{"session_id":"s1","label":"me@o/r/feat"}]}"#;
-        let runner = StubRunner::new(&[("session.list", sessions), ("client.list", reply)]);
+        let runner = StubRunner::new(&[
+            ("session.list", sessions),
+            ("inspect", ONE_TAB),
+            ("client.list", reply),
+        ]);
 
         open_session(&runner, LABEL, "feat", "/w/feat").ok()?;
 
@@ -796,6 +904,7 @@ mod tests {
         ]}"#;
         let runner = StubRunner::new(&[
             ("session.list", sessions),
+            ("inspect", ONE_TAB),
             (
                 "client.list",
                 clients(&[("c1", "connected", "macos")]).as_str(),
@@ -806,8 +915,80 @@ mod tests {
 
         assert_eq!(
             runner.calls(),
-            vec![list_sessions(), list_clients(), select("c1", "s2")]
+            vec![
+                list_sessions(),
+                inspect("s2"),
+                list_clients(),
+                select("c1", "s2")
+            ]
         );
+    }
+
+    #[test]
+    fn an_existing_session_with_no_tabs_gets_a_shell_tab() {
+        for inspected in [
+            json!({"session_id": "s2"}),
+            json!({"session_id": "s2", "windows": []}),
+        ] {
+            let runner = RecordedRunner::new(vec![
+                Ok(json!({"sessions": [{"session_id": "s2", "label": LABEL}]})),
+                Ok(inspected),
+                Ok(json!({"window_id": "w1", "block_ids": ["b1"], "revision": 3})),
+                Ok(json!({"clients": [{"client_id": "c1"}]})),
+                Ok(json!({})),
+            ]);
+
+            assert_eq!(open_session(&runner, LABEL, "feat", "/w/feat x"), Ok(()));
+
+            assert_eq!(
+                runner.calls(),
+                vec![
+                    list_sessions(),
+                    inspect("s2"),
+                    words(&[
+                        "rex",
+                        "window",
+                        "new",
+                        "feat",
+                        "-s",
+                        "s2",
+                        "-c",
+                        "/w/feat x",
+                        "--json"
+                    ]),
+                    list_clients(),
+                    select("c1", "s2")
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_failure_to_inspect_or_add_a_tab_names_the_command() {
+        for (replies, message) in [
+            (
+                vec![Err("no server")],
+                "rex session inspect failed: no server",
+            ),
+            (
+                vec![Ok(json!({"windows": 1}))],
+                "Bad reply to rex session inspect: ",
+            ),
+            (
+                vec![Ok(json!({"session_id": "s2"})), Err("no server")],
+                "rex window new failed: no server",
+            ),
+        ] {
+            let calls = replies.len() + 1;
+            let sessions = json!({"sessions": [{"session_id": "s2", "label": LABEL}]});
+            let runner =
+                RecordedRunner::new(std::iter::once(Ok(sessions)).chain(replies).collect());
+
+            let error = open_session(&runner, LABEL, "feat", "/w/feat").unwrap_err();
+
+            assert!(error.starts_with(message), "{error}");
+            assert_eq!(runner.calls().len(), calls);
+        }
     }
 
     #[test]
@@ -902,35 +1083,61 @@ mod tests {
     }
 
     #[test]
-    fn run_in_session_creates_a_missing_session_first() {
-        let runner = StubRunner::new(&[
-            ("session.list", r#"{"sessions":[]}"#),
-            ("session.create", r#"{"session_id":9}"#),
-            (
-                "client.list",
-                clients(&[("c1", "connected", "macos")]).as_str(),
-            ),
+    fn run_in_session_creates_a_missing_session_with_only_the_command_tab() {
+        let runner = RecordedRunner::new(vec![
+            Ok(json!({"sessions": []})),
+            Ok(json!({"session_id": "s9", "initial_windows": [{"window_id": "w1"}]})),
+            Ok(json!({"clients": [{"client_id": "c1"}]})),
+            Ok(json!({})),
         ]);
 
         let result = run_in_session(
             &runner,
             LABEL,
             "feat",
-            "/w/feat",
+            "/w/feat x",
             "review",
             &["claude", "/jam:review"],
         );
 
-        let calls = runner.calls();
-
         assert_eq!(result, Ok(()));
-        assert_eq!(calls.len(), 5, "{calls:?}");
         assert_eq!(
-            calls[1][..4],
-            words(&["rex", "api", "call", "session.create"])
+            runner.calls(),
+            vec![
+                list_sessions(),
+                words(&[
+                    "rex",
+                    "new",
+                    LABEL,
+                    "--window",
+                    "review",
+                    "--cwd",
+                    "/w/feat x",
+                    "--json",
+                    "--",
+                    "claude",
+                    "/jam:review"
+                ]),
+                list_clients(),
+                select("c1", "s9")
+            ]
         );
-        assert_eq!(calls[2], run_review("9"));
-        assert_eq!(calls[4], select("c1", "9"));
+    }
+
+    #[test]
+    fn a_failure_to_create_a_session_with_a_command_names_the_command() {
+        for (reply, message) in [
+            (Err("no server"), "rex new failed: no server"),
+            (Ok(json!({})), "Bad reply to rex new: "),
+        ] {
+            let runner = RecordedRunner::new(vec![Ok(json!({"sessions": []})), reply]);
+
+            let error = run_in_session(&runner, LABEL, "feat", "/w/feat", "claude", &["claude"])
+                .unwrap_err();
+
+            assert!(error.starts_with(message), "{error}");
+            assert_eq!(runner.calls().len(), 2);
+        }
     }
 
     #[test]
@@ -951,14 +1158,20 @@ mod tests {
         let sessions = r#"{"sessions":[{"session_id":"s1","label":"me@o/r/feat"}]}"#;
 
         for reply in [clients(&[]), clients(&[("c1", "lost", "macos")])] {
-            let runner =
-                StubRunner::new(&[("session.list", sessions), ("client.list", reply.as_str())]);
+            let runner = StubRunner::new(&[
+                ("session.list", sessions),
+                ("inspect", ONE_TAB),
+                ("client.list", reply.as_str()),
+            ]);
 
             assert_eq!(
                 open_session(&runner, LABEL, "feat", "/w/feat"),
                 Err("Rex session me@o/r/feat exists, but no Rex app is connected".to_string())
             );
-            assert_eq!(runner.calls(), vec![list_sessions(), list_clients()]);
+            assert_eq!(
+                runner.calls(),
+                vec![list_sessions(), inspect("s1"), list_clients()]
+            );
         }
     }
 
@@ -975,6 +1188,7 @@ mod tests {
         .to_string();
         let runner = StubRunner::new(&[
             ("session.list", sessions),
+            ("inspect", ONE_TAB),
             (
                 "client.list",
                 clients(&[("c1", "connected", "macos")]).as_str(),
@@ -1019,6 +1233,7 @@ mod tests {
             open_from_block("quick-terminal", QuickTerminal::Reopen),
             vec![
                 list_sessions(),
+                inspect("s1"),
                 list_clients(),
                 resolve_block(),
                 toggle(),
@@ -1034,6 +1249,7 @@ mod tests {
             open_from_block("quick-terminal", QuickTerminal::Hide),
             vec![
                 list_sessions(),
+                inspect("s1"),
                 list_clients(),
                 resolve_block(),
                 toggle(),
@@ -1048,6 +1264,7 @@ mod tests {
             open_from_block("jam-board", QuickTerminal::Reopen),
             vec![
                 list_sessions(),
+                inspect("s1"),
                 list_clients(),
                 resolve_block(),
                 select("c1", "s1"),
@@ -1448,6 +1665,36 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_command_tab_names_rex_run_and_the_surviving_template_session() {
+        let fixture = TemplateHome::new("notes");
+        let existing = json!({"sessions": [{"session_id": "existing", "label": LABEL}]});
+
+        let mut created = template_replies();
+        created.truncate(4);
+        created.push(Err("no server"));
+
+        for (replies, message) in [
+            (
+                vec![Ok(existing), Err("no server")],
+                "rex run failed: no server",
+            ),
+            (
+                created,
+                "Rex template claude command (rex run) failed in surviving session new-session: no server",
+            ),
+        ] {
+            let calls = replies.len();
+            let runner = RecordedRunner::new(replies);
+
+            let error = super::run_in_session(&runner, &fixture.context(), "claude", &["claude"])
+                .unwrap_err();
+
+            assert!(error.starts_with(message), "{error}");
+            assert_eq!(runner.calls().len(), calls);
+        }
+    }
+
+    #[test]
     fn existing_sessions_skip_missing_invalid_and_unreadable_templates_and_config() {
         let fixture = TemplateHome::new("notes");
         for contents in [
@@ -1476,9 +1723,11 @@ mod tests {
                 let mut replies = vec![Ok(
                     json!({"sessions": [{"session_id": "existing", "label": LABEL}]}),
                 )];
-                if review {
-                    replies.push(Ok(json!({})));
-                }
+                replies.push(Ok(if review {
+                    json!({})
+                } else {
+                    json!({"windows": [{"window_id": "w1"}]})
+                }));
                 replies.extend([
                     Ok(json!({"clients": [{"client_id": "app"}]})),
                     Ok(json!({})),
@@ -1496,7 +1745,7 @@ mod tests {
                 };
                 assert_eq!(result, Ok(()));
                 let calls = runner.calls();
-                assert_eq!(calls.len(), if review { 4 } else { 3 });
+                assert_eq!(calls.len(), 4);
                 assert_eq!(calls.last(), Some(&select("app", "existing")));
                 assert!(calls.iter().all(|call| !call.iter().any(|arg| {
                     ["session.create", "session.new_layer", "session.focus_block"]

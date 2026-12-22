@@ -28,6 +28,9 @@ use crate::runner::Runner;
 /// The command a review tab runs.
 const REVIEW: [&str; 2] = ["claude", "/jam:review"];
 
+/// The command a Claude tab runs.
+const CLAUDE: [&str; 1] = ["claude"];
+
 /// Runs `action` with `api` and `runner`, and applies `quick_terminal` after a Rex switch.
 /// Does nothing for `Lazygit`, `RefreshPrs`, `SaveHidden` and `Quit`.
 pub fn run(
@@ -116,6 +119,12 @@ fn run_with_env(
 
             let context = env.context(&label, window, &row.worktree, &row.main);
             rex::run_in_session(runner, &context, "review", &REVIEW).map(done)
+        }
+        Action::Claude { author, row } => {
+            let (label, window) = session(author, row);
+
+            let context = env.context(&label, window, &row.worktree, &row.main);
+            rex::run_in_session(runner, &context, "claude", &CLAUDE).map(done)
         }
         Action::CheckBranch { worktree, branch } => {
             let outcome = match branch::check(runner, worktree, branch)? {
@@ -638,6 +647,81 @@ mod tests {
     }
 
     #[test]
+    fn review_and_claude_create_the_missing_rex_session_of_the_row() {
+        let author = "alice".to_string();
+        let review = Action::Review {
+            author: author.clone(),
+            row: feat(),
+        };
+        let claude = Action::Claude {
+            author,
+            row: feat(),
+        };
+
+        for (action, tab, command) in [
+            (review, "review", vec!["claude", "/jam:review"]),
+            (claude, "claude", vec!["claude"]),
+        ] {
+            let api = StubApi::default();
+            let runner = empty_rex();
+
+            assert_eq!(run(&action, &api, &runner), Ok(Outcome::Done));
+
+            let calls = runner.calls.lock().unwrap();
+            let new = [
+                "new",
+                "alice@o/r/feat",
+                "--window",
+                tab,
+                "--cwd",
+                "/w/feat",
+                "--json",
+                "--",
+            ];
+
+            assert_eq!(calls[1].0, "rex");
+            assert_eq!(calls[1].1, [&new[..], &command].concat());
+            assert!(calls.iter().all(|(_, args)| args[0] != "run"), "{calls:?}");
+            assert_eq!(
+                calls.last().unwrap().1,
+                ["-C", "c1", "do", "session.select", "session_id=s1"]
+            );
+        }
+    }
+
+    #[test]
+    fn claude_adds_a_tab_to_the_rex_session_of_the_row() {
+        let api = StubApi::default();
+        let runner = StubRunner {
+            replies: vec![
+                (
+                    "session.list",
+                    r#"{"sessions":[{"session_id":"s1","label":"alice@o/r/feat"}]}"#,
+                ),
+                (
+                    "client.list",
+                    r#"{"clients":[{"client_id":"c1","connection_state":"connected","info":{"platform":"macos"}}]}"#,
+                ),
+                MAIN_WINDOW,
+            ],
+            ..StubRunner::default()
+        };
+        let action = Action::Claude {
+            author: "alice".to_string(),
+            row: feat(),
+        };
+
+        assert_eq!(run(&action, &api, &runner), Ok(Outcome::Done));
+
+        assert_eq!(
+            runner.calls.lock().unwrap()[1].1,
+            [
+                "run", "-s", "s1", "-c", "/w/feat", "--label", "claude", "--", "claude"
+            ]
+        );
+    }
+
+    #[test]
     fn check_branch_gives_a_notice_or_a_reset() {
         let api = StubApi::default();
         let up_to_date = StubRunner {
@@ -703,6 +787,7 @@ mod tests {
             replies: vec![
                 ("session.list", r#"{"sessions":[]}"#),
                 ("session.create", r#"{"session_id":"s1"}"#),
+                ("new", r#"{"session_id":"s1"}"#),
                 (
                     "client.list",
                     r#"{"clients":[{"client_id":"c1","connection_state":"connected","info":{"platform":"macos"}}]}"#,
@@ -783,20 +868,21 @@ mod tests {
         let calls = runner.calls.lock().unwrap();
 
         assert_eq!(
-            calls[2].1,
+            calls[1].1,
             [
-                "run",
-                "-s",
-                "s1",
-                "-c",
-                "/s/o/r/feat",
-                "--label",
+                "new",
+                "alice@o/r/feat",
+                "--window",
                 "review",
+                "--cwd",
+                "/s/o/r/feat",
+                "--json",
                 "--",
                 "claude",
                 "/jam:review"
             ]
         );
+        assert!(calls.iter().all(|(_, args)| args[0] != "run"), "{calls:?}");
     }
 
     /// The creation of the worktree `name` by alice in `o/r`, for the issue `issue` if any.
@@ -1006,6 +1092,10 @@ mod tests {
                 row: row.clone(),
             },
             Action::Review {
+                author: "me".to_string(),
+                row: row.clone(),
+            },
+            Action::Claude {
                 author: "me".to_string(),
                 row: row.clone(),
             },
