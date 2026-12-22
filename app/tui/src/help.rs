@@ -34,7 +34,7 @@ pub const SECTIONS: [Section; 8] = [
                 "⌘r",
                 "List the PRs of every repo now, or the shown repo's issues on the Issues tab",
             ),
-            ("q", "Quit, after a confirmation"),
+            ("q", "Quit"),
             ("ctrl+c", "Quit"),
         ],
     },

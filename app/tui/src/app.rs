@@ -172,8 +172,6 @@ pub enum Outcome {
 /// A dialog that asks to confirm an action.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
-    /// Asks to quit the TUI.
-    Quit,
     /// Asks to delete the worktree of `branch`. `unmerged` adds a warning.
     Delete {
         worktree: String,
@@ -191,7 +189,6 @@ impl Dialog {
     /// The key that confirms the dialog, or `None` for the dialog that takes a name.
     pub fn confirm_key(&self) -> Option<char> {
         match self {
-            Dialog::Quit => Some('q'),
             Dialog::Delete { .. } | Dialog::Reset(_) => Some('y'),
             Dialog::NewWorktree(_) => None,
         }
@@ -200,7 +197,6 @@ impl Dialog {
     /// The action the dialog confirms.
     fn action(self) -> Action {
         match self {
-            Dialog::Quit => Action::Quit,
             Dialog::Delete {
                 worktree, force, ..
             } => Action::Delete { worktree, force },
@@ -767,7 +763,7 @@ impl App {
             }
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
-            KeyCode::Char('q') => self.dialog = Some(Dialog::Quit),
+            KeyCode::Char('q') => return Some(Action::Quit),
             KeyCode::Char('?') => self.help = Some(Help::default()),
             KeyCode::Enter if issues => self.open_issue(),
             code if prs => return self.tab_action(code, key.modifiers),
@@ -2587,11 +2583,11 @@ mod tests {
     #[test]
     fn a_reset_outcome_keeps_an_open_dialog() {
         let mut app = app(board(&["a"], &[]));
-        app.key(press(Char('q')));
+        app.key(press(Char('d')));
 
         app.set_outcome(Outcome::ConfirmReset(reset()));
 
-        assert_eq!(app.dialog(), Some(&Dialog::Quit));
+        assert!(matches!(app.dialog(), Some(Dialog::Delete { .. })));
     }
 
     #[test]
@@ -2718,16 +2714,15 @@ mod tests {
     }
 
     #[test]
-    fn q_asks_and_q_again_quits() {
+    fn q_quits_from_every_pane() {
         let mut app = app(board(&["a"], &[]));
 
-        assert_eq!(app.dialog(), None);
+        for pane in ['1', '2', '3'] {
+            app.key(press(Char(pane)));
 
-        assert_eq!(app.key(press(Char('q'))), None);
-        assert_eq!(app.dialog(), Some(&Dialog::Quit));
-
-        assert_eq!(app.key(press(Char('y'))), None);
-        assert_eq!(app.key(press(Char('q'))), Some(Action::Quit));
+            assert_eq!(app.key(press(Char('q'))), Some(Action::Quit), "{pane}");
+            assert_eq!(app.dialog(), None, "{pane}");
+        }
     }
 
     #[test]
@@ -2812,11 +2807,22 @@ mod tests {
             worktrees: vec![marked, row("b", None)],
             repos: vec![],
         });
-        app.key(press(Char('q')));
+        app.key(press(Char('d')));
 
-        for code in [Char('e'), Enter, Char('r'), Char('d'), Char('2'), Down] {
+        for code in [
+            Char('e'),
+            Enter,
+            Char('r'),
+            Char('d'),
+            Char('q'),
+            Char('2'),
+            Down,
+        ] {
             assert_eq!(app.key(press(code)), None, "{code:?}");
-            assert_eq!(app.dialog(), Some(&Dialog::Quit));
+            assert!(
+                matches!(app.dialog(), Some(Dialog::Delete { .. })),
+                "{code:?}"
+            );
         }
 
         assert_eq!(app.focus(), Pane::Worktrees);
@@ -2841,8 +2847,9 @@ mod tests {
 
         assert_eq!(app.key(ctrl_c()), Some(Action::Quit));
 
-        app.key(press(Char('q')));
+        app.key(press(Char('d')));
 
+        assert!(app.dialog().is_some());
         assert_eq!(app.key(ctrl_c()), Some(Action::Quit));
     }
 
@@ -2862,7 +2869,7 @@ mod tests {
 
         assert_eq!(app.error(), None);
 
-        app.key(press(Char('q')));
+        app.key(press(Char('d')));
         app.set_action_error("Cannot run zed".to_string());
         app.key(press(Char('x')));
 

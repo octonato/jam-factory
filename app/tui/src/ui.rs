@@ -96,9 +96,6 @@ const ISSUE_MODAL_KEYS: [(&str, &str); 3] = [("↑↓", "scroll"), ("o", "github
 /// The keys the footer lists while a filter is in typing mode, with their labels.
 const FILTER_KEYS: [(&str, &str); 2] = [("enter", "apply"), ("esc", "clear")];
 
-/// The text of the quit dialog.
-const QUIT: &str = " Quit jam-board?  Confirm (q), Cancel (n/Esc) ";
-
 /// The last line of the delete and reset dialogs.
 const CONFIRM: &str = " Confirm (y), Cancel (n/Esc) ";
 
@@ -922,7 +919,6 @@ fn dialog_lines(dialog: &Dialog) -> Vec<Line<'static>> {
     let warning = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
 
     match dialog {
-        Dialog::Quit => vec![Line::styled(QUIT, text)],
         Dialog::Delete {
             branch, unmerged, ..
         } => {
@@ -1177,8 +1173,6 @@ mod tests {
     use crate::model::{Review, WorktreeStats};
 
     const KEY_LIST: &str = "zed: e | intellij: i | lazygit: g | float: f | github: o | review: r | claude: c | refresh: R | delete: d | hide: h | hidden: H | active: a | terminal: w | dismiss: esc | reload: ⌘r | filter: / | help: ? | quit: q";
-
-    const QUIT_TEXT: &str = " Quit jam-board?  Confirm (q), Cancel (n/Esc) ";
 
     const LEGEND_TEXT: &str = "○ idle  ○ working (blinks)  ● done  ● blocked  ▲ PR activity";
 
@@ -1493,8 +1487,8 @@ mod tests {
         let mut help = app(Some(board()));
         help.key(press(KeyCode::Char('?')));
 
-        let mut quit = app(Some(board()));
-        quit.key(press(KeyCode::Char('q')));
+        let mut delete = app(Some(board()));
+        delete.key(press(KeyCode::Char('d')));
 
         let page = buffer(&help);
 
@@ -1505,10 +1499,10 @@ mod tests {
 
         assert_popup_frame(&page, "Help", 0);
 
-        let buffer = buffer(&quit);
-        assert_popup_frame(&buffer, "Quit jam-board?", 1);
+        let buffer = buffer(&delete);
+        assert_popup_frame(&buffer, "Delete the worktree jb-tui?", 1);
 
-        let question = cell_of(&buffer, "Quit jam-board?");
+        let question = cell_of(&buffer, "Delete the worktree jb-tui?");
         assert_eq!(question.fg, Color::Reset);
         assert!(question.modifier.contains(Modifier::BOLD));
     }
@@ -2880,11 +2874,11 @@ mod tests {
         let screen = render_sized(&app, 140, 50);
 
         let zed = column(line_with(&screen, "Open in Zed"), "Open in Zed");
-        let quit = column(line_with(&screen, "Quit, after"), "Quit, after");
+        let show = column(line_with(&screen, "Show this help"), "Show this help");
         let select = column(line_with(&screen, "Select a PR"), "Select a PR");
 
         assert!(zed.is_some());
-        assert_eq!(quit, zed);
+        assert_eq!(show, zed);
         assert_eq!(select, zed);
     }
 
@@ -2936,17 +2930,6 @@ mod tests {
             lines_with(&screen, "Move the selection while typing").len(),
             1
         );
-    }
-
-    #[test]
-    fn the_quit_dialog_shows_its_text() {
-        let mut app = app(Some(board()));
-
-        assert!(lines_with(&render(&app), QUIT_TEXT).is_empty());
-
-        app.key(press(KeyCode::Char('q')));
-
-        assert_eq!(lines_with(&render(&app), QUIT_TEXT).len(), 1);
     }
 
     #[test]
