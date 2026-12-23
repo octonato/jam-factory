@@ -135,8 +135,10 @@ pub enum Action {
     ListPrs { main: String },
     /// Lists the open issues of the main checkout `main` now.
     ListIssues { main: String },
-    /// Saves the hidden worktrees.
+    /// Saves the hidden worktrees and repos.
     SaveHidden(Hidden),
+    /// Saves the hidden worktrees and repos, and lists the PRs of the unhidden repo of the main checkout `main` now.
+    ShowRepo { hidden: Hidden, main: String },
     /// Quits the TUI.
     Quit,
 }
@@ -288,7 +290,7 @@ pub struct App {
 }
 
 impl App {
-    /// The state of the TUI of the GitHub user `user`, with the `hidden` worktrees and no board.
+    /// The state of the TUI of the GitHub user `user`, with the `hidden` worktrees and repos and no board.
     pub fn new(user: String, hidden: Hidden) -> App {
         App {
             user,
@@ -308,9 +310,20 @@ impl App {
         self.board.as_ref()
     }
 
-    /// The hidden worktrees.
+    /// The hidden worktrees and repos.
     pub fn hidden(&self) -> &Hidden {
         &self.hidden
+    }
+
+    /// Whether a reload of every repo lists the PRs of the main checkout `main`: it is not hidden, or it has a linked worktree.
+    pub fn reloads(&self, main: &str) -> bool {
+        let worktrees = self
+            .board
+            .as_ref()
+            .and_then(|board| board.repo(main))
+            .map_or(0, |repo| repo.worktrees);
+
+        !self.hidden.contains_repo(main) || worktrees > 0
     }
 
     /// The filter of the Worktrees pane, if any.
@@ -938,7 +951,8 @@ impl App {
 
     /// Applies `code` with `modifiers` on the main line of `repo`: `Enter` selects the repo in the Repos pane, lists the content of the active tab
     /// and focuses pane 3, `Esc` in the Repos pane dismisses its new PR mark, `t` asks for the name of a new worktree,
-    /// `f` opens a Rex floating shell in the main checkout, `o` opens the repo on GitHub, and `⌘o` opens its PRs page of the dashboard.
+    /// `f` opens a Rex floating shell in the main checkout, `o` opens the repo on GitHub, `⌘o` opens its PRs page of the dashboard,
+    /// and `h` in the Repos pane hides or unhides the repo.
     fn main_action(
         &mut self,
         repo: &RepoRow,
@@ -972,6 +986,9 @@ impl App {
                     main: repo.main.clone(),
                 });
             }
+            KeyCode::Char('h') if self.focus == Pane::Repos => {
+                return Some(self.toggle_repo(&repo.main));
+            }
             KeyCode::Char('f') => {
                 return Some(Action::Float {
                     label: repo.repo.clone(),
@@ -992,6 +1009,27 @@ impl App {
         }
 
         None
+    }
+
+    /// Hides the repo of the main checkout `main`, or unhides it and drops its listed issues.
+    fn toggle_repo(&mut self, main: &str) -> Action {
+        self.hidden.toggle_repo(main);
+        self.reselect_panes();
+
+        let hidden = self.hidden.clone();
+
+        if hidden.contains_repo(main) {
+            return Action::SaveHidden(hidden);
+        }
+
+        self.issues.remove(main);
+        self.issue_errors.remove(main);
+        self.reselect_tab(Tab::Issues);
+
+        Action::ShowRepo {
+            hidden,
+            main: main.to_string(),
+        }
     }
 
     /// The action of the row key `code` with `modifiers` on `row`.
@@ -1102,8 +1140,13 @@ impl App {
         state.main = main;
     }
 
-    /// Selects the line of the main checkout `main` in the Repos pane.
+    /// Selects the line of the main checkout `main` in the Repos pane. For a hidden repo, it first shows the hidden worktrees and repos.
     fn select_repo(&mut self, main: &str) {
+        if self.hidden.hides_repo(main) {
+            self.hidden.toggle_shown();
+            self.reselect_panes();
+        }
+
         let Some(board) = &self.board else {
             return;
         };
@@ -1192,8 +1235,8 @@ impl App {
     }
 }
 
-/// The lines of `pane` in `board`, without the worktrees `hidden` leaves out, `filter` does not match
-/// or `toggles` leave out. Pane 3 has none.
+/// The lines of `pane` in `board`, without the worktrees and repos `hidden` leaves out
+/// and the worktrees `filter` does not match or `toggles` leave out. Pane 3 has none.
 fn items<'a>(
     board: &'a Board,
     pane: Pane,
@@ -1209,7 +1252,12 @@ fn items<'a>(
 
     match pane {
         Pane::Worktrees => board.items(&board.worktrees, visible),
-        Pane::Repos => board.repos.iter().map(Item::Main).collect(),
+        Pane::Repos => board
+            .repos
+            .iter()
+            .filter(|repo| !hidden.hides_repo(&repo.main))
+            .map(Item::Main)
+            .collect(),
         Pane::Prs => Vec::new(),
     }
 }
@@ -2458,12 +2506,101 @@ mod tests {
     }
 
     #[test]
-    fn h_does_nothing_on_a_main_line() {
+    fn h_does_nothing_on_a_main_line_of_the_worktrees_pane() {
         let mut app = app(with_repo(board(&["a"], &[]), None));
-        app.key(press(Char('2')));
+        app.key(press(Up));
 
         assert_eq!(app.key(press(Char('h'))), None);
         assert_eq!(app.hidden(), &Hidden::default());
+    }
+
+    #[test]
+    fn h_hides_the_repo_and_keeps_its_worktrees() {
+        let mut app = app(two_repos(None));
+        let worktrees = paths(&app);
+        app.key(press(Char('2')));
+
+        assert_eq!(
+            app.key(press(Char('h'))),
+            Some(Action::SaveHidden(
+                Hidden::default().with_repos([MAIN.to_string()])
+            ))
+        );
+        assert_eq!(app.items(Pane::Repos).len(), 1);
+        assert_eq!(
+            selected_worktree(&app, Pane::Repos),
+            Some(OTHER.to_string())
+        );
+        assert_eq!(paths(&app), worktrees);
+
+        app.key(press(Char('h')));
+
+        assert!(app.items(Pane::Repos).is_empty());
+        assert!(app.selected_repo().is_none());
+    }
+
+    #[test]
+    fn h_on_a_hidden_repo_shows_it_and_lists_its_prs_and_issues_again() {
+        let mut app = issues_app();
+        app.key(press(Char('2')));
+        app.key(press(Char('h')));
+        app.key(press(Char('H')));
+
+        assert_eq!(selected_worktree(&app, Pane::Repos), Some(MAIN.to_string()));
+
+        let mut unhidden = Hidden::default();
+        unhidden.toggle_shown();
+
+        assert_eq!(
+            app.key(press(Char('h'))),
+            Some(Action::ShowRepo {
+                hidden: unhidden,
+                main: MAIN.to_string(),
+            })
+        );
+        assert_eq!(app.issues(MAIN), None);
+        assert_eq!(
+            app.first_issues_listing(),
+            Some(Action::ListIssues {
+                main: MAIN.to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn enter_on_the_main_line_of_a_hidden_repo_shows_and_selects_it() {
+        let mut app = App::new(
+            USER.to_string(),
+            Hidden::default().with_repos([MAIN.to_string()]),
+        );
+        app.set_board(two_repos(None));
+        app.key(press(Up));
+
+        assert_eq!(
+            app.key(press(Enter)),
+            Some(Action::ListPrs {
+                main: MAIN.to_string(),
+            })
+        );
+        assert!(app.hidden().shown());
+        assert_eq!(app.selected_repo().unwrap().main, MAIN);
+    }
+
+    #[test]
+    fn a_reload_skips_only_the_hidden_repos_without_worktrees() {
+        let mut board = two_repos(None);
+        board.repos[1].worktrees = 1;
+
+        let mut app = app(board);
+
+        assert!(app.reloads(MAIN));
+
+        app.key(press(Char('2')));
+        app.key(press(Char('h')));
+        app.key(press(Char('h')));
+
+        assert!(!app.reloads(MAIN));
+        assert!(app.reloads(OTHER));
     }
 
     #[test]

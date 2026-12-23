@@ -14,7 +14,7 @@
 
 //! Lists the worktrees of the configured main checkouts with `git worktree list --porcelain`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -22,6 +22,8 @@ use jam_factory_store::git::GitMode;
 use jam_factory_store::root::{CONFIG_DIR, RepoEntry, resolve_github_user, resolve_repo_entries};
 use serde::Serialize;
 use serde_json::{Value, json};
+
+use crate::hidden;
 
 /// The length of a short sha.
 const SHORT_SHA: usize = 7;
@@ -77,6 +79,11 @@ pub trait RepoList: Send + Sync {
     /// The file that keeps the seen and new PRs, or `None` to keep them in memory only.
     fn pr_news_file(&self) -> Option<PathBuf> {
         None
+    }
+
+    /// The main checkouts of the repos hidden in Jam Board, or the reason they cannot be read.
+    fn hidden(&self) -> Result<BTreeSet<PathBuf>, String> {
+        Ok(BTreeSet::new())
     }
 }
 
@@ -154,6 +161,12 @@ impl RepoList for ConfigRepos {
 
     fn pr_news_file(&self) -> Option<PathBuf> {
         Some(self.home.join(CONFIG_DIR).join("pr-news.json"))
+    }
+
+    fn hidden(&self) -> Result<BTreeSet<PathBuf>, String> {
+        let content = hidden::read(&hidden::file(&self.home))?;
+
+        Ok(content.repos.into_iter().map(PathBuf::from).collect())
     }
 }
 
@@ -336,6 +349,23 @@ pub fn find_main(repos: &dyn RepoList, path: &Path) -> Option<Repo> {
         .map(|main| repo(main))
 }
 
+/// The main checkouts of `repos` that the background GitHub polls read: all but the hidden ones without a linked worktree.
+/// Unreadable hidden repos count as shown.
+pub fn polled_paths(repos: &dyn RepoList) -> Result<Vec<PathBuf>, String> {
+    let paths = repos.paths()?;
+    let hidden = repos.hidden().unwrap_or_default();
+
+    Ok(paths
+        .into_iter()
+        .filter(|path| !hidden.contains(path) || has_worktrees(path))
+        .collect())
+}
+
+/// Whether the main checkout at `path` has a linked worktree.
+fn has_worktrees(path: &Path) -> bool {
+    worktrees(path).is_ok_and(|(_, worktrees)| !worktrees.is_empty())
+}
+
 /// The main checkouts of `repos` with their GitHub names, their names and their PR settings, as `{"error": null | "<config error>", "repos": [...]}`.
 pub fn repos_json(repos: &dyn RepoList) -> Value {
     let listed = repos.paths().and_then(|paths| {
@@ -407,6 +437,22 @@ mod tests {
 
         fn names(&self) -> Result<BTreeMap<String, String>, String> {
             self.names.clone()
+        }
+    }
+
+    /// A repo list with fixed paths and fixed hidden repos.
+    struct HiddenRepos {
+        paths: Vec<PathBuf>,
+        hidden: Result<BTreeSet<PathBuf>, String>,
+    }
+
+    impl RepoList for HiddenRepos {
+        fn paths(&self) -> Result<Vec<PathBuf>, String> {
+            Ok(self.paths.clone())
+        }
+
+        fn hidden(&self) -> Result<BTreeSet<PathBuf>, String> {
+            self.hidden.clone()
         }
     }
 
@@ -707,6 +753,61 @@ mod tests {
             Some(home.join(".jam-factory").join("pr-news.json"))
         );
         assert_eq!(FixedRepos(vec![]).pr_news_file(), None);
+    }
+
+    #[test]
+    fn config_repos_reads_the_hidden_repos() {
+        let home = tempfile::tempdir().unwrap();
+        let repos = ConfigRepos {
+            home: home.path().to_path_buf(),
+        };
+
+        assert_eq!(repos.hidden(), Ok(BTreeSet::new()));
+
+        let file = hidden::file(home.path());
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, r#"{"worktrees": ["/w/a"], "repos": ["/x/y/main"]}"#).unwrap();
+
+        assert_eq!(
+            repos.hidden(),
+            Ok(BTreeSet::from([PathBuf::from("/x/y/main")]))
+        );
+
+        fs::write(&file, "not json").unwrap();
+
+        assert!(repos.hidden().is_err());
+    }
+
+    #[test]
+    fn only_a_hidden_repo_without_worktrees_is_not_polled() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, linked)) = repo_with_worktree(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let shown = PathBuf::from("/x/y/main");
+
+        let mut repos = HiddenRepos {
+            paths: vec![main.clone(), shown.clone()],
+            hidden: Ok(BTreeSet::from([main.clone()])),
+        };
+
+        assert_eq!(
+            polled_paths(&repos),
+            Ok(vec![main.clone(), shown.clone()]),
+            "the hidden repo has a worktree"
+        );
+
+        git(
+            &main,
+            &["worktree", "remove", "--force", linked.to_str().unwrap()],
+        );
+
+        assert_eq!(polled_paths(&repos), Ok(vec![shown.clone()]));
+
+        repos.hidden = Err("bad".to_string());
+
+        assert_eq!(polled_paths(&repos), Ok(vec![main, shown]));
     }
 
     #[test]

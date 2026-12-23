@@ -26,7 +26,7 @@ use serde_json::json;
 use super::api::{json_response, segments};
 use super::http::Response;
 use super::prs::{self, PrCache, Runner, SystemRunner, configured_main};
-use super::repos::{Repo, RepoList};
+use super::repos::{Repo, RepoList, polled_paths};
 
 /// The GraphQL query for the name, the latest release tag and the newest tag of a repository.
 const QUERY: &str = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { name latestRelease { tagName } refs(refPrefix: \"refs/tags/\", first: 1, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) { nodes { name } } } }";
@@ -156,7 +156,7 @@ pub fn get_with(
     }
 }
 
-/// Fetches and caches the GitHub data of each main checkout of `repos` with a cached PR listing in `prs`.
+/// Fetches and caches the GitHub data of each main checkout in the `polled_paths` of `repos` with a cached PR listing in `prs`.
 /// Counts the PRs of the cached listing and never runs `gh pr list`.
 pub fn poll(
     repos: &dyn RepoList,
@@ -165,7 +165,7 @@ pub fn poll(
     cache: &GithubCache,
     now: &dyn Fn() -> String,
 ) {
-    let Ok(paths) = repos.paths() else {
+    let Ok(paths) = polled_paths(repos) else {
         return;
     };
 

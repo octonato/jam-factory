@@ -193,7 +193,7 @@ Each key is two non-empty parts split by one `/`. Each value is an object with t
 - `prEnabled`: `true` when you open a PR for the repo's branches, `false` when you merge them into the base yourself. `true` by default. `/jam:take`, `/jam:finalize-session` and the Jam Board page read it.
 - `name`: the title of the repo tile. Without it, the tile shows the GitHub name. It must not be blank.
 - `rexTemplate`: a nonblank path to a shared JSON file describing the Rex session the TUI creates for a worktree. See [Rex session templates](#rex-session-templates).
-- `prPollMinutes`: the minutes between two background PR polls of the repo, 5 by default. Zero or a negative value turns polling off.
+- `prPollMinutes`: the minutes between two background PR polls of the repo, 5 by default. Zero or a negative value turns polling off. To hide a repo, press `h` on it in the Repos pane of Jam Board. `jam-factory-server` stops all background GitHub polls of a hidden repo, unless it has a linked worktree. When you unhide the repo, Jam Board lists its PRs at once.
 
 An empty object, such as `"acme/foo": {}`, lists the repo at `~/Sources/acme/foo/main` with the GitHub name `acme/foo`. The key must match the folders of `location`: the name of the folder above the checkout's parent, then the parent's name. `~/Code/acme/bar/main` gives `acme/bar`, so it fits only the key `acme/bar`. The Jam Board page lists the repos in the key order of the file.
 

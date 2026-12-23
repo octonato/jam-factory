@@ -25,7 +25,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::prs::{self, Runner, SystemRunner, check_prs};
-use super::repos::{RepoList, find_main};
+use super::repos::{RepoList, find_main, polled_paths};
 
 /// The time between two wakes of the poller thread.
 pub const WAKE_EVERY: Duration = Duration::from_secs(5);
@@ -154,7 +154,7 @@ fn run(repos: &dyn RepoList, stop: &AtomicBool) {
 
 /// Lists the pull requests of the main checkout of `repos` that `schedule` gives, if any, with `runner`.
 fn wake(repos: &dyn RepoList, schedule: &mut Schedule, runner: &dyn Runner) {
-    let Ok(intervals) = repos.poll_intervals() else {
+    let Ok(intervals) = polled_intervals(repos) else {
         return;
     };
 
@@ -177,8 +177,20 @@ fn wake(repos: &dyn RepoList, schedule: &mut Schedule, runner: &dyn Runner) {
     schedule.polled(&main, Instant::now(), interval, &mut random);
 }
 
+/// The poll interval of each main checkout in the `polled_paths` of `repos`.
+fn polled_intervals(repos: &dyn RepoList) -> Result<BTreeMap<PathBuf, Option<Duration>>, String> {
+    let polled = polled_paths(repos)?;
+    let mut intervals = repos.poll_intervals()?;
+
+    intervals.retain(|main, _| polled.contains(main));
+
+    Ok(intervals)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     const TEN_MINUTES: Duration = Duration::from_secs(10 * 60);
@@ -366,6 +378,27 @@ mod tests {
                 Some(PathBuf::from("/a"))
             );
         }
+    }
+
+    #[test]
+    fn a_hidden_repo_has_no_poll_interval() {
+        /// The main checkouts `/a` and `/b`, with `/b` hidden.
+        struct HiddenRepos;
+
+        impl RepoList for HiddenRepos {
+            fn paths(&self) -> Result<Vec<PathBuf>, String> {
+                Ok(vec![PathBuf::from("/a"), PathBuf::from("/b")])
+            }
+
+            fn hidden(&self) -> Result<BTreeSet<PathBuf>, String> {
+                Ok(BTreeSet::from([PathBuf::from("/b")]))
+            }
+        }
+
+        assert_eq!(
+            polled_intervals(&HiddenRepos),
+            Ok(intervals(&[("/a", Some(minutes(5)))]))
+        );
     }
 
     #[test]

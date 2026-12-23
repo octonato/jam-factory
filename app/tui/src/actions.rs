@@ -32,7 +32,7 @@ const REVIEW: [&str; 2] = ["claude", "/jam:review"];
 const CLAUDE: [&str; 1] = ["claude"];
 
 /// Runs `action` with `api` and `runner`, and applies `quick_terminal` after a Rex switch.
-/// Does nothing for `Lazygit`, `RefreshPrs`, `SaveHidden` and `Quit`.
+/// Does nothing for `Lazygit`, `RefreshPrs`, `SaveHidden`, `ShowRepo` and `Quit`.
 pub fn run(
     action: &Action,
     api: &dyn Api,
@@ -178,9 +178,11 @@ fn run_with_env(
             let context = env.context(&label, &new.name, &worktree, &new.main);
             rex::open_session(runner, &context).map(done)
         }
-        Action::Lazygit { .. } | Action::RefreshPrs | Action::SaveHidden(_) | Action::Quit => {
-            Ok(Outcome::Done)
-        }
+        Action::Lazygit { .. }
+        | Action::RefreshPrs
+        | Action::SaveHidden(_)
+        | Action::ShowRepo { .. }
+        | Action::Quit => Ok(Outcome::Done),
     }
 }
 

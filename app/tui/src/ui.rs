@@ -55,12 +55,25 @@ const KEYS: [(&str, &str); 18] = [
     ("q", "quit"),
 ];
 
-/// The keys the footer lists on a main line, with their labels.
+/// The keys the footer lists on a main line of the Worktrees pane, with their labels.
 const MAIN_KEYS: [(&str, &str); 8] = [
     ("enter", "PRs"),
     ("t", "worktree"),
     ("f", "float"),
     ("o", "github"),
+    ("H", "hidden"),
+    ("⌘r", "reload"),
+    ("?", "help"),
+    ("q", "quit"),
+];
+
+/// The keys the footer lists in the Repos pane, with their labels.
+const REPO_KEYS: [(&str, &str); 9] = [
+    ("enter", "PRs"),
+    ("t", "worktree"),
+    ("f", "float"),
+    ("o", "github"),
+    ("h", "hide"),
     ("H", "hidden"),
     ("⌘r", "reload"),
     ("?", "help"),
@@ -244,7 +257,7 @@ pub fn blink_on(elapsed: Duration) -> bool {
 
 /// The width of the Repos pane: its widest cells, the spaces between its columns, its padding and its borders.
 fn repos_width(app: &App) -> u16 {
-    let lines = repo_lines(&app.items(Pane::Repos));
+    let lines = repo_lines(app);
     let columns = lines.header.len();
 
     let cells: usize = (0..columns)
@@ -290,7 +303,7 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect, blink: bool) 
 
     let table = match (pane, app.tab()) {
         (Pane::Worktrees, _) => worktree_lines(app, blink),
-        (Pane::Repos, _) => repo_lines(&app.items(Pane::Repos)),
+        (Pane::Repos, _) => repo_lines(app),
         (Pane::Prs, Tab::Prs) => pr_lines(app),
         (Pane::Prs, Tab::Issues) => issue_lines(app),
     };
@@ -330,13 +343,17 @@ fn worktree_lines(app: &App, blink: bool) -> Lines {
     }
 }
 
-/// The table of the Repos pane with the lines `items`.
-fn repo_lines(items: &[Item]) -> Lines {
+/// The table of the Repos pane.
+fn repo_lines(app: &App) -> Lines {
     Lines {
         header: header(&REPO_HEADER, |column| {
             (COUNT_COLUMN..VERSION_COLUMN).contains(&column)
         }),
-        cells: items.iter().map(repo_cells).collect(),
+        cells: app
+            .items(Pane::Repos)
+            .iter()
+            .map(|item| repo_cells(item, app.hidden().contains_repo(item.path())))
+            .collect(),
         fill: None,
     }
 }
@@ -561,15 +578,18 @@ fn frame_block(focused: bool) -> Block<'static> {
 
 /// The cells of `item` in the Worktrees pane, all dark gray when `hidden`. `blink` is whether a working agent mark shows.
 fn item_cells(item: &Item, hidden: bool, blink: bool) -> Vec<Line<'static>> {
-    let mut cells = match item {
+    let cells = match item {
         Item::Main(repo) => main_cells(repo),
         Item::Worktree(row) => row_cells(row, blink),
     };
 
-    if hidden {
-        for span in cells.iter_mut().flat_map(|line| line.spans.iter_mut()) {
-            span.style = Style::new().fg(Color::DarkGray);
-        }
+    if hidden { gray(cells) } else { cells }
+}
+
+/// `cells` with every span in dark gray.
+fn gray(mut cells: Vec<Line<'static>>) -> Vec<Line<'static>> {
+    for span in cells.iter_mut().flat_map(|line| line.spans.iter_mut()) {
+        span.style = Style::new().fg(Color::DarkGray);
     }
 
     cells
@@ -608,13 +628,13 @@ fn row_cells(row: &Row, blink: bool) -> Vec<Line<'static>> {
     .collect()
 }
 
-/// The cells of the line of `item` in the Repos pane, in the order of `REPO_HEADER`.
-fn repo_cells(item: &Item) -> Vec<Line<'static>> {
+/// The cells of the line of `item` in the Repos pane, in the order of `REPO_HEADER`, all dark gray when `hidden`.
+fn repo_cells(item: &Item, hidden: bool) -> Vec<Line<'static>> {
     let Item::Main(repo) = item else {
         return Vec::new();
     };
 
-    vec![
+    let cells = vec![
         Line::styled(repo.name.clone(), Style::new().fg(Color::Cyan)),
         pr_count(repo).right_aligned(),
         Line::raw(repo.worktrees.to_string()).right_aligned(),
@@ -623,7 +643,9 @@ fn repo_cells(item: &Item) -> Vec<Line<'static>> {
             repo.version.clone().unwrap_or_default(),
             Style::new().fg(Color::Green),
         ),
-    ]
+    ];
+
+    if hidden { gray(cells) } else { cells }
 }
 
 /// The PR count of `repo`, then one space and the action mark when it has new PRs, else two blanks.
@@ -872,6 +894,8 @@ fn key_list(app: &App) -> &'static [(&'static str, &'static str)] {
         &PR_KEYS
     } else if app.focus() == Pane::Prs {
         &ISSUE_KEYS
+    } else if app.focus() == Pane::Repos {
+        &REPO_KEYS
     } else if matches!(app.selected_item(), Some(Item::Main(_))) {
         &MAIN_KEYS
     } else {
@@ -1989,9 +2013,9 @@ mod tests {
     }
 
     #[test]
-    fn a_main_line_lists_its_keys() {
+    fn a_main_line_lists_the_keys_of_its_pane() {
         let mut app = app(Some(board()));
-        app.key(press(KeyCode::Char('2')));
+        app.key(press(KeyCode::Up));
 
         let footer = render(&app).last().unwrap().clone();
 
@@ -2001,6 +2025,43 @@ mod tests {
             ),
             "{footer}"
         );
+
+        app.key(press(KeyCode::Char('2')));
+
+        let footer = render(&app).last().unwrap().clone();
+
+        assert!(
+            footer.contains(
+                "PRs: enter | worktree: t | float: f | github: o | hide: h | hidden: H | reload: ⌘r | help: ? | quit: q"
+            ),
+            "{footer}"
+        );
+    }
+
+    #[test]
+    fn a_hidden_repo_shows_only_with_shift_h_in_gray() {
+        let mut app = App::new(
+            USER.to_string(),
+            Hidden::default().with_repos([main("octonato", "jam-factory")]),
+        );
+        app.set_board(board());
+
+        assert!(lines_with(&render(&app), "v0.4.0").is_empty());
+        assert_eq!(lines_with(&render(&app), "jb-tui").len(), 1);
+
+        app.key(press(KeyCode::Char('H')));
+
+        let buffer = buffer(&app);
+        let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
+
+        let index = index_of(&screen, "v0.4.0");
+        let cells = cell_lines(&buffer).nth(index).unwrap();
+
+        for text in ["Jam Factory", "v0.4.0"] {
+            let start = column(&screen[index], text).unwrap();
+
+            assert_eq!(cells[start].fg, Color::DarkGray, "{text}");
+        }
     }
 
     /// The text of the PRs pane on each line of `screen` from its title down, cut at the left border of the pane.

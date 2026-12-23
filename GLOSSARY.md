@@ -89,7 +89,9 @@ The terms of Jam Board, the Jam Board page and the workflow around them. An alia
 
 **Main line**: The line of a repo's main branch in a pane of Jam Board. In the Worktrees pane, it heads the rows of its repo. It lists its repo's PRs or issues in pane 3 and creates worktrees.
 
-**Hidden worktree**: A worktree that Jam Board leaves out of the Worktrees pane. A main line whose rows are all hidden is left out too. `~/.jam-factory/tui-hidden.json` keeps the hidden worktrees.
+**Hidden worktree**: A worktree that Jam Board leaves out of the Worktrees pane. A main line whose rows are all hidden is left out too. `~/.jam-factory/tui-hidden.json` keeps the hidden worktrees and the hidden repos.
+
+**Hidden repo**: A repo that Jam Board leaves out of the Repos pane. Its worktrees stay in the Worktrees pane. Jam Board's server polls GitHub for it only while it has a linked worktree.
 
 **Pane 3**: The bottom right pane of Jam Board. It shows the repo selected in the Repos pane in two tabs, the PRs tab and the Issues tab. Its title names both tabs and highlights the active one.
 

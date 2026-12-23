@@ -340,7 +340,7 @@ impl Watches {
     pub fn poll_github(&self, repos: &dyn RepoList, runner: &dyn Runner, cache: &PrCache) {
         let watches = self.list();
 
-        let Ok(paths) = repos.paths() else {
+        let Ok(paths) = repos::polled_paths(repos) else {
             return;
         };
 
@@ -1039,7 +1039,7 @@ fn write(path: &Path, watches: &[Watch]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, VecDeque};
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
     use std::fs;
     use std::process::{Command, Stdio};
 
@@ -2482,6 +2482,32 @@ mod tests {
         assert_eq!(cache.list("/m").map(|prs| prs.len()), Some(2));
         assert_eq!(cache.new_prs(), vec![]);
         assert_eq!(cache.listed_at("/m"), None);
+    }
+
+    #[test]
+    fn the_watch_poll_skips_a_hidden_repo() {
+        /// The hidden main checkout `/m`, and the GitHub user `me`.
+        struct HiddenRepos;
+
+        impl RepoList for HiddenRepos {
+            fn paths(&self) -> Result<Vec<PathBuf>, String> {
+                Ok(vec![PathBuf::from("/m")])
+            }
+
+            fn github_user(&self) -> Result<Option<String>, String> {
+                Ok(Some("me".to_string()))
+            }
+
+            fn hidden(&self) -> Result<BTreeSet<PathBuf>, String> {
+                Ok(BTreeSet::from([PathBuf::from("/m")]))
+            }
+        }
+
+        let runner = StubRunner::new(vec![]);
+
+        Watches::load(None).poll_github(&HiddenRepos, &runner, &PrCache::default());
+
+        assert!(runner.calls().is_empty());
     }
 
     #[test]

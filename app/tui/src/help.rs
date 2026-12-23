@@ -63,7 +63,7 @@ pub const SECTIONS: [Section; 8] = [
                 "Delete its agent state files, to clear a stray agent mark",
             ),
             ("h", "Hide the worktree, or unhide a hidden one"),
-            ("H", "Show or hide the hidden worktrees"),
+            ("H", "Show or hide the hidden worktrees and repos"),
             (
                 "a",
                 "Show only the worktrees with an agentic session, or show all again",
@@ -87,7 +87,11 @@ pub const SECTIONS: [Section; 8] = [
             ),
             ("o", "Open the repo on GitHub"),
             ("⌘o", "Open its Jam Board page in the browser"),
-            ("H", "Show or hide the hidden worktrees"),
+            (
+                "h",
+                "Hide the repo, or unhide a hidden one, in the Repos pane",
+            ),
+            ("H", "Show or hide the hidden worktrees and repos"),
         ],
     },
     Section {
@@ -180,7 +184,7 @@ mod tests {
 
     #[test]
     fn line_count_holds_titles_keys_and_blank_lines() {
-        assert_eq!(line_count(), 53 + 8 + 7);
+        assert_eq!(line_count(), 54 + 8 + 7);
     }
 
     #[test]

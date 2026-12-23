@@ -53,7 +53,7 @@ const KEY_WAIT: Duration = Duration::from_millis(250);
 static ENHANCED_KEYS: AtomicBool = AtomicBool::new(false);
 
 /// Runs the TUI for the GitHub user `user`, using the server at `port`, until the user quits.
-/// `hidden_file` keeps the hidden worktrees. `quick_terminal` says what to do with the Rex quick terminal after a switch.
+/// `hidden_file` keeps the hidden worktrees and repos. `quick_terminal` says what to do with the Rex quick terminal after a switch.
 pub fn run(
     port: u16,
     user: String,
@@ -131,7 +131,7 @@ fn failed(error: io::Error) -> String {
     format!("Terminal error: {error}")
 }
 
-/// Draws the TUI, applies worker updates and keys, and saves hidden worktrees in `hidden_file`.
+/// Draws the TUI, applies worker updates and keys, and saves the hidden worktrees and repos in `hidden_file`.
 fn event_loop(
     terminal: &mut DefaultTerminal,
     api: Arc<dyn Api>,
@@ -186,10 +186,13 @@ fn event_loop(
             match action {
                 Action::Quit => return Ok(()),
                 Action::RefreshPrs => {
+                    let mut mains = feed.mains();
+                    mains.retain(|main| app.reloads(main));
+
                     start_refresh(
                         &refresher,
                         Arc::clone(&api),
-                        feed.mains(),
+                        mains,
                         stats.clone(),
                         cache.clone(),
                         result_sender.clone(),
@@ -197,6 +200,17 @@ fn event_loop(
                 }
                 Action::Lazygit { worktree } => lazygit(terminal, &mut app, &worktree)?,
                 Action::SaveHidden(hidden) => save_hidden(&mut app, hidden_file, &hidden),
+                Action::ShowRepo { hidden, main } => {
+                    save_hidden(&mut app, hidden_file, &hidden);
+
+                    spawn_action(
+                        Action::ListPrs { main },
+                        Arc::clone(&api),
+                        quick_terminal,
+                        cache.clone(),
+                        result_sender.clone(),
+                    );
+                }
                 action => spawn_action(
                     action,
                     Arc::clone(&api),
@@ -229,7 +243,7 @@ fn next_action(app: &mut App) -> Result<Option<Action>, String> {
     Ok(action)
 }
 
-/// The state of the TUI of `user`, with the hidden worktrees of `hidden_file`. A read failure goes to the footer.
+/// The state of the TUI of `user`, with the hidden worktrees and repos of `hidden_file`. A read failure goes to the footer.
 fn new_app(user: String, hidden_file: &Path) -> App {
     match hidden::load(hidden_file) {
         Ok(hidden) => App::new(user, hidden),
