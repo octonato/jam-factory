@@ -31,7 +31,8 @@ use crate::app::{App, Dialog, IssueModal, Pane, TABS, Tab};
 use crate::board::{Item, RepoRow, Row, Status, pr_status};
 use crate::filter::Filter;
 use crate::help::{self, Help};
-use crate::model::{Ci, Issue, Pr};
+use crate::model::{Ci, Issue, Pr, StackState, StackStats};
+use crate::stack::{Need, Place, Stack, without_author};
 
 /// The keys the footer lists on a worktree row, with their labels.
 const KEYS: [(&str, &str); 18] = [
@@ -131,6 +132,18 @@ const LEGEND: [(AgentState, &str); 4] = [
     (AgentState::Done, "done"),
     (AgentState::Blocked, "blocked"),
 ];
+
+/// The stack states the legend of the Worktrees pane lists, with their labels.
+const STACK_LEGEND: [(StackState, &str); 5] = [
+    (StackState::InStep, "in step"),
+    (StackState::Rebase, "to rebase"),
+    (StackState::Ahead, "to sync"),
+    (StackState::Rewritten, "sync again"),
+    (StackState::Waits, "waits for parent"),
+];
+
+/// The most child worktrees the delete dialog names.
+const MAX_CHILDREN: usize = 3;
 
 /// The header texts of the table columns of the Worktrees pane. The blank session header keeps the session column `MAX_DOTS` cells wide.
 const HEADER: [&str; 9] = [
@@ -283,7 +296,7 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect, blink: bool) 
         .padding(Padding::horizontal(1));
 
     let block = match pane {
-        Pane::Worktrees => block.title_bottom(legend()),
+        Pane::Worktrees => block.title_bottom(legend(app)),
         Pane::Repos | Pane::Prs => block,
     };
 
@@ -580,7 +593,8 @@ fn frame_block(focused: bool) -> Block<'static> {
 fn item_cells(item: &Item, hidden: bool, blink: bool) -> Vec<Line<'static>> {
     let cells = match item {
         Item::Main(repo) => main_cells(repo),
-        Item::Worktree(row) => row_cells(row, blink),
+        Item::Stack(stack) => stack_cells(stack),
+        Item::Worktree(row, place) => row_cells(row, place.as_ref(), blink),
     };
 
     if hidden { gray(cells) } else { cells }
@@ -607,12 +621,74 @@ fn main_cells(repo: &RepoRow) -> Vec<Line<'static>> {
     cells
 }
 
-/// The cells of a worktree row, in the order of `HEADER`. `blink` is whether a working agent mark shows.
-fn row_cells(row: &Row, blink: bool) -> Vec<Line<'static>> {
+/// The cells of the stack line of `stack`: its name, its number of worktrees and its most urgent need in the worktree column, the rest blank.
+fn stack_cells(stack: &Stack) -> Vec<Line<'static>> {
+    let gray = Style::new().fg(Color::DarkGray);
+
+    let mut line = Line::from(vec![
+        Span::styled("   ╭ ", gray),
+        Span::styled(
+            stack.name.to_string(),
+            Style::new()
+                .fg(Color::LightBlue)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!("  {} worktrees", stack.rows.len()), gray),
+    ]);
+
+    if let Some(need) = stack.need() {
+        line.push_span(Span::styled(" · ", gray));
+        line.push_span(need_text(need));
+    }
+
+    let mut cells = vec![Line::default(); HEADER.len()];
+    cells[WORKTREE_COLUMN] = line;
+
+    cells
+}
+
+/// The text of `need`, in the color of its stack mark.
+fn need_text(need: Need) -> Span<'static> {
+    let (state, text) = match need {
+        Need::SyncAgain => (StackState::Rewritten, "sync again".to_string()),
+        Need::Rebase(count) => (StackState::Rebase, format!("{count} to rebase")),
+        Need::Sync(count) => (StackState::Ahead, format!("{count} to sync")),
+        Need::Wait(count) => (StackState::Waits, format!("{count} waiting")),
+        Need::Nothing => (StackState::InStep, "all in step".to_string()),
+    };
+
+    Span::styled(text, stack_look(state).1)
+}
+
+/// The glyph and the style of the stack mark of `state`.
+fn stack_look(state: StackState) -> (&'static str, Style) {
+    let (glyph, color) = match state {
+        StackState::InStep => ("✓", Color::Green),
+        StackState::Rebase => ("↓", ORANGE),
+        StackState::Ahead => ("↑", Color::Cyan),
+        StackState::Rewritten => ("✗", Color::Red),
+        StackState::Waits => ("…", Color::DarkGray),
+    };
+
+    (glyph, Style::new().fg(color))
+}
+
+/// The stack mark of `stack`: its glyph, then its number of commits, if any.
+fn stack_mark(stack: StackStats) -> Span<'static> {
+    let (glyph, style) = stack_look(stack.state);
+
+    match stack.commits {
+        0 => Span::styled(glyph, style),
+        commits => Span::styled(format!("{glyph}{commits}"), style),
+    }
+}
+
+/// The cells of a worktree row at `place` in its stack, in the order of `HEADER`. `blink` is whether a working agent mark shows.
+fn row_cells(row: &Row, place: Option<&Place>, blink: bool) -> Vec<Line<'static>> {
     let (added, deleted) = diff(row.lines());
 
     [
-        branch(row),
+        branch(row, place),
         agent_dots(&row.agents, blink),
         pr_cell(row),
         row_title(row).into(),
@@ -750,7 +826,8 @@ fn agent_dot(agent: AgentState, blink: bool) -> Span<'static> {
 }
 
 /// The legend of the Worktrees pane: each agent dot and the action mark, with its label.
-fn legend() -> Line<'static> {
+/// It adds the stack marks when a row shows one.
+fn legend(app: &App) -> Line<'static> {
     let mut spans = vec![Span::raw(" ")];
 
     for (agent, label) in LEGEND {
@@ -761,16 +838,42 @@ fn legend() -> Line<'static> {
     spans.push(action_mark());
     spans.push(Span::raw(" PR activity "));
 
+    let stacked = app
+        .items(Pane::Worktrees)
+        .iter()
+        .any(|item| matches!(item, Item::Worktree(row, _) if row.stack().is_some()));
+
+    if stacked {
+        for (state, label) in STACK_LEGEND {
+            let (glyph, style) = stack_look(state);
+
+            spans.push(Span::styled(format!(" {glyph}"), style));
+            spans.push(Span::raw(format!(" {label} ")));
+        }
+    }
+
     Line::from(spans).style(Style::new().fg(Color::Reset))
 }
 
-/// The branch of `row`, or its short sha when HEAD is detached, after the Rex mark in a three-cell indent.
-fn branch(row: &Row) -> Line<'static> {
-    Line::from(vec![
+/// The branch of `row`, or its short sha when HEAD is detached, after the Rex mark in a three-cell indent and before the stack mark.
+/// With a `place`, it is the connectors and the name of that place.
+fn branch(row: &Row, place: Option<&Place>) -> Line<'static> {
+    let connectors = place.map_or("", |place| &place.connectors);
+    let name = place.map_or(row.branch.as_str(), |place| place.name);
+
+    let mut line = Line::from(vec![
         rex_mark(row),
         Span::raw("  "),
-        Span::styled(row.branch.clone(), Style::new().fg(Color::LightBlue)),
-    ])
+        Span::styled(connectors.to_string(), Style::new().fg(Color::DarkGray)),
+        Span::styled(name.to_string(), Style::new().fg(Color::LightBlue)),
+    ]);
+
+    if let Some(stack) = row.stack() {
+        line.push_span(Span::raw(" "));
+        line.push_span(stack_mark(stack));
+    }
+
+    line
 }
 
 /// The number of `pr`, or a blank.
@@ -944,7 +1047,10 @@ fn dialog_lines(dialog: &Dialog) -> Vec<Line<'static>> {
 
     match dialog {
         Dialog::Delete {
-            branch, unmerged, ..
+            branch,
+            unmerged,
+            children,
+            ..
         } => {
             let mut lines = vec![Line::styled(
                 format!(" Delete the worktree {branch}? "),
@@ -955,6 +1061,13 @@ fn dialog_lines(dialog: &Dialog) -> Vec<Line<'static>> {
                 lines.push(Line::styled(
                     format!(" {branch} is not merged. Its work will be lost. "),
                     warning,
+                ));
+            }
+
+            if !children.is_empty() {
+                lines.push(Line::styled(
+                    format!(" Child worktrees to rebase after it: {} ", listed(children)),
+                    Style::new().fg(ORANGE).add_modifier(Modifier::BOLD),
                 ));
             }
 
@@ -977,17 +1090,38 @@ fn dialog_lines(dialog: &Dialog) -> Vec<Line<'static>> {
         ],
         Dialog::NewWorktree(new) => vec![
             Line::styled(
-                match new.issue {
-                    Some(number) => format!(
+                match (new.issue, &new.parent) {
+                    (Some(number), _) => format!(
                         " New worktree for #{number} in {}/{}: {}█ ",
                         new.org, new.repo, new.name
                     ),
-                    None => format!(" New worktree in {}/{}: {}█ ", new.org, new.repo, new.name),
+                    (None, Some(parent)) => format!(
+                        " New child of {} in {}/{}: {}█ ",
+                        parent.branch, new.org, new.repo, new.name
+                    ),
+                    (None, None) => {
+                        format!(" New worktree in {}/{}: {}█ ", new.org, new.repo, new.name)
+                    }
                 },
                 text,
             ),
             Line::styled(" Create (Enter), Cancel (Esc) ", text),
         ],
+    }
+}
+
+/// The first `MAX_CHILDREN` of `branches` without their authors, then the number of the others.
+fn listed(branches: &[String]) -> String {
+    let names: Vec<&str> = branches
+        .iter()
+        .take(MAX_CHILDREN)
+        .map(|branch| without_author(branch))
+        .collect();
+    let names = names.join(", ");
+
+    match branches.len().saturating_sub(MAX_CHILDREN) {
+        0 => names,
+        others => format!("{names} and {others} more"),
     }
 }
 
@@ -1323,6 +1457,7 @@ mod tests {
             org: org.to_string(),
             repo: repo.to_string(),
             branch: branch.to_string(),
+            parent: None,
             pr,
             author,
             stats: None,
@@ -1409,6 +1544,7 @@ mod tests {
                 additions: Some(7),
                 deletions: Some(2),
                 merged: true,
+                stack: None,
             }),
             ..row("octonato", "jam-factory", "fix-footer", None)
         };
@@ -2506,6 +2642,23 @@ mod tests {
     }
 
     #[test]
+    fn the_child_worktree_dialog_names_the_parent() {
+        let mut app = app(Some(Board {
+            worktrees: vec![row("octonato", "jam-factory", "jb-tui", None)],
+            repos: vec![],
+        }));
+        app.key(press(KeyCode::Char('t')));
+        app.key(press(KeyCode::Char('x')));
+
+        let screen = render(&app);
+
+        assert_eq!(
+            lines_with(&screen, "New child of jb-tui in octonato/jam-factory: x█").len(),
+            1
+        );
+    }
+
+    #[test]
     fn columns_align_across_sections() {
         let screen = render(&app(Some(board())));
 
@@ -2556,6 +2709,105 @@ mod tests {
             column(jb_tui, "−12"),
             added.map(|added| added + 2),
             "{jb_tui}"
+        );
+    }
+
+    /// The row of `branch` of `octonato/jam-factory` with the parent `parent` and the stack state `state`.
+    fn stacked(branch: &str, parent: &str, state: StackState, commits: u64) -> Row {
+        Row {
+            parent: Some(parent.to_string()),
+            stats: Some(WorktreeStats {
+                stack: Some(StackStats { state, commits }),
+                ..WorktreeStats::default()
+            }),
+            ..row("octonato", "jam-factory", branch, None)
+        }
+    }
+
+    /// The board of one stack: `api`, its children `docs` and `ui`, and `tests` under `ui`.
+    fn stack_board() -> Board {
+        Board {
+            worktrees: vec![
+                stacked("me/pay.api", "main", StackState::Ahead, 3),
+                stacked("me/pay.docs", "me/pay.api", StackState::Rebase, 2),
+                stacked("me/pay.tests", "me/pay.ui", StackState::Waits, 0),
+                stacked("me/pay.ui", "me/pay.api", StackState::InStep, 0),
+            ],
+            repos: vec![jam_factory()],
+        }
+    }
+
+    #[test]
+    fn a_stack_shows_as_a_tree_with_marks_under_its_stack_line() {
+        let screen = render(&app(Some(stack_board())));
+        let start = index_of(&screen, "╭ me/pay  4 worktrees · 1 to rebase");
+
+        for (offset, text) in ["│ api ↑3", "│ ├ docs ↓2", "│ └ ui ✓", "╰   └ tests …"]
+            .into_iter()
+            .enumerate()
+        {
+            let line = &screen[start + 1 + offset];
+
+            assert!(line.contains(text), "{text} in {line}");
+        }
+    }
+
+    #[test]
+    fn the_stack_marks_have_the_color_of_their_state() {
+        let buffer = buffer(&app(Some(stack_board())));
+
+        for (text, color) in [
+            ("↑3", Color::Cyan),
+            ("↓2", ORANGE),
+            ("1 to rebase", ORANGE),
+            ("├ docs", Color::DarkGray),
+            ("docs", Color::LightBlue),
+        ] {
+            assert_eq!(cell_of(&buffer, text).fg, color, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_legend_lists_the_stack_marks_only_with_a_stack() {
+        let text = "✓ in step  ↓ to rebase  ↑ to sync  ✗ sync again  … waits for parent";
+
+        assert_eq!(
+            lines_with(&render(&app(Some(stack_board()))), text).len(),
+            1
+        );
+        assert!(lines_with(&render(&app(Some(board()))), "in step").is_empty());
+    }
+
+    #[test]
+    fn the_delete_dialog_names_the_child_worktrees() {
+        let mut app = app(Some(stack_board()));
+
+        app.key(press(KeyCode::Char('d')));
+        assert_eq!(
+            lines_with(
+                &render(&app),
+                "Child worktrees to rebase after it: pay.docs, pay.ui"
+            )
+            .len(),
+            1
+        );
+
+        app.key(press(KeyCode::Esc));
+        app.key(press(KeyCode::Down));
+        app.key(press(KeyCode::Char('d')));
+        assert!(lines_with(&render(&app), "Child worktrees").is_empty());
+    }
+
+    #[test]
+    fn a_long_list_of_children_ends_with_their_number() {
+        let branches = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| format!("me/{name}")).collect()
+        };
+
+        assert_eq!(listed(&branches(&["a", "b", "c"])), "a, b, c");
+        assert_eq!(
+            listed(&branches(&["a", "b", "c", "d", "e"])),
+            "a, b, c and 2 more"
         );
     }
 

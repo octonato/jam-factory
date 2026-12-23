@@ -172,7 +172,8 @@ fn run_with_env(
             .map(done)
         }
         Action::NewWorktree(new) => {
-            let worktree = api.add_worktree(&new.main, &new.name, new.issue)?;
+            let parent = new.parent.as_ref().map(|parent| parent.worktree.as_str());
+            let worktree = api.add_worktree(&new.main, &new.name, new.issue, parent)?;
             let label = rex::label(&new.author, &new.org, &new.repo, &new.name);
 
             let context = env.context(&label, &new.name, &worktree, &new.main);
@@ -238,7 +239,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::app::NewWorktree;
+    use crate::app::{NewWorktree, Parent};
     use crate::branch::Reset;
     use crate::client::Page;
     use crate::model::{
@@ -369,11 +370,14 @@ mod tests {
             main: &str,
             name: &str,
             issue: Option<u64>,
+            parent: Option<&str>,
         ) -> Result<String, String> {
+            let parent = parent.map_or_else(String::new, |parent| format!(" from {parent}"));
+
             self.calls
                 .lock()
                 .unwrap()
-                .push(format!("add {main} {name} {issue:?}"));
+                .push(format!("add {main} {name} {issue:?}{parent}"));
 
             match self.add_failure {
                 Some(failure) => Err(failure.to_string()),
@@ -436,6 +440,7 @@ mod tests {
             org: "o".to_string(),
             repo: "r".to_string(),
             branch: "alice/feat".to_string(),
+            parent: None,
             pr: None,
             author: "alice".to_string(),
             stats: None,
@@ -896,6 +901,7 @@ mod tests {
             author: "alice".to_string(),
             name: name.to_string(),
             issue,
+            parent: None,
         })
     }
 
@@ -939,6 +945,30 @@ mod tests {
         assert_eq!(
             *api.calls.lock().unwrap(),
             vec!["add /s/o/r/main add-issues-12 Some(12)"]
+        );
+    }
+
+    #[test]
+    fn new_worktree_passes_the_parent() {
+        let api = StubApi::default();
+        let runner = empty_rex();
+
+        let Action::NewWorktree(mut new) = new_worktree("child", None) else {
+            unreachable!()
+        };
+        new.parent = Some(Parent {
+            worktree: "/s/o/r/feat".to_string(),
+            branch: "alice/feat".to_string(),
+        });
+
+        assert_eq!(
+            run(&Action::NewWorktree(new), &api, &runner),
+            Ok(Outcome::Done)
+        );
+
+        assert_eq!(
+            *api.calls.lock().unwrap(),
+            vec!["add /s/o/r/main child None from /s/o/r/feat"]
         );
     }
 

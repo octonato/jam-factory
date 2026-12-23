@@ -17,8 +17,11 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::agents::AgentState;
-use crate::model::{Marks, Pr, Repo, RepoGithub, Review, Worktree, WorktreeStats};
+use crate::model::{
+    Marks, Pr, Repo, RepoGithub, Review, StackState, StackStats, Worktree, WorktreeStats,
+};
 use crate::rex;
+use crate::stack::{self, Place, Stack};
 
 /// A linked worktree with the open PR its branch holds, if any.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +34,8 @@ pub struct Row {
     pub repo: String,
     /// The worktree's branch, or its short sha when HEAD is detached.
     pub branch: String,
+    /// The branch this row's branch starts from.
+    pub parent: Option<String>,
     pub pr: Option<Pr>,
     /// The PR author, else the user.
     pub author: String,
@@ -91,6 +96,16 @@ impl Row {
         }
     }
 
+    /// The stack state of the worktree with its number of commits, if any.
+    pub fn stack(&self) -> Option<StackStats> {
+        self.stats.as_ref()?.stack
+    }
+
+    /// The stack state of the worktree, if any.
+    pub fn state(&self) -> Option<StackState> {
+        self.stack().map(|stack| stack.state)
+    }
+
     /// The added and deleted lines of the PR, else of the stats when both are known.
     pub fn lines(&self) -> Option<(u64, u64)> {
         match &self.pr {
@@ -140,19 +155,22 @@ impl RepoRow {
     }
 }
 
-/// A selectable line of a pane: the main line of a repo, or a worktree row.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// A line of a pane: the main line of a repo, the stack line of a stack, or a worktree row with its place in its stack.
+/// The selection skips a stack line.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Item<'a> {
     Main(&'a RepoRow),
-    Worktree(&'a Row),
+    Stack(Stack<'a>),
+    Worktree(&'a Row, Option<Place<'a>>),
 }
 
 impl Item<'_> {
-    /// The path of the main checkout of a main line, else of the worktree.
+    /// The path of the main checkout of a main line, blank for a stack line, else the path of the worktree.
     pub fn path(&self) -> &str {
         match self {
             Item::Main(repo) => &repo.main,
-            Item::Worktree(row) => &row.worktree,
+            Item::Stack(_) => "",
+            Item::Worktree(row, _) => &row.worktree,
         }
     }
 }
@@ -170,18 +188,23 @@ impl Board {
         self.repos.iter().find(|repo| repo.main == main)
     }
 
-    /// The lines of the rows of `rows` where `visible` holds, with the main line of each repo before its rows.
+    /// The rows whose parent is the branch of `row`.
+    pub fn children(&self, row: &Row) -> Vec<&Row> {
+        self.worktrees
+            .iter()
+            .filter(|child| child.main == row.main)
+            .filter(|child| child.parent.as_deref() == Some(row.branch.as_str()))
+            .collect()
+    }
+
+    /// The lines of the rows of `rows` where `visible` holds, grouped in stacks, with the main line of each repo before its rows.
     pub fn items<'a>(&'a self, rows: &'a [Row], visible: impl Fn(&Row) -> bool) -> Vec<Item<'a>> {
+        let rows: Vec<&Row> = rows.iter().filter(|row| visible(row)).collect();
         let mut items = Vec::with_capacity(rows.len());
-        let mut section = None;
 
-        for row in rows.iter().filter(|row| visible(row)) {
-            if section != Some(row.main.as_str()) {
-                section = Some(row.main.as_str());
-                items.extend(self.repo(&row.main).map(Item::Main));
-            }
-
-            items.push(Item::Worktree(row));
+        for section in rows.chunk_by(|a, b| a.main == b.main) {
+            items.extend(self.repo(&section[0].main).map(Item::Main));
+            items.extend(stack::lines(section));
         }
 
         items
@@ -316,6 +339,7 @@ fn row(
         org: repo.org.clone(),
         repo: repo.repo.clone(),
         branch,
+        parent: worktree.parent.clone(),
         pr,
         author,
         stats: stats.get(&worktree.path).cloned(),
@@ -367,6 +391,7 @@ mod tests {
             path: path.to_string(),
             branch: Some(branch.to_string()),
             head: None,
+            parent: None,
         }
     }
 
@@ -376,6 +401,7 @@ mod tests {
             path: path.to_string(),
             branch: None,
             head: Some(sha.to_string()),
+            parent: None,
         }
     }
 
@@ -403,6 +429,7 @@ mod tests {
             additions: Some(3),
             deletions: Some(1),
             merged: false,
+            stack: None,
         }
     }
 
@@ -433,6 +460,7 @@ mod tests {
             org: "o".to_string(),
             repo: "r".to_string(),
             branch: branch.to_string(),
+            parent: None,
             pr,
             author,
             stats: None,
@@ -1146,6 +1174,47 @@ mod tests {
             ]
         );
         assert!(board.items(&[], |_| true).is_empty());
+    }
+
+    #[test]
+    fn items_group_a_child_under_its_parent_in_the_same_repo() {
+        let child = |path: &str, branch: &str| Worktree {
+            parent: Some("a".to_string()),
+            ..on(path, branch)
+        };
+        let repos = [
+            repo("o", "a", vec![on("/w/a-a", "a"), child("/w/a-b", "a.b")]),
+            repo("o", "b", vec![child("/w/b-b", "a.b")]),
+        ];
+
+        let board = build(
+            &repos,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &Marks::default(),
+            &HashSet::new(),
+            &HashMap::new(),
+            USER,
+        );
+
+        let kinds: Vec<&str> = board
+            .items(&board.worktrees, |_| true)
+            .iter()
+            .map(|item| match item {
+                Item::Main(_) => "main",
+                Item::Stack(_) => "stack",
+                Item::Worktree(_, Some(_)) => "stacked",
+                Item::Worktree(_, None) => "alone",
+            })
+            .collect();
+
+        assert_eq!(
+            kinds,
+            ["main", "stack", "stacked", "stacked", "main", "alone"]
+        );
+        assert_eq!(board.children(&board.worktrees[0]).len(), 1);
+        assert!(board.children(&board.worktrees[1]).is_empty());
     }
 
     #[test]

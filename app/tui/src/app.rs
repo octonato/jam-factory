@@ -152,6 +152,15 @@ pub struct NewWorktree {
     pub author: String,
     pub name: String,
     pub issue: Option<u64>,
+    /// The parent of a child worktree.
+    pub parent: Option<Parent>,
+}
+
+/// A worktree and the branch its child worktree starts from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Parent {
+    pub worktree: String,
+    pub branch: String,
 }
 
 /// What a finished action asks the TUI to show.
@@ -174,11 +183,12 @@ pub enum Outcome {
 /// A dialog that asks to confirm an action.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
-    /// Asks to delete the worktree of `branch`. `unmerged` adds a warning.
+    /// Asks to delete the worktree of `branch`. `unmerged` adds a warning, and `children` holds the branches of its child worktrees.
     Delete {
         worktree: String,
         branch: String,
         unmerged: bool,
+        children: Vec<String>,
         force: bool,
     },
     /// Asks to reset a branch to its upstream.
@@ -424,7 +434,7 @@ impl App {
     pub fn selected_item(&self) -> Option<Item<'_>> {
         let selection = self.selection(self.focus)?;
 
-        self.items(self.focus).get(selection.index).copied()
+        self.items(self.focus).get(selection.index).cloned()
     }
 
     /// The open dialog, if any.
@@ -875,6 +885,7 @@ impl App {
                     author: self.user.clone(),
                     name: issue.slug.clone(),
                     issue: Some(issue.number),
+                    parent: None,
                 };
 
                 self.dialog = Some(Dialog::NewWorktree(new));
@@ -941,7 +952,8 @@ impl App {
 
                 self.main_action(&repo, code, modifiers)
             }
-            Item::Worktree(row) => {
+            Item::Stack(_) => None,
+            Item::Worktree(row, _) => {
                 let row = row.clone();
 
                 self.row_action(row, code, modifiers)
@@ -1003,6 +1015,7 @@ impl App {
                     author: self.user.clone(),
                     name: String::new(),
                     issue: None,
+                    parent: None,
                 }));
             }
             _ => {}
@@ -1069,6 +1082,21 @@ impl App {
                 worktree,
                 branch: row.branch,
             }),
+            KeyCode::Char('t') => {
+                self.dialog = Some(Dialog::NewWorktree(NewWorktree {
+                    main: row.main,
+                    org: row.org,
+                    repo: row.repo,
+                    author: self.user.clone(),
+                    name: String::new(),
+                    issue: None,
+                    parent: Some(Parent {
+                        worktree,
+                        branch: row.branch,
+                    }),
+                }));
+                None
+            }
             KeyCode::Char('d') if command => Some(Action::ClearAgents { worktree }),
             KeyCode::Char('d') => {
                 self.dialog = Some(self.delete_dialog(row));
@@ -1094,10 +1122,19 @@ impl App {
         let merged = row.stats.as_ref().is_some_and(|stats| stats.merged);
         let unmerged = own && !merged;
 
+        let children = self.board.as_ref().map_or_else(Vec::new, |board| {
+            board
+                .children(&row)
+                .into_iter()
+                .map(|child| child.branch.clone())
+                .collect()
+        });
+
         Dialog::Delete {
             worktree: row.worktree,
             branch: row.branch,
             unmerged,
+            children,
             force: unmerged || !own,
         }
     }
@@ -1194,6 +1231,11 @@ impl App {
             .index
             .saturating_add_signed(delta)
             .min(items.len() - 1);
+        let index = if delta < 0 && matches!(items[index], Item::Stack(_)) {
+            index.saturating_sub(1)
+        } else {
+            index
+        };
 
         *selection = Some(select(&items, index));
 
@@ -1303,8 +1345,14 @@ fn checkout(repo: &RepoRow, pr: &Pr, review: bool) -> Action {
     }
 }
 
-/// The selection of line `index` of `items`.
+/// The selection of line `index` of `items`, or of the line after it for a stack line.
 fn select(items: &[Item], index: usize) -> Selection {
+    let index = if matches!(items[index], Item::Stack(_)) {
+        index + 1
+    } else {
+        index
+    };
+
     Selection {
         index,
         path: items[index].path().to_string(),
@@ -1322,7 +1370,7 @@ fn reselect(previous: Option<Selection>, items: &[Item]) -> Option<Selection> {
             .unwrap_or(previous.index.min(last)),
         None => items
             .iter()
-            .position(|item| matches!(item, Item::Worktree(_)))
+            .position(|item| matches!(item, Item::Worktree(..)))
             .unwrap_or(0),
     };
 
@@ -1424,6 +1472,7 @@ mod tests {
             org: "o".to_string(),
             repo: "r".to_string(),
             branch: name.to_string(),
+            parent: None,
             pr,
             author,
             stats: None,
@@ -1622,6 +1671,7 @@ mod tests {
                 additions: None,
                 deletions: None,
                 merged,
+                stack: None,
             }),
             ..row(name, None)
         }
@@ -2053,6 +2103,7 @@ mod tests {
             author: USER.to_string(),
             name: name.to_string(),
             issue: None,
+            parent: None,
         };
 
         assert_eq!(app.dialog(), Some(&Dialog::NewWorktree(new(""))));
@@ -2604,6 +2655,34 @@ mod tests {
     }
 
     #[test]
+    fn t_on_a_worktree_asks_for_the_name_of_its_child() {
+        let mut app = app(board(&["a"], &["x"]));
+
+        for (branch, key) in [("a", 'b'), ("x", 'y')] {
+            assert_eq!(app.key(press(Char('t'))), None);
+            app.key(press(Char(key)));
+
+            let new = NewWorktree {
+                main: MAIN.to_string(),
+                org: "o".to_string(),
+                repo: "r".to_string(),
+                author: USER.to_string(),
+                name: key.to_string(),
+                issue: None,
+                parent: Some(Parent {
+                    worktree: worktree(branch),
+                    branch: branch.to_string(),
+                }),
+            };
+
+            assert_eq!(app.dialog(), Some(&Dialog::NewWorktree(new.clone())));
+            assert_eq!(app.key(press(Enter)), Some(Action::NewWorktree(new)));
+
+            app.key(press(Down));
+        }
+    }
+
+    #[test]
     fn d_on_my_unmerged_worktree_warns_and_forces() {
         let mut app = app(Board {
             worktrees: vec![with_merged("a", false), row("b", None)],
@@ -2618,6 +2697,7 @@ mod tests {
                     worktree: worktree(name),
                     branch: name.to_string(),
                     unmerged: true,
+                    children: Vec::new(),
                     force: true,
                 }),
                 "{name}"
@@ -2626,6 +2706,85 @@ mod tests {
             app.key(press(Esc));
             app.key(press(Down));
         }
+    }
+
+    /// The row of `name` with the parent `parent`.
+    fn child(name: &str, parent: &str) -> Row {
+        Row {
+            parent: Some(parent.to_string()),
+            ..row(name, None)
+        }
+    }
+
+    #[test]
+    fn d_on_a_parent_names_its_child_worktrees() {
+        let mut app = app(Board {
+            worktrees: vec![row("a", None), child("b", "a"), child("c", "b")],
+            repos: vec![],
+        });
+
+        app.key(press(Char('d')));
+
+        assert!(matches!(
+            app.dialog(),
+            Some(Dialog::Delete { branch, children, .. }) if branch == "a" && children == &["b"]
+        ));
+    }
+
+    #[test]
+    fn the_selection_skips_the_stack_line() {
+        let mut app = app(with_repo(
+            Board {
+                worktrees: vec![row("a", None), child("b", "a"), row("z", None)],
+                repos: vec![],
+            },
+            None,
+        ));
+
+        assert!(matches!(app.items(Pane::Worktrees)[1], Item::Stack(_)));
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(worktree("a"))
+        );
+
+        app.key(press(Up));
+        assert!(matches!(app.selected_item(), Some(Item::Main(_))));
+
+        for name in ["a", "b", "z"] {
+            app.key(press(Down));
+            assert_eq!(
+                selected_worktree(&app, Pane::Worktrees),
+                Some(worktree(name))
+            );
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_stack_line_selects_the_root() {
+        let mut app = app(with_repo(
+            Board {
+                worktrees: vec![row("a", None), child("b", "a")],
+                repos: vec![],
+            },
+            None,
+        ));
+        let area = Rect::new(0, 0, 40, 10);
+        app.set_hits(Hits {
+            worktrees: PaneHit {
+                area,
+                rows: area,
+                offset: 0,
+            },
+            ..Hits::default()
+        });
+
+        app.key(press(Down));
+        app.click(1, 1, Instant::now());
+
+        assert_eq!(
+            selected_worktree(&app, Pane::Worktrees),
+            Some(worktree("a"))
+        );
     }
 
     #[test]
@@ -2643,6 +2802,7 @@ mod tests {
                 worktree: worktree("a"),
                 branch: "a".to_string(),
                 unmerged: false,
+                children: Vec::new(),
                 force: false,
             })
         );
@@ -2676,6 +2836,7 @@ mod tests {
                 worktree: worktree("a"),
                 branch: "a".to_string(),
                 unmerged: true,
+                children: Vec::new(),
                 force: true,
             })
         );
@@ -2690,6 +2851,7 @@ mod tests {
                 worktree: worktree("x"),
                 branch: "x".to_string(),
                 unmerged: false,
+                children: Vec::new(),
                 force: true,
             })
         );
@@ -4057,6 +4219,7 @@ mod tests {
             author: USER.to_string(),
             name: name.to_string(),
             issue: Some(4),
+            parent: None,
         })
     }
 

@@ -1603,6 +1603,7 @@ esac
                 path: folder.display().to_string(),
                 branch: Some("alice/fix-login".to_string()),
                 head: None,
+                parent: None,
             }]
         );
         assert_eq!(
@@ -1664,6 +1665,7 @@ esac
                 path: folder.display().to_string(),
                 branch: Some("bob/patch-1".to_string()),
                 head: None,
+                parent: None,
             }]
         );
     }
@@ -1851,6 +1853,7 @@ esac
                 path: folder.display().to_string(),
                 branch: Some("alice/fix-login".to_string()),
                 head: None,
+                parent: None,
             }]
         );
     }

@@ -440,7 +440,13 @@ mod tests {
             unreachable!()
         }
 
-        fn add_worktree(&self, _: &str, _: &str, _: Option<u64>) -> Result<String, String> {
+        fn add_worktree(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<u64>,
+            _: Option<&str>,
+        ) -> Result<String, String> {
             unreachable!()
         }
 

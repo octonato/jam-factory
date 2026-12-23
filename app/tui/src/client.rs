@@ -67,7 +67,14 @@ pub trait Api: Send + Sync {
     fn checkout(&self, main: &str, number: u64) -> Result<String, String>;
 
     /// Creates the worktree `name` of the main checkout `main` on a new branch, with the note of the issue `issue` if any, and gives its path.
-    fn add_worktree(&self, main: &str, name: &str, issue: Option<u64>) -> Result<String, String>;
+    /// The branch starts from the branch of the worktree `parent`, else from the main checkout.
+    fn add_worktree(
+        &self,
+        main: &str,
+        name: &str,
+        issue: Option<u64>,
+        parent: Option<&str>,
+    ) -> Result<String, String>;
 
     /// Opens `worktree` in `tool`.
     fn open(&self, tool: &str, worktree: &str) -> Result<(), String>;
@@ -196,10 +203,17 @@ impl Api for Client {
             .map(|reply| reply.path)
     }
 
-    fn add_worktree(&self, main: &str, name: &str, issue: Option<u64>) -> Result<String, String> {
+    fn add_worktree(
+        &self,
+        main: &str,
+        name: &str,
+        issue: Option<u64>,
+        parent: Option<&str>,
+    ) -> Result<String, String> {
         let issue = issue.map_or_else(String::new, |number| format!("&issue={number}"));
+        let parent = parent.map_or_else(String::new, |path| format!("&parent={}", encode(path)));
         let target = format!(
-            "/api/worktrees?path={}&name={}{issue}",
+            "/api/worktrees?path={}&name={}{issue}{parent}",
             encode(main),
             encode(name)
         );
@@ -412,6 +426,7 @@ mod tests {
                         path: "/w".to_string(),
                         branch: Some("o/f".to_string()),
                         head: None,
+                        parent: None,
                     }],
                 }],
             })
@@ -503,6 +518,7 @@ mod tests {
                 additions: Some(3),
                 deletions: Some(1),
                 merged: true,
+                stack: None,
             })
         );
         assert_eq!(
@@ -659,6 +675,7 @@ mod tests {
             ok(r#"{"path":"/s/o/r/feat"}"#),
             ok(r#"{"path":"/s/o/r/new one"}"#),
             ok(r#"{"path":"/s/o/r/add-issues-12"}"#),
+            ok(r#"{"path":"/s/o/r/child"}"#),
             reply("409 Conflict", "Branch me/x already exists"),
         ]);
         let client = stub.client();
@@ -667,16 +684,22 @@ mod tests {
         let checkout = stub.request();
 
         assert_eq!(
-            client.add_worktree("/m", "new one", None),
+            client.add_worktree("/m", "new one", None, None),
             Ok("/s/o/r/new one".to_string())
         );
         let add = stub.request();
 
         assert_eq!(
-            client.add_worktree("/m", "add-issues-12", Some(12)),
+            client.add_worktree("/m", "add-issues-12", Some(12), None),
             Ok("/s/o/r/add-issues-12".to_string())
         );
         let add_issue = stub.request();
+
+        assert_eq!(
+            client.add_worktree("/m", "child", None, Some("/s/o/r/feat")),
+            Ok("/s/o/r/child".to_string())
+        );
+        let add_child = stub.request();
 
         assert_eq!(target(&checkout), "/api/prs/checkout?path=%2Fm&number=7");
         assert_eq!(target(&add), "/api/worktrees?path=%2Fm&name=new%20one");
@@ -684,14 +707,18 @@ mod tests {
             target(&add_issue),
             "/api/worktrees?path=%2Fm&name=add%2Dissues%2D12&issue=12"
         );
+        assert_eq!(
+            target(&add_child),
+            "/api/worktrees?path=%2Fm&name=child&parent=%2Fs%2Fo%2Fr%2Ffeat"
+        );
 
-        for head in [&checkout, &add, &add_issue] {
+        for head in [&checkout, &add, &add_issue, &add_child] {
             assert!(head.starts_with("POST "), "{head}");
             assert_eq!(header(head, "Content-Length"), Some("0"), "{head}");
         }
 
         assert_eq!(
-            client.add_worktree("/m", "x", None),
+            client.add_worktree("/m", "x", None, None),
             Err("Branch me/x already exists".to_string())
         );
     }

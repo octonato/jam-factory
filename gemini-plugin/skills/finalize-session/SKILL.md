@@ -44,8 +44,9 @@ Stop with a message on the first check that fails.
 1. If the current branch is empty, HEAD is detached. Tell me to switch to a feature branch and stop.
 2. Find the session. Call `list_sessions` with `org`, `repo`, `branch` and `category: session`. When it lists a session, use its `session` value as the session id. Read its `session.json` with `read_file`.
 3. Find the base. With a session, it is the session's `base`. Without one, take the first that works:
-   1. The remote's default branch: `git symbolic-ref --short refs/remotes/{remote}/HEAD`, with the remote prefix dropped. The remote is `upstream` when `git remote` lists it, otherwise `origin`.
-   2. `main`, when `git rev-parse --verify --quiet main` finds it.
+   1. The `parent` in the worktree's `.jam-factory/stack.json`, when the file exists and `git rev-parse --verify --quiet refs/heads/{parent}` finds the branch.
+   2. The remote's default branch: `git symbolic-ref --short refs/remotes/{remote}/HEAD`, with the remote prefix dropped. The remote is `upstream` when `git remote` lists it, otherwise `origin`.
+   3. `main`, when `git rev-parse --verify --quiet main` finds it.
 
    If none works, ask me for the base. When the base branch is not local, use `{remote}/{base}` in the `git log` and `git diff` commands of this skill.
 4. If the current branch is the base, tell me to run the skill on a feature branch and stop.
@@ -136,18 +137,18 @@ With `--merge`, tell me in one line that it applies only when `prEnabled` is `fa
 ## Squash merge
 
 1. Draft the squash commit message: a title in the repo's commit style and a short body. Draft it from the same sources as step 2 of **PR description**.
-2. Find the main checkout: the `location` from `repo_config`, or the `main` folder next to the worktree when the repo has no `repos` entry. Check it:
+2. Find the base checkout: the worktree that `git worktree list` shows on the base. When it shows none, take the `location` from `repo_config`, or the `main` folder next to the worktree when the repo has no `repos` entry. Check it:
    - The folder exists.
-   - `git -C {main checkout} branch --show-current` prints the base.
-   - `git -C {main checkout} status --porcelain` prints nothing.
+   - `git -C {base checkout} branch --show-current` prints the base.
+   - `git -C {base checkout} status --porcelain` prints nothing.
 
    When a check fails, tell me what is wrong. Ask me for another path, or to fix it. Then check again.
-3. Show me the message in full, the current branch and the main checkout. With `--merge`, go to step 4. Otherwise, ask me to decide. Offer `Merge`, `Edit message` and `Don't merge`. On `Edit message`, apply my changes, show the message again and ask again. On `Don't merge`, tell me the branch is not merged and stop.
-4. On `Merge`, in the main checkout:
+3. Show me the message in full, the current branch and the base checkout. With `--merge`, go to step 4. Otherwise, ask me to decide. Offer `Merge`, `Edit message` and `Don't merge`. On `Edit message`, apply my changes, show the message again and ask again. On `Don't merge`, tell me the branch is not merged and stop.
+4. On `Merge`, in the base checkout:
    1. Run `git merge --squash {current branch}`, with the full branch name.
    2. Write the message to a file under `$TMPDIR`. Run `git commit -F {message file}`. Git uses my config. Delete the file after the commit.
-5. When the merge conflicts or the commit fails, run `git reset --merge` in the main checkout. Show git's message and stop.
-6. Show the new commit's short hash and subject, from `git log -1 --format='%h %s'` in the main checkout.
+5. When the merge conflicts or the commit fails, run `git reset --merge` in the base checkout. Show git's message and stop.
+6. Show the new commit's short hash and subject, from `git log -1 --format='%h %s'` in the base checkout.
 
 ## Rules
 

@@ -395,6 +395,7 @@ mod tests {
                 path: "/w/a".to_string(),
                 branch: Some("a".to_string()),
                 head: None,
+                parent: None,
             }],
         }])
     }
@@ -543,7 +544,13 @@ mod tests {
         fn issues(&self, _: &str) -> Result<Vec<Issue>, String> {
             unreachable!()
         }
-        fn add_worktree(&self, _: &str, _: &str, _: Option<u64>) -> Result<String, String> {
+        fn add_worktree(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<u64>,
+            _: Option<&str>,
+        ) -> Result<String, String> {
             unreachable!()
         }
         fn open(&self, _: &str, _: &str) -> Result<(), String> {

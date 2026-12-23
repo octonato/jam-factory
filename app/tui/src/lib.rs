@@ -31,5 +31,6 @@ pub mod rex;
 pub mod rex_template;
 pub mod run;
 pub mod runner;
+pub mod stack;
 pub mod stats;
 pub mod ui;

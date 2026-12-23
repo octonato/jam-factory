@@ -276,7 +276,13 @@ mod tests {
         fn checkout(&self, _: &str, _: u64) -> Result<String, String> {
             unreachable!()
         }
-        fn add_worktree(&self, _: &str, _: &str, _: Option<u64>) -> Result<String, String> {
+        fn add_worktree(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<u64>,
+            _: Option<&str>,
+        ) -> Result<String, String> {
             unreachable!()
         }
         fn open(&self, _: &str, _: &str) -> Result<(), String> {
@@ -358,6 +364,7 @@ mod tests {
                     path: path.to_string(),
                     branch: Some(path.rsplit('/').next().unwrap().to_string()),
                     head: None,
+                    parent: None,
                 })
                 .collect(),
         }
@@ -464,6 +471,7 @@ mod tests {
                 path: "/private/var/folders/xy/T/agent/r".to_string(),
                 branch: Some("worktree-agent".to_string()),
                 head: None,
+                parent: None,
             });
         });
         let (updates, stats) = read_cycle(&api, &StubRunner::default());
@@ -690,6 +698,7 @@ mod tests {
                 path: path.clone(),
                 branch: Some("t".to_string()),
                 head: None,
+                parent: None,
             });
         });
 

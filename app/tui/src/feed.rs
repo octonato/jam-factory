@@ -150,6 +150,7 @@ mod tests {
                     path: path.to_string(),
                     branch: Some(path.rsplit('/').next().unwrap().to_string()),
                     head: None,
+                    parent: None,
                 })
                 .collect(),
         }
@@ -177,6 +178,7 @@ mod tests {
             additions: Some(3),
             deletions: Some(1),
             merged: false,
+            stack: None,
         }
     }
 

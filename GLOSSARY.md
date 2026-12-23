@@ -8,6 +8,16 @@ The terms of Jam Board, the Jam Board page and the workflow around them. An alia
 
 **Worktree**: A linked git worktree of a main checkout, in a sibling folder. It holds one feature branch.
 
+**Parent**: The branch a worktree's branch starts from. It is the base of the worktree's sessions.
+
+**Child worktree**: A worktree whose parent is the branch of another worktree.
+
+**Stack**: A worktree whose parent is the main branch, its child worktrees, their child worktrees and so on.
+
+**Stack file**: The file `{worktree}/.jam-factory/stack.json`. It holds the parent of the worktree's branch, the commit the branch starts from and the branch's sync point.
+
+**Sync point**: The commit of a parent that its child worktrees rebase onto. `/jam:sync` sets it to HEAD of the parent.
+
 **Session**: One run of the factory on one branch. The Jam Board page shows its stages and files.
 
 **Session type**: What a session does. Its `flow` in `session.json` sets it:
@@ -88,6 +98,10 @@ The terms of Jam Board, the Jam Board page and the workflow around them. An alia
 **Repos pane**: The bottom left pane of Jam Board. It lists the main line of each repo, with its PR, worktree and Rex session counts and its version.
 
 **Main line**: The line of a repo's main branch in a pane of Jam Board. In the Worktrees pane, it heads the rows of its repo. It lists its repo's PRs or issues in pane 3 and creates worktrees.
+
+**Stack line**: The line above the worktrees of a stack in the Worktrees pane. It shows the stack's name, its number of worktrees and its most urgent need. The selection skips it.
+
+**Stack mark**: The mark after a branch in the Worktrees pane that tells what the worktree needs next in its stack: `✓` nothing, `↓` a rebase, `↑` a sync, `✗` a new sync after a rewrite, `…` a sync of its parent.
 
 **Hidden worktree**: A worktree that Jam Board leaves out of the Worktrees pane. A main line whose rows are all hidden is left out too. `~/.jam-factory/tui-hidden.json` keeps the hidden worktrees and the hidden repos.
 

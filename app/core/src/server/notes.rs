@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Writes the untracked notes of a worktree in its `.jam-factory` folder.
+//! Writes the untracked files of a worktree in its `.jam-factory` folder.
 
 use std::fs;
 use std::path::Path;
 
 /// The folder of a worktree that holds its untracked notes.
-const NOTES_FOLDER: &str = ".jam-factory";
+pub(super) const NOTES_FOLDER: &str = ".jam-factory";
 
 /// The file in the notes folder that makes git ignore the folder.
 const GITIGNORE: &str = ".gitignore";
@@ -31,13 +31,17 @@ pub const PR_NOTE: &str = "pr.md";
 
 /// Writes `title` and `url` to the note `name` of the worktree `folder`.
 pub fn write_note(folder: &Path, name: &str, title: &str, url: &str) -> Result<(), String> {
+    write_file(folder, name, &format!("# {title}\n\n{url}\n"))
+}
+
+/// Writes `text` to the file `name` in the notes folder of the worktree `folder`.
+pub(super) fn write_file(folder: &Path, name: &str, text: &str) -> Result<(), String> {
     let notes = folder.join(NOTES_FOLDER);
-    let note = format!("# {title}\n\n{url}\n");
 
     fs::create_dir_all(&notes).map_err(|error| error.to_string())?;
     ignore_folder(&notes)?;
 
-    fs::write(notes.join(name), note).map_err(|error| error.to_string())
+    fs::write(notes.join(name), text).map_err(|error| error.to_string())
 }
 
 /// Writes `*` to the `.gitignore` of the notes folder `notes` when the file is missing.

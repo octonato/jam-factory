@@ -212,6 +212,58 @@ To create a worktree, press `t` on a main line of Jam Board. Enter the worktree 
 { "githubUser": "octonato" }
 ```
 
+To create a child worktree, press `t` on a worktree row. The new branch starts at the last commit of that worktree's branch, its parent. The folder is a sibling of the other worktrees.
+
+`jam-factory-server` writes `.jam-factory/stack.json` in each worktree it creates with `t`:
+
+```json
+{ "parent": "octonato/feature-1.a", "fork": "91bd3aa…" }
+```
+
+- `parent`: the branch the worktree starts from. For a worktree created on a main line, it is the branch of the main checkout.
+- `fork`: the full sha of the commit it starts from.
+- `syncPoint`: the full sha of the commit its child worktrees rebase onto. The first `/jam:sync` adds it.
+
+`/jam:take`, `/jam:just-vibe` and `/jam:finalize-session` use `parent` as the base while that branch exists. Otherwise they use the remote's default branch.
+
+In Claude Code, two commands keep a stack of worktrees in step:
+
+1. Commit your work in the parent and run `/jam:sync`. It sets the sync point to HEAD and messages the sessions of the child worktrees. Later commits stay out until the next `/jam:sync`.
+2. Each of those sessions tells you about the sync point and offers `/jam:rebase`. A hook does the same at session start and on each prompt, for a session that got no message.
+3. `/jam:rebase` replays the child's own commits onto the sync point and records it as the new `fork`.
+
+`/jam:sync` finds a session by its name, `{org}/{repo}/{worktree}`, the last three folders of the worktree's path. Start Claude with that name: `claude --name octonato/jam-factory/rate-limit`. The sessions must run on the same machine.
+
+After you amend or rebase a parent below its sync point, run `/jam:sync` there again. Until then, `/jam:rebase` refuses to rebase its children.
+
+When the parent is merged and deleted, `/jam:rebase` moves the child onto the main branch. To pick another parent yourself, pass its branch: `/jam:rebase main`. Both also change the base of the branch's live session.
+
+Jam Board groups the worktrees of a stack in a tree under a stack line:
+
+```
+   ╭ octonato/checkout  4 worktrees · 1 to rebase
+▶  │ api ↑3
+▶  │ ├ docs ↓2
+▶  │ └ ui ✓
+   ╰   └ tests ✓
+```
+
+When every branch of the stack shares the root's name up to its last dot, the stack takes that shared name and each row shows the rest of its branch. Otherwise the stack takes the root's branch, and a row leaves out only its author.
+
+The mark after a name tells what the worktree needs next:
+
+| Mark | Meaning |
+|---|---|
+| `✓` | Nothing. |
+| `↓2` | Run `/jam:rebase` here. The parent's sync point has 2 new commits. Without a number, the parent no longer exists or only dropped commits. |
+| `↑3` | Run `/jam:sync` here when the work is ready. The branch has 3 commits its child worktrees do not get yet. |
+| `✗` | Run `/jam:sync` here. The branch was rewritten after its last sync. |
+| `…` | Nothing yet. The parent must sync first. |
+
+The marks can be up to 30 seconds old. A child whose parent the pane does not show stands alone.
+
+Without a PR, the title and the line counts of a child cover its own commits, from its `fork`. Its status is `merged` when its parent or the main branch holds its work. The delete dialog of a parent names its child worktrees, which stay and need `/jam:rebase`.
+
 The Jam Board page opens on its home page. The home page shows one tile per repo in `repos`, in the key order of the file. A tile shows the repo's GitHub name, its latest release or newest tag, and its counts of open PRs, worktrees and sessions that are not done. The session icon takes the color of the most urgent state. Click a tile to open its PRs page. A repo whose checkout has an error shows only the error. Click the title in the header to return to the home page.
 
 In Jam Board, `o` opens the selected line on GitHub and `⌘o` opens its page on the Jam Board page. Both open in your default browser:
@@ -490,7 +542,7 @@ When your build or vibe session reaches `done`, run `/jam:finalize-session`. Pas
 3. **Finish**: it reads the repo's `prEnabled` through the `repo_config` tool.
    - `true` or absent: it shows the PR draft: a title, a description and the PR link. After a deferred walk that covered an entry, it redrafts the PR and adds why each kept or issued entry was deferred. Otherwise it reuses the session's `pr.md`, or drafts one when there is none. Once you approve the draft, it saves it to `pr.md` and ends with the link. Push the branch, then open the link: GitHub's new-PR form opens, filled with the draft. You click Create.
    - The Jam Board page shows an **Open PR** button in the viewer of a build or vibe session that holds `pr.md`, until the branch has a PR in any state: open, merged or closed. It opens the same link.
-   - `false`: it drafts a squash commit message and asks you to confirm the merge. With `--merge`, it shows the message and merges without asking. It then runs `git merge --squash` and `git commit` in the main checkout, with your git config. The main checkout must have the base checked out and no uncommitted changes. On a conflict or a failed commit, it runs `git reset --merge` there and stops.
+   - `false`: it drafts a squash commit message and asks you to confirm the merge. With `--merge`, it shows the message and merges without asking. It then runs `git merge --squash` and `git commit` in the checkout that holds the base, with your git config. That checkout must have no uncommitted changes. On a conflict or a failed commit, it runs `git reset --merge` there and stops.
 
 It never pushes, and never deletes the branch or the worktree.
 
@@ -743,9 +795,11 @@ The examples below use Claude Code and Antigravity syntax: `/jam:take`, `/jam:re
 | `/jam:checks` | Run the session checks — comment-reviewer (comment rules) and proof-reader (plain-English rules) in parallel over the changed code — and report located findings. Changes nothing; /jam:checks-fix applies them. |
 | `/jam:checks-fix` | Run the session checks — comment-reviewer and proof-reader in parallel — then apply every finding through the fixer agent. Add -i/--interactive to pick which findings to apply. |
 | `/jam:gh-issue-create` | Create a GitHub issue from a natural language description. Opens in browser for review before submission. |
+| `/jam:rebase` | Rebase this branch onto its parent's sync point, or onto the tip of the main branch. Pass a branch to make it the new parent. Never pushes. Claude Code only. |
 | `/jam:resolve-conflicts` | Resolve git merge conflicts — apply the clear ones with a brief rationale, ask about the ambiguous ones. During a rebase, keep rebasing until it ends. Add -i/--interactive to get a report on why the conflicts exist and approve each chunk before it is applied. |
 | `/jam:save` | Summarize the research/analysis from this session into .jam-factory/ |
 | `/jam:subagent` | Spawn a background agent to run a task in parallel while the user keeps working — it stays alive and accessible for the user to open, read, and interact with; the main thread gets only a short launch/finish note, never the agent's report. Pass a plain task, or another slash command (e.g. /jam:subagent /jam:walk-through 247 -r) to run that command in the background. |
+| `/jam:sync` | Mark HEAD of this branch as its sync point, the commit its child worktrees rebase onto, and message their sessions. Never commits, rebases or pushes. Claude Code only. |
 
 ## Skills
 
@@ -793,6 +847,7 @@ Jam Factory keeps its untracked files in `.jam-factory/`, at the root of the wor
 - `.jam-factory/*.md`: summaries saved with `/jam:save`, and the PR and issue notes of a worktree that Jam Board creates
 - `.jam-factory/bg/`: output of background agents started with `/jam:subagent`
 - `.jam-factory/agents/`: the agent state files
+- `.jam-factory/stack.json`: the parent and the sync point of the worktree's branch
 
 These files are for you, not for the project. Whatever creates the folder also writes a `.jam-factory/.gitignore` that holds `*`, so git ignores the whole folder. You don't need to change your own gitignore.
 

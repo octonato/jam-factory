@@ -57,6 +57,10 @@ pub const SECTIONS: [Section; 8] = [
                 "Run Claude in a new tab of its Rex session, or in a new session",
             ),
             ("R", "Fetch the upstream and compare the branch with it"),
+            (
+                "t",
+                "Create a child worktree from its branch and open its Rex session",
+            ),
             ("d", "Delete the worktree and its branch"),
             (
                 "⌘d",
@@ -184,7 +188,7 @@ mod tests {
 
     #[test]
     fn line_count_holds_titles_keys_and_blank_lines() {
-        assert_eq!(line_count(), 54 + 8 + 7);
+        assert_eq!(line_count(), 55 + 8 + 7);
     }
 
     #[test]

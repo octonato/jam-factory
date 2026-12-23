@@ -83,8 +83,9 @@ Show this list when a step says to show the usage:
 ## New session
 
 1. Find the base, the branch the session merges into. Take the first that works:
-   1. The remote's default branch: `git symbolic-ref --short refs/remotes/{remote}/HEAD`, with the remote prefix dropped. The remote is `upstream` when `git remote` lists it, otherwise `origin`.
-   2. `main`, when `git rev-parse --verify --quiet main` finds it.
+   1. The `parent` in the worktree's `.jam-factory/stack.json`, when the file exists and `git rev-parse --verify --quiet refs/heads/{parent}` finds the branch.
+   2. The remote's default branch: `git symbolic-ref --short refs/remotes/{remote}/HEAD`, with the remote prefix dropped. The remote is `upstream` when `git remote` lists it, otherwise `origin`.
+   3. `main`, when `git rev-parse --verify --quiet main` finds it.
 2. If none works, ask me for the base. Otherwise tell me the base in one line, and don't ask.
 3. If the current branch is the base, tell me to create a feature branch and run the skill there. Stop. The factory never creates branches.
 4. If the argument is empty and we have not discussed what to build in this conversation, show the usage and stop.

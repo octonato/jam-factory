@@ -54,6 +54,9 @@ pub struct Worktree {
     pub path: String,
     pub branch: Option<String>,
     pub head: Option<String>,
+    /// The branch this worktree's branch starts from.
+    #[serde(default)]
+    pub parent: Option<String>,
 }
 
 /// The path prefixes of the temp folders that hold agent worktrees.
@@ -128,7 +131,7 @@ pub struct Issue {
     pub slug: String,
 }
 
-/// The title and the line counts of a linked worktree since its fork point, and whether its work is merged.
+/// The title and the line counts of a linked worktree since its fork point, whether its work is merged, and its stack state.
 #[derive(Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct WorktreeStats {
     pub path: String,
@@ -138,6 +141,32 @@ pub struct WorktreeStats {
     pub deletions: Option<u64>,
     #[serde(default)]
     pub merged: bool,
+    /// The stack state, or `None` without a parent worktree and without a child worktree.
+    #[serde(default)]
+    pub stack: Option<StackStats>,
+}
+
+/// The stack state of a worktree, with the number of commits to rebase onto or to sync.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StackStats {
+    pub state: StackState,
+    pub commits: u64,
+}
+
+/// What a worktree needs next in its stack.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum StackState {
+    /// The branch must rebase: its parent has a new sync point or no longer exists.
+    Rebase,
+    /// The branch was rewritten after its last sync and must sync again.
+    Rewritten,
+    /// The parent was rewritten after its last sync and must sync first.
+    Waits,
+    /// The branch has commits its child worktrees cannot rebase onto yet.
+    Ahead,
+    /// Nothing to do.
+    InStep,
 }
 
 /// The reply of `GET /api/repos/github`: the GitHub name and the version of a main checkout.
@@ -191,6 +220,7 @@ mod tests {
             path: path.to_string(),
             branch: Some("f".to_string()),
             head: None,
+            parent: None,
         }
     }
 

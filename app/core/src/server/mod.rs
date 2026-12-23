@@ -27,6 +27,7 @@ pub mod pr_poll;
 pub mod prs;
 pub mod repo_github;
 pub mod repos;
+pub mod stack;
 pub mod submit;
 pub mod watch;
 pub mod worktrees;

@@ -142,6 +142,7 @@ mod tests {
             org: "o".to_string(),
             repo: "r".to_string(),
             branch: branch.to_string(),
+            parent: None,
             pr: None,
             author: "me".to_string(),
             stats: None,

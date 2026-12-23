@@ -14,7 +14,7 @@
 
 //! Lists the titles and line counts of, finds the PR of, creates and removes the linked worktrees of the configured main checkouts.
 //! Routes: `GET /api/worktrees/stats?path=<main checkout>`, `GET /api/worktrees/stats?worktree=<worktree>`,
-//! `GET /api/worktrees/pr?path=<worktree>`, `POST /api/worktrees?path=<main checkout>&name=<name>[&issue=<N>]`
+//! `GET /api/worktrees/pr?path=<worktree>`, `POST /api/worktrees?path=<main checkout>&name=<name>[&issue=<N>][&parent=<worktree>]`
 //! and `POST /api/worktrees/remove?path=<worktree>[&force=true]`.
 
 use std::fs;
@@ -30,10 +30,11 @@ use super::issues::view_issue;
 use super::notes::{ISSUE_NOTE, write_note};
 use super::prs::{Runner, SystemRunner, configured_main, worktree_folder};
 use super::repos::{Repo, RepoList, Worktree, list};
+use super::stack::{Stack, StackStats, read_stack, stack_stats, stacked_parent, write_stack};
 
 const TEXT: &str = "text/plain; charset=utf-8";
 
-/// The title and the line counts of a linked worktree since it forked from the branch of its main checkout, and whether its work is merged.
+/// The title and the line counts of a linked worktree since it forked from its parent, whether its work is merged, and its stack state.
 #[derive(Serialize)]
 struct WorktreeStats {
     path: String,
@@ -41,6 +42,8 @@ struct WorktreeStats {
     additions: Option<u64>,
     deletions: Option<u64>,
     merged: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stack: Option<StackStats>,
 }
 
 /// Answers `GET /api/worktrees/stats` and `GET /api/worktrees/pr` with `repos`.
@@ -134,7 +137,7 @@ fn base(main: &Repo, runner: &dyn Runner) -> Option<String> {
     }
 }
 
-/// The stats of `worktree` of `main` against its fork point from `base`, with no title and no counts when git fails.
+/// The stats of `worktree` of `main` against its fork point from its parent, else from `base`, with no title and no counts when git fails.
 fn stats(
     main: &Repo,
     worktree: &Worktree,
@@ -144,9 +147,9 @@ fn stats(
     let path = &worktree.path;
     let dir = Path::new(path);
 
-    let fork = base.and_then(|base| {
+    let fork = stack_fork(main, worktree, runner).or_else(|| {
         runner
-            .git(dir, GitMode::Safe, &["merge-base", base, "HEAD"])
+            .git(dir, GitMode::Safe, &["merge-base", base?, "HEAD"])
             .ok()
             .map(|sha| sha.trim().to_string())
     });
@@ -158,6 +161,7 @@ fn stats(
             additions: None,
             deletions: None,
             merged: false,
+            stack: None,
         };
     };
 
@@ -182,7 +186,25 @@ fn stats(
         additions: counts.map(|(additions, _)| additions),
         deletions: counts.map(|(_, deletions)| deletions),
         merged: holds_work(main, worktree, runner),
+        stack: stack_stats(main, worktree, runner),
     }
+}
+
+/// The recorded fork of the child `worktree` of `main` when its history still holds it.
+fn stack_fork(main: &Repo, worktree: &Worktree, runner: &dyn Runner) -> Option<String> {
+    stacked_parent(main, worktree)?;
+
+    let dir = Path::new(&worktree.path);
+    let fork = read_stack(dir)?.fork;
+
+    runner
+        .git(
+            dir,
+            GitMode::Safe,
+            &["merge-base", "--is-ancestor", &fork, "HEAD"],
+        )
+        .is_ok()
+        .then_some(fork)
 }
 
 /// The first non-empty line of `text`, trimmed.
@@ -228,6 +250,7 @@ pub fn post_with(repos: &dyn RepoList, request: &Request, runner: &dyn Runner) -
 
 /// Creates the worktree named by the `name` query field of `request` for the main checkout of its `path` field.
 /// With an `issue` field, it writes the note of that issue in the new worktree.
+/// With a `parent` field, the new branch starts from the branch of that linked worktree.
 fn add(repos: &dyn RepoList, request: &Request, runner: &dyn Runner) -> Response {
     let Some(main) = configured_main(repos, &request.target) else {
         return Response::error(404);
@@ -249,18 +272,41 @@ fn add(repos: &dyn RepoList, request: &Request, runner: &dyn Runner) -> Response
         Err(response) => return response,
     };
 
+    let parent = match parent_branch(&main, &request.target) {
+        Ok(parent) => parent,
+        Err(response) => return response,
+    };
+
     let user = match repos.github_user() {
         Ok(user) => user,
         Err(error) => return text_response(500, &error),
     };
 
     let branch = branch_name(user.as_deref(), name);
-    let main = Path::new(&main.path);
 
-    let folder = match create(main, &branch, runner) {
-        Ok(folder) => folder,
+    let (folder, fork) = match create(&main, &branch, parent.as_deref(), runner) {
+        Ok(created) => created,
         Err(response) => return response,
     };
+
+    if let Some(parent) = parent.or_else(|| main.branch.clone()) {
+        let stack = Stack {
+            parent,
+            fork,
+            sync_point: None,
+        };
+
+        if let Err(error) = write_stack(&folder, &stack) {
+            let message = format!(
+                "Created {} but could not write its stack file: {error}",
+                folder.display()
+            );
+
+            return text_response(500, &message);
+        }
+    }
+
+    let main = Path::new(&main.path);
 
     if let Some(number) = issue
         && let Err(error) = write_issue_note(main, &folder, number, runner)
@@ -291,6 +337,28 @@ fn issue_number(target: &str) -> Result<Option<u64>, Response> {
     }
 }
 
+/// The branch of the linked worktree of `main` in the `parent` query field of `target`, or `None` without the field.
+/// The reply is a 404 for any other path, and a 409 for a worktree with a detached HEAD.
+fn parent_branch(main: &Repo, target: &str) -> Result<Option<String>, Response> {
+    let Some(parent) = query_field(target, "parent") else {
+        return Ok(None);
+    };
+
+    let linked = main
+        .worktrees
+        .iter()
+        .find(|worktree| Path::new(&worktree.path) == Path::new(&parent));
+
+    let Some(worktree) = linked else {
+        return Err(Response::error(404));
+    };
+
+    match &worktree.branch {
+        Some(branch) => Ok(Some(branch.clone())),
+        None => Err(text_response(409, &format!("{parent} is not on a branch"))),
+    }
+}
+
 /// Writes the title and the link of the issue `number` of the main checkout `main` to the issue note of `folder`.
 fn write_issue_note(
     main: &Path,
@@ -311,9 +379,16 @@ pub fn branch_name(user: Option<&str>, name: &str) -> String {
     }
 }
 
-/// Updates the main checkout `main`, then creates the branch `branch` at its HEAD, in a new sibling worktree.
-/// It gives the canonical folder of the new worktree.
-fn create(main: &Path, branch: &str, runner: &dyn Runner) -> Result<PathBuf, Response> {
+/// Creates the branch `branch` in a new sibling worktree of `main`, at the tip of the branch `parent`.
+/// Without a parent, it updates the main checkout and starts at its HEAD.
+/// It gives the canonical folder of the new worktree and the full sha it starts from.
+fn create(
+    main: &Repo,
+    branch: &str,
+    parent: Option<&str>,
+    runner: &dyn Runner,
+) -> Result<(PathBuf, String), Response> {
+    let main = Path::new(&main.path);
     let check = ["check-ref-format", "--branch", branch];
 
     if runner.git(main, GitMode::Safe, &check).is_err() {
@@ -342,21 +417,34 @@ fn create(main: &Path, branch: &str, runner: &dyn Runner) -> Result<PathBuf, Res
         ));
     }
 
-    if let Err(error) = refresh(main, runner) {
+    if parent.is_none()
+        && let Err(error) = refresh(main, runner)
+    {
         return Err(text_response(
             409,
             &format!("Could not update {}: {error}", main.display()),
         ));
     }
 
+    let start = parent.map_or_else(
+        || "HEAD".to_string(),
+        |parent| format!("refs/heads/{parent}"),
+    );
+    let fork = runner
+        .git(main, GitMode::Safe, &["rev-parse", "--verify", &start])
+        .map_err(|error| text_response(500, &error))?;
+    let fork = fork.trim();
+
     let folder_arg = folder.to_string_lossy();
-    let add = ["worktree", "add", "-b", branch, &folder_arg, "HEAD"];
+    let add = ["worktree", "add", "-b", branch, &folder_arg, fork];
 
     if let Err(error) = runner.git(main, GitMode::NoHooks, &add) {
         return Err(text_response(500, &error));
     }
 
-    Ok(fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone()))
+    let folder = fs::canonicalize(&folder).unwrap_or(folder);
+
+    Ok((folder, fork.to_string()))
 }
 
 /// Fast-forwards the checked-out branch of the main checkout `main` to its upstream, when it has one.
@@ -378,7 +466,7 @@ fn refresh(main: &Path, runner: &dyn Runner) -> Result<(), String> {
 }
 
 /// Removes the linked worktree named by the `path` query field of `request` and deletes its branch.
-/// Without `force=true`, it removes nothing when the worktree is not merged into its main checkout.
+/// Without `force=true`, it removes nothing when the worktree is not merged into its parent or its main checkout.
 fn remove(repos: &dyn RepoList, request: &Request, runner: &dyn Runner) -> Response {
     let Some(path) = query_field(&request.target, "path") else {
         return Response::error(404);
@@ -428,7 +516,18 @@ pub(super) fn linked_worktree(repos: &dyn RepoList, path: &Path) -> Option<(Repo
     })
 }
 
-/// Whether the HEAD or the upstream of the main checkout `main` holds the work of `worktree`, merged or squash-merged.
+/// The commits of `main` that can hold the merged work of `worktree`: the HEAD and the upstream of the main checkout, and its parent.
+fn merge_targets(main: &Repo, worktree: &Worktree) -> Vec<String> {
+    let parent = stacked_parent(main, worktree).map(|parent| format!("refs/heads/{parent}"));
+
+    ["HEAD", "@{upstream}"]
+        .into_iter()
+        .map(str::to_string)
+        .chain(parent)
+        .collect()
+}
+
+/// Whether one of the merge targets of `worktree` holds its work, merged or squash-merged.
 fn is_merged(main: &Repo, worktree: &Worktree, runner: &dyn Runner) -> bool {
     let Some(tip) = worktree.branch.as_ref().or(worktree.head.as_ref()) else {
         return false;
@@ -436,12 +535,12 @@ fn is_merged(main: &Repo, worktree: &Worktree, runner: &dyn Runner) -> bool {
 
     let dir = Path::new(&main.path);
 
-    ["HEAD", "@{upstream}"]
+    merge_targets(main, worktree)
         .iter()
         .any(|target| holds(dir, target, tip, runner))
 }
 
-/// Whether the HEAD or the upstream of the main checkout `main` holds the work of `worktree`, with its tip off the first-parent history of that target.
+/// Whether one of the merge targets of `worktree` holds its work, with its tip off the first-parent history of that target.
 fn holds_work(main: &Repo, worktree: &Worktree, runner: &dyn Runner) -> bool {
     let Some(tip) = worktree.branch.as_ref().or(worktree.head.as_ref()) else {
         return false;
@@ -454,7 +553,7 @@ fn holds_work(main: &Repo, worktree: &Worktree, runner: &dyn Runner) -> bool {
     };
     let sha = sha.trim();
 
-    ["HEAD", "@{upstream}"].iter().any(|target| {
+    merge_targets(main, worktree).iter().any(|target| {
         holds(dir, target, tip, runner)
             && runner
                 .git(dir, GitMode::Safe, &["rev-list", "--first-parent", target])
@@ -518,9 +617,11 @@ fn squashed(dir: &Path, target: &str, tip: &str, runner: &dyn Runner) -> Result<
     Ok(cherry.starts_with('-'))
 }
 
-/// The reply text for the removal of `worktree` when its main checkout `main` does not hold its work.
+/// The reply text for the removal of `worktree` when neither its parent nor its main checkout `main` holds its work.
 fn not_merged(main: &Repo, worktree: &Worktree) -> String {
-    let base = main.branch.as_deref().unwrap_or("the main checkout");
+    let base = stacked_parent(main, worktree)
+        .or(main.branch.as_deref())
+        .unwrap_or("the main checkout");
 
     match &worktree.branch {
         Some(branch) => format!(
@@ -777,6 +878,101 @@ mod tests {
         assert_eq!(sha(&folder, "HEAD"), remote_head);
     }
 
+    /// A `POST` on `/api/worktrees` for the main checkout `main`, the worktree `name` and the parent worktree `parent`.
+    fn child_request(main: &Path, name: &str, parent: &Path) -> Request {
+        let parent = utf8_percent_encode(&parent.to_string_lossy(), NON_ALPHANUMERIC).to_string();
+        let mut request = request(main, name);
+        request.target = format!("{}&parent={parent}", request.target);
+
+        request
+    }
+
+    /// The stack file of the worktree `folder`.
+    fn stack_of(folder: &Path) -> Stack {
+        let json = fs::read_to_string(folder.join(".jam-factory/stack.json")).unwrap();
+
+        serde_json::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn a_worktree_from_main_has_main_as_its_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+
+        let response = post(&repos(&main, None), &request(&main, "fix"));
+
+        assert_eq!(response.status, 200, "{}", text(&response));
+        assert_eq!(
+            stack_of(&main.parent().unwrap().join("fix")),
+            Stack {
+                parent: "main".to_string(),
+                fork: sha(&main, "HEAD"),
+                sync_point: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_child_worktree_starts_at_the_branch_of_its_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let repos = repos(&main, Some("octonato"));
+        let parent = main.parent().unwrap().join("feature-1.a");
+
+        let response = post(&repos, &request(&main, "feature-1.a"));
+        assert_eq!(response.status, 200, "{}", text(&response));
+
+        commit(&parent, "parent work");
+        commit(&main, "later main work");
+
+        let response = post(&repos, &child_request(&main, "feature-1.b", &parent));
+        assert_eq!(response.status, 200, "{}", text(&response));
+
+        let child = main.parent().unwrap().join("feature-1.b");
+        let fork = sha(&parent, "HEAD");
+
+        assert_eq!(sha(&child, "HEAD"), fork);
+        assert_eq!(
+            branch_of(&repos, &main, &child).as_deref(),
+            Some("octonato/feature-1.b")
+        );
+        assert_eq!(
+            stack_of(&child),
+            Stack {
+                parent: "octonato/feature-1.a".to_string(),
+                fork,
+                sync_point: None,
+            }
+        );
+    }
+
+    #[test]
+    fn refuses_a_parent_that_is_not_a_linked_worktree_on_a_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(main) = main_checkout(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let repos = repos(&main, None);
+        let detached = add_worktree(&main, "detached");
+        git(&detached, &["checkout", "-q", "--detach"]);
+
+        for (parent, status) in [(main.join("missing"), 404), (detached, 409)] {
+            let response = post(&repos, &child_request(&main, "child", &parent));
+
+            assert_eq!(response.status, status, "{}", text(&response));
+        }
+
+        assert!(!main.parent().unwrap().join("child").exists());
+        assert!(!has_branch(&main, "child"));
+    }
+
     #[test]
     fn refuses_when_main_cannot_fast_forward() {
         let dir = tempfile::tempdir().unwrap();
@@ -952,7 +1148,13 @@ mod tests {
         let response = post_with(&repos(&main, None), &request(&main, "fix"), &runner);
 
         assert_eq!(response.status, 200, "{}", text(&response));
-        assert!(!main.parent().unwrap().join("fix/.jam-factory").exists());
+        assert!(
+            !main
+                .parent()
+                .unwrap()
+                .join("fix/.jam-factory/issue.md")
+                .exists()
+        );
         assert!(runner.gh_calls().is_empty());
     }
 
@@ -1125,6 +1327,201 @@ mod tests {
             of(&empty),
             json!({ "path": empty, "title": null, "additions": 0, "deletions": 0, "merged": false })
         );
+    }
+
+    /// The main checkout with the worktree `a` and its child `b`, each with one commit.
+    struct Stacked {
+        _dir: tempfile::TempDir,
+        repos: UserRepos,
+        main: PathBuf,
+        a: PathBuf,
+        b: PathBuf,
+    }
+
+    impl Stacked {
+        /// `None` without git.
+        fn new() -> Option<Stacked> {
+            let dir = tempfile::tempdir().unwrap();
+            let main = main_checkout(dir.path())?;
+
+            let a = add_worktree(&main, "a");
+            let init = sha(&main, "HEAD");
+            commit_file(&a, "a.txt", "1\n2\n", "a1");
+            record(&a, "main", &init, None);
+
+            let b = main.parent().unwrap().join("b");
+            git(&a, &["worktree", "add", "-q", "-b", "b", "../b"]);
+            commit_file(&b, "b.txt", "1\n", "b1");
+            record(&b, "a", &sha(&a, "HEAD"), None);
+
+            Some(Stacked {
+                _dir: dir,
+                repos: repos(&main, None),
+                main,
+                a,
+                b,
+            })
+        }
+
+        /// The stats of the worktree at `path`.
+        fn stats(&self, path: &Path) -> Value {
+            let response = worktree_stats_reply(&self.repos, path);
+
+            assert_eq!(response.status, 200, "{}", text(&response));
+
+            serde_json::from_slice(&response.body).unwrap()
+        }
+
+        /// The stack states of `a` and `b`, each with its number of commits.
+        fn states(&self) -> [(String, u64); 2] {
+            [&self.a, &self.b].map(|path| {
+                let stack = &self.stats(path)["stack"];
+
+                (
+                    stack["state"].as_str().unwrap().to_string(),
+                    stack["commits"].as_u64().unwrap(),
+                )
+            })
+        }
+
+        /// Sets the sync point of `a` to its HEAD.
+        fn sync(&self) {
+            let fork = read_stack(&self.a).unwrap().fork;
+
+            record(&self.a, "main", &fork, Some(sha(&self.a, "HEAD")));
+        }
+    }
+
+    fn record(folder: &Path, parent: &str, fork: &str, sync_point: Option<String>) {
+        let stack = Stack {
+            parent: parent.to_string(),
+            fork: fork.to_string(),
+            sync_point,
+        };
+
+        write_stack(folder, &stack).unwrap();
+    }
+
+    fn state(name: &str, commits: u64) -> (String, u64) {
+        (name.to_string(), commits)
+    }
+
+    #[test]
+    fn stats_count_the_lines_of_a_child_from_its_fork() {
+        let Some(stacked) = Stacked::new() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+
+        let stats = stacked.stats(&stacked.b);
+
+        assert_eq!(stats["title"], "b1");
+        assert_eq!(stats["additions"], 1);
+        assert_eq!(stacked.stats(&stacked.a)["additions"], 2);
+    }
+
+    #[test]
+    fn stack_states_follow_the_sync_point() {
+        let Some(stacked) = Stacked::new() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+
+        assert_eq!(stacked.states(), [state("in-step", 0), state("in-step", 0)]);
+
+        commit(&stacked.a, "a2");
+        commit(&stacked.a, "a3");
+        assert_eq!(stacked.states(), [state("ahead", 2), state("in-step", 0)]);
+
+        stacked.sync();
+        assert_eq!(stacked.states(), [state("in-step", 0), state("rebase", 2)]);
+
+        commit(&stacked.a, "a4");
+        assert_eq!(stacked.states(), [state("ahead", 1), state("rebase", 2)]);
+
+        record(&stacked.b, "a", &sha(&stacked.a, "HEAD"), None);
+        assert_eq!(stacked.states(), [state("ahead", 1), state("in-step", 0)]);
+
+        git(&stacked.a, &["reset", "-q", "--hard", "HEAD~2"]);
+        assert_eq!(stacked.states(), [state("rewritten", 0), state("waits", 0)]);
+    }
+
+    #[test]
+    fn only_a_worktree_with_a_parent_or_a_child_has_a_stack_state() {
+        let Some(stacked) = Stacked::new() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let alone = add_worktree(&stacked.main, "alone");
+        record(&alone, "main", &sha(&stacked.main, "HEAD"), None);
+
+        assert_eq!(stacked.stats(&alone).get("stack"), None);
+    }
+
+    #[test]
+    fn a_child_of_a_deleted_parent_must_rebase() {
+        let Some(stacked) = Stacked::new() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+
+        git(
+            &stacked.main,
+            &[
+                "worktree",
+                "remove",
+                "--force",
+                &stacked.a.to_string_lossy(),
+            ],
+        );
+        git(&stacked.main, &["branch", "-q", "-D", "a"]);
+
+        assert_eq!(
+            stacked.stats(&stacked.b)["stack"],
+            json!({ "state": "rebase", "commits": 0 })
+        );
+    }
+
+    #[test]
+    fn a_child_squash_merged_into_its_parent_is_merged_and_removable() {
+        let Some(stacked) = Stacked::new() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+
+        assert_eq!(stacked.stats(&stacked.b)["merged"], false);
+
+        let refused = post(&stacked.repos, &remove_request(&stacked.b));
+        assert_eq!(refused.status, 409);
+        assert_eq!(
+            text(&refused),
+            "The branch b is not merged into a yet. Jam Board cannot delete it."
+        );
+
+        squash_merge(&stacked.a, "b");
+
+        assert_eq!(stacked.stats(&stacked.b)["merged"], true);
+        assert_eq!(stacked.stats(&stacked.a)["merged"], false);
+
+        let removed = post(&stacked.repos, &remove_request(&stacked.b));
+        assert_eq!(removed.status, 204, "{}", text(&removed));
+    }
+
+    #[test]
+    fn the_repos_reply_names_the_parent_of_each_worktree() {
+        let Some(stacked) = Stacked::new() else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+
+        let main = find_main(&stacked.repos, &stacked.main).unwrap();
+        let parents: Vec<Option<&str>> = main
+            .worktrees
+            .iter()
+            .map(|worktree| worktree.parent.as_deref())
+            .collect();
+
+        assert_eq!(parents, [Some("main"), Some("a")]);
     }
 
     #[test]

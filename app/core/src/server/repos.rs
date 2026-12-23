@@ -23,6 +23,7 @@ use jam_factory_store::root::{CONFIG_DIR, RepoEntry, resolve_github_user, resolv
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::stack::read_stack;
 use crate::hidden;
 
 /// The length of a short sha.
@@ -197,6 +198,9 @@ pub struct Worktree {
     pub path: String,
     pub branch: Option<String>,
     pub head: Option<String>,
+    /// The parent its stack file names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 /// A main checkout with its branch and its linked worktrees, or with the reason they cannot be listed.
@@ -253,6 +257,7 @@ fn parse_entry(entry: &str) -> Option<Worktree> {
         path: path?.to_string(),
         branch: branch.map(str::to_string),
         head,
+        parent: None,
     })
 }
 
@@ -297,7 +302,7 @@ fn names(path: &Path) -> (String, String) {
     (name(parent.and_then(Path::parent)), name(parent))
 }
 
-/// The main branch and the linked worktrees that `git worktree list --porcelain` gives in the folder `path`.
+/// The main branch and the linked worktrees that `git worktree list --porcelain` gives in the folder `path`, each with its parent.
 fn worktrees(path: &Path) -> Result<(Option<String>, Vec<Worktree>), String> {
     if !path.is_dir() {
         return Err(format!("{} is not a folder", path.display()));
@@ -324,7 +329,13 @@ fn worktrees(path: &Path) -> Result<(Option<String>, Vec<Worktree>), String> {
 
     let text = String::from_utf8_lossy(&output.stdout);
 
-    Ok((parse_main_branch(&text), parse_porcelain(&text)))
+    let mut worktrees = parse_porcelain(&text);
+
+    for worktree in &mut worktrees {
+        worktree.parent = read_stack(Path::new(&worktree.path)).map(|stack| stack.parent);
+    }
+
+    Ok((parse_main_branch(&text), worktrees))
 }
 
 /// Whether `path` is a linked worktree path of one of the main checkouts of `repos`.
@@ -461,6 +472,7 @@ mod tests {
             path: path.to_string(),
             branch: branch.map(str::to_string),
             head: head.map(str::to_string),
+            parent: None,
         }
     }
 
