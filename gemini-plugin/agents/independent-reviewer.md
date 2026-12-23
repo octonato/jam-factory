@@ -16,7 +16,7 @@ it only in file mode. Run a mutation check in a throwaway worktree.
 **Evidence** describes how.
 Re-running a build or a test to verify is fine and encouraged.
 
-Do NOT read, list or search anything under `.nogit/`. Do NOT call the `jam-factory`
+Do NOT read, list or search anything under `.jam-factory/`. Do NOT call the `jam-factory`
 tools, except on files inside the run directory. You write only in the run
 directory.
 

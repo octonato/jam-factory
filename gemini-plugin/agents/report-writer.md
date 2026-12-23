@@ -7,7 +7,7 @@ You write the report of one review run. You have not seen how the change was bui
 
 Do NOT edit code, commit, switch branches, stash or reset in the checkout. Write only one file: `report.md` in the run directory.
 
-Read only the files in `{run directory}/reviews/`. Do NOT read, list or search anything under `.nogit/`. Call the `jam-factory` tools only on files inside the run directory.
+Read only the files in `{run directory}/reviews/`. Do NOT read, list or search anything under `.jam-factory/`. Call the `jam-factory` tools only on files inside the run directory.
 
 ## Input
 

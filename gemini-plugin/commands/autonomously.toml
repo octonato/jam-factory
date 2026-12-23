@@ -54,7 +54,7 @@ If the build, the tests or the formatter check fail, fix the cause and run them 
 
 The project may hold subprojects, each with its own git repository. Find every repository the phase changed: run `git status --porcelain` in the working directory, and in each folder below it that holds a `.git` entry. Commit in each one.
 
-In each repository, stage only the files the phase changed. Never stage `.nogit/`.
+In each repository, stage only the files the phase changed. Never stage `.jam-factory/`.
 
 Write the commit message for each repository. I squash the commits of a task into its first one, so the first commit carries the final message.
 

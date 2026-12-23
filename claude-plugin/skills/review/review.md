@@ -103,7 +103,7 @@ Tell reviewers 3 to 8:
 - to return located findings, each with a severity, a location and a suggested fix
 - the **Finding rules** section below, word for word
 - not to edit or write any file
-- not to read, list or search anything under `.nogit/`, and not to call the `jam-factory` tools
+- not to read, list or search anything under `.jam-factory/`, and not to call the `jam-factory` tools
 
 `code-simplifier` edits code by default, so tell it to report its suggestions as findings.
 

@@ -744,7 +744,7 @@ The examples below use Claude Code and Antigravity syntax: `/jam:take`, `/jam:re
 | `/jam:checks-fix` | Run the session checks — comment-reviewer and proof-reader in parallel — then apply every finding through the fixer agent. Add -i/--interactive to pick which findings to apply. |
 | `/jam:gh-issue-create` | Create a GitHub issue from a natural language description. Opens in browser for review before submission. |
 | `/jam:resolve-conflicts` | Resolve git merge conflicts — apply the clear ones with a brief rationale, ask about the ambiguous ones. During a rebase, keep rebasing until it ends. Add -i/--interactive to get a report on why the conflicts exist and approve each chunk before it is applied. |
-| `/jam:save` | Summarize the research/analysis from this session into .nogit/ |
+| `/jam:save` | Summarize the research/analysis from this session into .jam-factory/ |
 | `/jam:subagent` | Spawn a background agent to run a task in parallel while the user keeps working — it stays alive and accessible for the user to open, read, and interact with; the main thread gets only a short launch/finish note, never the agent's report. Pass a plain task, or another slash command (e.g. /jam:subagent /jam:walk-through 247 -r) to run that command in the background. |
 
 ## Skills
@@ -788,15 +788,13 @@ Each round writes to its own `round-N/` folder in the session. Each reviewer wri
 
 ## Local storage
 
-The plugin keeps its files in `.nogit/`, in the current working directory:
+Jam Factory keeps its untracked files in `.jam-factory/`, at the root of the worktree. `/jam:save` and `/jam:subagent` use the `.jam-factory/` of the current working directory:
 
-- `.nogit/*.md`: summaries saved with `/jam:save`
-- `.nogit/bg/`: output of background agents started with `/jam:subagent`
+- `.jam-factory/*.md`: summaries saved with `/jam:save`, and the PR and issue notes of a worktree that Jam Board creates
+- `.jam-factory/bg/`: output of background agents started with `/jam:subagent`
+- `.jam-factory/agents/`: the agent state files
 
-These files are for you, not for the project. Add `.nogit/` to your global gitignore so no project commits them:
-
-1. Find the file with `git config --global core.excludesFile`. If it prints nothing, Git uses `~/.config/git/ignore`.
-2. Add the line `.nogit/` to that file.
+These files are for you, not for the project. Whatever creates the folder also writes a `.jam-factory/.gitignore` that holds `*`, so git ignores the whole folder. You don't need to change your own gitignore.
 
 ## Try a branch's server
 

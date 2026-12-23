@@ -24,7 +24,7 @@ The prompt gives you:
 
 - Do not change the working tree, the index, HEAD or the branch. Read history with `git show`, `git diff` and `git log`.
 - To run code at another revision, run `git worktree add --detach $TMPDIR/review-{timestamp} {commit}`. Remove it with `git worktree remove --force` when you are done.
-- Do not read, list or search anything under `.nogit/`. Do not call the `jam-factory` tools.
+- Do not read, list or search anything under `.jam-factory/`. Do not call the `jam-factory` tools.
 - Do the whole review yourself. Spawn no subagent.
 
 ## Requirements and silence
