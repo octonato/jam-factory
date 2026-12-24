@@ -176,7 +176,7 @@ fn event_loop(
 
         let mut hits = Hits::default();
         let frame = terminal
-            .draw(|frame| hits = ui::draw(frame, &app, ui::blink_on(start.elapsed())))
+            .draw(|frame| hits = ui::draw(frame, &app, start.elapsed()))
             .map_err(failed)?;
 
         app.set_area(frame.area);
@@ -338,7 +338,8 @@ fn lazygit(terminal: &mut DefaultTerminal, app: &mut App, worktree: &str) -> Res
     Ok(())
 }
 
-/// Runs `action` on its own thread and sends its result to `results`. After an action that changes the board, it asks for a cycle.
+/// Runs `action` on its own thread and sends its result to `results`, then the end of a checkout.
+/// After an action that changes the board, it asks for a cycle.
 fn spawn_action(
     action: Action,
     api: Arc<dyn Api>,
@@ -363,6 +364,13 @@ fn spawn_action(
 
         let _ = results.send(result);
 
+        if let Action::Checkout { main, pr, .. } = action {
+            let _ = results.send(Ok(Outcome::CheckoutEnded {
+                main,
+                number: pr.number,
+            }));
+        }
+
         if changes_board {
             let _ = cache.send(());
         }
@@ -374,7 +382,8 @@ mod tests {
     use super::*;
     use crate::client::Page;
     use crate::model::{
-        Issue, Marks, PrsReply, Repo, RepoGithub, ReposReply, Worktree, WorktreeStats,
+        Ci, Issue, Marks, Pr, PrsReply, Repo, RepoGithub, ReposReply, Review, Worktree,
+        WorktreeStats,
     };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::sync::Mutex;
@@ -538,8 +547,8 @@ mod tests {
         fn worktree_stats(&self, _: &str) -> Result<WorktreeStats, String> {
             unreachable!()
         }
-        fn checkout(&self, _: &str, _: u64) -> Result<String, String> {
-            unreachable!()
+        fn checkout(&self, main: &str, number: u64) -> Result<String, String> {
+            Err(format!("cannot check out {number} of {main}"))
         }
         fn issues(&self, _: &str) -> Result<Vec<Issue>, String> {
             unreachable!()
@@ -568,6 +577,52 @@ mod tests {
         fn page_url(&self, _: &Page) -> String {
             unreachable!()
         }
+    }
+
+    #[test]
+    fn a_failed_checkout_sends_its_error_then_its_end() {
+        let (started, _running) = mpsc::sync_channel(0);
+        let (_release, blocker) = mpsc::channel();
+        let api = Arc::new(RefreshApi {
+            calls: Mutex::new(Vec::new()),
+            started,
+            release: Mutex::new(blocker),
+        });
+        let (cache, cycles) = mpsc::channel();
+        let (sender, results) = mpsc::channel();
+        let action = Action::Checkout {
+            main: "/m".to_string(),
+            org: "o".to_string(),
+            repo: "r".to_string(),
+            pr: Box::new(Pr {
+                number: 7,
+                title: "Feat".to_string(),
+                author: "alice".to_string(),
+                branch: "alice/feat".to_string(),
+                draft: false,
+                ci: Ci::None,
+                review: Review::None,
+                additions: 0,
+                deletions: 0,
+                review_requested: false,
+            }),
+            review: false,
+        };
+
+        spawn_action(action, api, QuickTerminal::Reopen, cache, sender);
+
+        assert_eq!(
+            results.recv_timeout(WAIT).unwrap(),
+            Err("cannot check out 7 of /m".to_string())
+        );
+        assert_eq!(
+            results.recv_timeout(WAIT).unwrap(),
+            Ok(Outcome::CheckoutEnded {
+                main: "/m".to_string(),
+                number: 7,
+            })
+        );
+        cycles.recv_timeout(WAIT).unwrap();
     }
 
     #[test]

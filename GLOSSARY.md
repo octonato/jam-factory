@@ -127,6 +127,8 @@ The terms of Jam Board, the Jam Board page and the workflow around them. An alia
 
 **New PR mark**: The orange `▲` right of a repo's PR count in the Repos pane, and right of the PR number in the PRs tab, for a PR opened by someone else since the last dismissal. Jam Board's server finds new PRs by polling GitHub.
 
+**Checkout mark**: The cyan spinner right of the PR number in the PRs tab while Jam Board checks out the PR. It takes the place of the new PR mark.
+
 **Rex mark**: The green `▶` on a row of Jam Board whose worktree has a Rex session.
 
 **Agent mark**: The dots on a row of Jam Board, one per agentic session in its worktree up to four, read from the agent state files. Blocked is a filled orange circle, done a filled green circle, working a blinking open green circle and idle an open green circle.

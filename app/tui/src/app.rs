@@ -178,6 +178,8 @@ pub enum Outcome {
     Issues { main: String, issues: Vec<Issue> },
     /// The error of a failed issue listing of the main checkout `main`.
     IssuesFailed { main: String, error: String },
+    /// The end of the checkout of the PR `number` of the main checkout `main`, failed or not.
+    CheckoutEnded { main: String, number: u64 },
 }
 
 /// A dialog that asks to confirm an action.
@@ -283,6 +285,8 @@ pub struct App {
     issue_errors: HashMap<String, String>,
     /// The main checkout the Issues tab showed at the last listing check.
     issues_shown: Option<String>,
+    /// The main checkout and the number of each PR whose checkout runs.
+    checkouts: HashSet<(String, u64)>,
     help: Option<Help>,
     issue_modal: Option<IssueModal>,
     /// The area of the last drawn frame.
@@ -565,6 +569,11 @@ impl App {
         double
     }
 
+    /// Whether the checkout of the PR `number` of the main checkout `main` runs.
+    pub fn checking_out(&self, main: &str, number: u64) -> bool {
+        self.checkouts.contains(&(main.to_string(), number))
+    }
+
     /// The error the footer shows.
     pub fn error(&self) -> Option<&str> {
         self.action_error.as_deref().or(self.poll_error.as_deref())
@@ -595,6 +604,9 @@ impl App {
                 self.issue_requests.remove(&main);
                 self.issue_errors.insert(main, error.clone());
                 self.action_error = Some(error);
+            }
+            Outcome::CheckoutEnded { main, number } => {
+                self.checkouts.remove(&(main, number));
             }
         }
     }
@@ -845,15 +857,20 @@ impl App {
     }
 
     /// The action of `code` with `modifiers` on the selected PR of the PRs tab: `c` checks it out, `r` checks it out and reviews it,
-    /// `o` opens it on GitHub, and `⌘o` opens its dashboard page.
-    fn selected_pr_action(&self, code: KeyCode, modifiers: KeyModifiers) -> Option<Action> {
+    /// `o` opens it on GitHub, and `⌘o` opens its dashboard page. `c` and `r` do nothing while its checkout runs.
+    fn selected_pr_action(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Option<Action> {
         let repo = self.selected_repo()?;
         let index = self.selected(Pane::Prs)?;
         let prs = self.shown_prs();
         let pr = prs.get(index)?;
 
         match code {
-            KeyCode::Char(key @ ('c' | 'r')) => Some(checkout(repo, pr, key == 'r')),
+            KeyCode::Char(key @ ('c' | 'r')) => {
+                let action = checkout(repo, pr, key == 'r');
+                let started = (repo.main.clone(), pr.number);
+
+                self.checkouts.insert(started).then_some(action)
+            }
             KeyCode::Char('o') if modifiers.contains(KeyModifiers::SUPER) => {
                 Some(Action::Page(Page::Pr {
                     main: repo.main.clone(),
@@ -2021,6 +2038,28 @@ mod tests {
             app.key(press(Char('r'))),
             Some(checkout(&repo, &pr(7, "alice"), true))
         );
+    }
+
+    #[test]
+    fn a_pr_checks_out_once_until_its_checkout_ends() {
+        let mut app = prs_app();
+
+        assert!(!app.checking_out(MAIN, 7));
+        assert!(app.key(press(Char('c'))).is_some());
+        assert!(app.checking_out(MAIN, 7));
+        assert!(!app.checking_out(MAIN, 8));
+        assert!(!app.checking_out(OTHER, 7));
+
+        assert_eq!(app.key(press(Char('c'))), None);
+        assert_eq!(app.key(press(Char('r'))), None);
+
+        app.set_outcome(Outcome::CheckoutEnded {
+            main: MAIN.to_string(),
+            number: 7,
+        });
+
+        assert!(!app.checking_out(MAIN, 7));
+        assert!(app.key(press(Char('r'))).is_some());
     }
 
     #[test]

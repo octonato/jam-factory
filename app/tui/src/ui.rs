@@ -122,6 +122,12 @@ const SELECTED: Color = Color::Indexed(236);
 /// The length of one blink of a working agent mark: shown for its first half, blank for its second.
 pub const BLINK_CYCLE: Duration = Duration::from_secs(3);
 
+/// The frames of the checkout mark, in order.
+const SPINNER: [&str; 4] = ["◐", "◓", "◑", "◒"];
+
+/// How long the checkout mark shows each frame of `SPINNER`.
+const SPINNER_FRAME: Duration = Duration::from_millis(250);
+
 /// The most dots an agent mark shows.
 const MAX_DOTS: usize = 4;
 
@@ -225,8 +231,8 @@ impl Hits {
     }
 }
 
-/// Draws `app` on `frame` and gives where the panes sit. `blink` is whether a working agent mark shows.
-pub fn draw(frame: &mut Frame, app: &App, blink: bool) -> Hits {
+/// Draws `app` on `frame` and gives where the panes sit. `elapsed` is the time since the TUI started.
+pub fn draw(frame: &mut Frame, app: &App, elapsed: Duration) -> Hits {
     let [worktrees, bottom, footer] = Layout::vertical([
         Constraint::Percentage(60),
         Constraint::Percentage(40),
@@ -239,9 +245,9 @@ pub fn draw(frame: &mut Frame, app: &App, blink: bool) -> Hits {
             .areas(bottom);
 
     let hits = Hits {
-        worktrees: draw_pane(frame, app, Pane::Worktrees, worktrees, blink),
-        repos: draw_pane(frame, app, Pane::Repos, repos, blink),
-        prs: draw_pane(frame, app, Pane::Prs, prs, blink),
+        worktrees: draw_pane(frame, app, Pane::Worktrees, worktrees, elapsed),
+        repos: draw_pane(frame, app, Pane::Repos, repos, elapsed),
+        prs: draw_pane(frame, app, Pane::Prs, prs, elapsed),
     };
 
     draw_footer(frame, app, footer);
@@ -262,10 +268,18 @@ pub fn draw(frame: &mut Frame, app: &App, blink: bool) -> Hits {
 }
 
 /// Whether `elapsed` falls in the first half of a `BLINK_CYCLE`.
-pub fn blink_on(elapsed: Duration) -> bool {
+fn blink_on(elapsed: Duration) -> bool {
     let cycle = BLINK_CYCLE.as_millis();
 
     elapsed.as_millis() % cycle < cycle / 2
+}
+
+/// The checkout mark at `elapsed`: a cyan spinner.
+fn checkout_mark(elapsed: Duration) -> Span<'static> {
+    let frames = elapsed.as_millis() / SPINNER_FRAME.as_millis();
+    let index = (frames % SPINNER.len() as u128) as usize;
+
+    Span::styled(SPINNER[index], Style::new().fg(Color::Cyan))
 }
 
 /// The width of the Repos pane: its widest cells, the spaces between its columns, its padding and its borders.
@@ -282,8 +296,8 @@ fn repos_width(app: &App) -> u16 {
 }
 
 /// Draws `pane` in `area`: its lines, or its loading or empty text, and gives where the pane and its lines sit.
-/// `blink` is whether a working agent mark shows.
-fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect, blink: bool) -> PaneHit {
+/// `elapsed` is the time since the TUI started.
+fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect, elapsed: Duration) -> PaneHit {
     let whole = area;
     let none = PaneHit {
         area: whole,
@@ -315,9 +329,9 @@ fn draw_pane(frame: &mut Frame, app: &App, pane: Pane, area: Rect, blink: bool) 
     let (block, area) = draw_filter(frame, block, filter, area);
 
     let table = match (pane, app.tab()) {
-        (Pane::Worktrees, _) => worktree_lines(app, blink),
+        (Pane::Worktrees, _) => worktree_lines(app, blink_on(elapsed)),
         (Pane::Repos, _) => repo_lines(app),
-        (Pane::Prs, Tab::Prs) => pr_lines(app),
+        (Pane::Prs, Tab::Prs) => pr_lines(app, elapsed),
         (Pane::Prs, Tab::Issues) => issue_lines(app),
     };
 
@@ -371,11 +385,17 @@ fn repo_lines(app: &App) -> Lines {
     }
 }
 
-/// The table of the PRs tab: the PRs it shows, each new one with the action mark.
-fn pr_lines(app: &App) -> Lines {
-    let new = |pr: &Pr| {
-        app.selected_repo()
-            .is_some_and(|repo| repo.new_prs.contains(&pr.number))
+/// The table of the PRs tab: the PRs it shows, each with the checkout mark at `elapsed` while its checkout runs,
+/// else with the action mark when it is new.
+fn pr_lines(app: &App, elapsed: Duration) -> Lines {
+    let mark = |pr: &Pr| {
+        let repo = app.selected_repo()?;
+
+        if app.checking_out(&repo.main, pr.number) {
+            return Some(checkout_mark(elapsed));
+        }
+
+        repo.new_prs.contains(&pr.number).then(action_mark)
     };
 
     Lines {
@@ -383,7 +403,7 @@ fn pr_lines(app: &App) -> Lines {
         cells: app
             .shown_prs()
             .into_iter()
-            .map(|pr| pr_cells(pr, new(pr)))
+            .map(|pr| pr_cells(pr, mark(pr)))
             .collect(),
         fill: Some(PR_TITLE_COLUMN),
     }
@@ -740,12 +760,12 @@ fn pr_count(repo: &RepoRow) -> Line<'static> {
     Line::from(vec![Span::raw(count), Span::raw(" "), mark])
 }
 
-/// The cells of `pr` in the PRs pane, in the order of `PR_HEADER`. `new` is whether it is a new PR.
-fn pr_cells(pr: &Pr, new: bool) -> Vec<Line<'static>> {
+/// The cells of `pr` in the PRs pane, in the order of `PR_HEADER`, with `mark` after its number.
+fn pr_cells(pr: &Pr, mark: Option<Span<'static>>) -> Vec<Line<'static>> {
     let (added, deleted) = diff(Some((pr.additions, pr.deletions)));
 
     [
-        marked_number(Some(pr), new),
+        marked_number(Some(pr), mark),
         Span::raw(pr.title.clone()).into(),
         ci(Some(&pr.ci)).into(),
         author(&pr.author).into(),
@@ -891,16 +911,16 @@ fn yellow_number(number: u64) -> Span<'static> {
 
 /// The PR number of `row`, followed by one space and the action mark when `row.marked`.
 fn pr_cell(row: &Row) -> Line<'static> {
-    marked_number(row.pr.as_ref(), row.marked)
+    marked_number(row.pr.as_ref(), row.marked.then(action_mark))
 }
 
-/// The number of `pr`, or a blank, followed by one space and the action mark when `marked`.
-fn marked_number(pr: Option<&Pr>, marked: bool) -> Line<'static> {
+/// The number of `pr`, or a blank, followed by one space and `mark`, if any.
+fn marked_number(pr: Option<&Pr>, mark: Option<Span<'static>>) -> Line<'static> {
     let mut line = Line::from(number(pr));
 
-    if marked {
+    if let Some(mark) = mark {
         line.push_span(Span::raw(" "));
-        line.push_span(action_mark());
+        line.push_span(mark);
     }
 
     line
@@ -1345,7 +1365,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(140, 32)).unwrap();
         terminal
             .draw(|frame| {
-                draw(frame, app, true);
+                draw(frame, app, Duration::ZERO);
             })
             .unwrap();
 
@@ -2625,6 +2645,43 @@ mod tests {
     }
 
     #[test]
+    fn a_pr_shows_a_spinner_after_its_number_while_its_checkout_runs() {
+        let mut board = board();
+        board.repos[0].new_prs = HashSet::from([305]);
+        let main = board.repos[0].main.clone();
+        let mut app = app(Some(board));
+        app.key(press(KeyCode::Char('3')));
+        app.key(press(KeyCode::Char('c')));
+
+        let running = render(&app);
+        let line = line_with(&running, "#305");
+        assert!(line.contains("#305 ◐"), "{line}");
+
+        app.set_outcome(Outcome::CheckoutEnded { main, number: 305 });
+
+        let ended = render(&app);
+        let line = line_with(&ended, "#305");
+        assert!(line.contains("#305 ▲"), "{line}");
+    }
+
+    #[test]
+    fn the_checkout_mark_turns_every_frame() {
+        for (millis, symbol) in [
+            (0, "◐"),
+            (249, "◐"),
+            (250, "◓"),
+            (500, "◑"),
+            (750, "◒"),
+            (1000, "◐"),
+        ] {
+            let mark = checkout_mark(Duration::from_millis(millis));
+
+            assert_eq!(mark.content, symbol, "{millis}");
+            assert_eq!(mark.style.fg, Some(Color::Cyan), "{millis}");
+        }
+    }
+
+    #[test]
     fn the_new_worktree_dialog_shows_the_name() {
         let mut app = app(Some(board()));
         app.key(press(KeyCode::Char('2')));
@@ -2973,7 +3030,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|frame| {
-                draw(frame, app, true);
+                draw(frame, app, Duration::ZERO);
             })
             .unwrap();
 
@@ -2986,7 +3043,7 @@ mod tests {
         let mut hits = Hits::default();
 
         terminal
-            .draw(|frame| hits = draw(frame, app, true))
+            .draw(|frame| hits = draw(frame, app, Duration::ZERO))
             .unwrap();
 
         let screen: Vec<String> = cell_lines(terminal.backend().buffer()).map(text).collect();
@@ -3030,7 +3087,7 @@ mod tests {
         let mut hits = Hits::default();
 
         terminal
-            .draw(|frame| hits = draw(frame, &app, true))
+            .draw(|frame| hits = draw(frame, &app, Duration::ZERO))
             .unwrap();
 
         assert_eq!(app.focus(), Pane::Worktrees);
@@ -3130,7 +3187,7 @@ mod tests {
         let mut hits = Hits::default();
 
         terminal
-            .draw(|frame| hits = draw(frame, &app, true))
+            .draw(|frame| hits = draw(frame, &app, Duration::ZERO))
             .unwrap();
 
         app.set_hits(hits);
