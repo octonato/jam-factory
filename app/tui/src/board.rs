@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::agents::AgentState;
 use crate::model::{
-    Marks, Pr, Repo, RepoGithub, Review, StackState, StackStats, Worktree, WorktreeStats,
+    Mark, Marks, Pr, Repo, RepoGithub, Review, StackState, StackStats, Worktree, WorktreeStats,
 };
 use crate::rex;
 use crate::stack::{self, Place, Stack};
@@ -42,6 +42,8 @@ pub struct Row {
     /// The worktree's stats, or `None` before the first good read.
     pub stats: Option<WorktreeStats>,
     pub marked: bool,
+    /// Whether the row's review has a comment to post.
+    pub to_submit: bool,
     /// Whether a Rex session exists for the row.
     pub rex: bool,
     /// The states of the agentic sessions in the worktree, ordered by start time.
@@ -247,7 +249,8 @@ pub fn build(
         rows.sort_by(|a, b| a.branch.cmp(&b.branch));
 
         for mut row in rows {
-            row.marked = is_marked(&row, marks);
+            row.marked = holds(&marks.notifications, &row) || holds(&marks.own, &row);
+            row.to_submit = holds(&marks.to_submit, &row);
             board.worktrees.push(row);
         }
     }
@@ -344,18 +347,17 @@ fn row(
         author,
         stats: stats.get(&worktree.path).cloned(),
         marked: false,
+        to_submit: false,
         rex: rex.contains(&label),
         agents: agents.get(&worktree.path).cloned().unwrap_or_default(),
     }
 }
 
-/// Whether the notifications or own marks of `marks` hold the worktree and PR number of `row`.
-fn is_marked(row: &Row, marks: &Marks) -> bool {
+/// Whether `marks` hold the worktree and PR number of `row`.
+fn holds(marks: &[Mark], row: &Row) -> bool {
     row.pr.as_ref().is_some_and(|pr| {
         marks
-            .notifications
             .iter()
-            .chain(&marks.own)
             .any(|mark| mark.worktree == row.worktree && mark.number == pr.number)
     })
 }
@@ -363,7 +365,7 @@ fn is_marked(row: &Row, marks: &Marks) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Ci, Mark, NewPrs, Review};
+    use crate::model::{Ci, NewPrs, Review};
 
     const USER: &str = "me";
 
@@ -465,6 +467,7 @@ mod tests {
             author,
             stats: None,
             marked: false,
+            to_submit: false,
             rex: false,
             agents: Vec::new(),
         }
@@ -700,6 +703,7 @@ mod tests {
                 mark("/w/review-other", 4),
                 mark("/w/mine-no-pr", 5),
             ],
+            to_submit: Vec::new(),
             new_prs: Vec::new(),
         };
 
@@ -729,6 +733,64 @@ mod tests {
                 ("/w/review".to_string(), true),
                 ("/w/review-other".to_string(), true),
                 ("/w/stale".to_string(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_row_is_to_submit_when_its_worktree_and_pr_match() {
+        let repos = [repo(
+            "o",
+            "r",
+            vec![
+                on("/w/no-pr", "no-pr"),
+                on("/w/other-pr", "other-pr"),
+                on("/w/other-worktree", "other-worktree"),
+                on("/w/review", "review"),
+            ],
+        )];
+        let prs = prs(vec![(
+            main("o", "r"),
+            vec![
+                pr(1, "alice", "other-pr"),
+                pr(2, "alice", "other-worktree"),
+                pr(3, "alice", "review"),
+            ],
+        )]);
+        let marks = Marks {
+            to_submit: vec![
+                mark("/w/no-pr", 4),
+                mark("/w/other-pr", 9),
+                mark("/w/gone", 2),
+                mark("/w/review", 3),
+            ],
+            ..Marks::default()
+        };
+
+        let board = build(
+            &repos,
+            &prs,
+            &HashMap::new(),
+            &HashMap::new(),
+            &marks,
+            &HashSet::new(),
+            &HashMap::new(),
+            USER,
+        );
+
+        let rows: Vec<(&str, bool, bool)> = board
+            .worktrees
+            .iter()
+            .map(|row| (row.worktree.as_str(), row.to_submit, row.marked))
+            .collect();
+
+        assert_eq!(
+            rows,
+            vec![
+                ("/w/no-pr", false, false),
+                ("/w/other-pr", false, false),
+                ("/w/other-worktree", false, false),
+                ("/w/review", true, false),
             ]
         );
     }

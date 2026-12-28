@@ -165,7 +165,7 @@ The environment variable `JAM_FACTORY_PORT` overrides `port` for `jam-factory-se
 
 `jam-factory-server` starts `jam-factory-mcp --http`, which serves the factory tools at `http://127.0.0.1:8732/mcp` while the server runs. The Claude Code plugin connects to it there. To serve it on another port, set `mcpPort` to a number from 1 to 65535. The environment variable `JAM_FACTORY_MCP_PORT` overrides `mcpPort`.
 
-The MCP answers only requests whose Host header is `127.0.0.1` or `localhost` with the MCP port. To accept another host name, such as the one a VM uses to reach the host, add it to `allowedHosts`. Each entry is a non-empty host name, without a `:` or a `/`. The MCP accepts it with the MCP port:
+The MCP and `jam-factory-server` answer only requests whose Host header is `127.0.0.1` or `localhost` with their own port. To accept another host name, such as the one a VM uses to reach the host, add it to `allowedHosts`. Each entry is a non-empty host name, without a `:` or a `/`. The MCP accepts it with the MCP port. `jam-factory-server` accepts it with its own port, for `GET /api/watch` only:
 
 ```json
 { "mcpPort": 9001, "allowedHosts": ["host.lima.internal"] }
@@ -229,14 +229,16 @@ To create a child worktree, press `t` on a worktree row. The new branch starts a
 In Claude Code, two commands keep a stack of worktrees in step:
 
 1. Commit your work in the parent and run `/jam:sync`. It sets the sync point to HEAD and messages the sessions of the child worktrees. Later commits stay out until the next `/jam:sync`.
-2. Each of those sessions tells you about the sync point and offers `/jam:rebase`. A hook does the same at session start and on each prompt, for a session that got no message.
-3. `/jam:rebase` replays the child's own commits onto the sync point and records it as the new `fork`.
+2. Each of those sessions tells you about the sync point and offers `/jam:rebase {parent}`, with the parent's branch. A hook does the same at session start and on each prompt, for a session that got no message.
+3. `/jam:rebase {parent}` replays the child's own commits onto the sync point and records it as the new `fork`.
+
+With no argument, `/jam:rebase` brings the branch up to date with the branch it tracks, such as `origin/octonato/rate-limit`. When the remote branch was rewritten and you have no unpushed commits, it moves your branch to the new remote commit. If the rewrite dropped commits that you pushed, it lists them and asks first. When both sides have commits, it shows the commits it would replay and asks first. A branch that tracks no branch, or tracks its parent, rebases onto its parent.
 
 `/jam:sync` finds a session by its name, `{org}/{repo}/{worktree}`, the last three folders of the worktree's path. Start Claude with that name: `claude --name octonato/jam-factory/rate-limit`. The sessions must run on the same machine.
 
-After you amend or rebase a parent below its sync point, run `/jam:sync` there again. Until then, `/jam:rebase` refuses to rebase its children.
+After you amend or rebase a parent below its sync point, run `/jam:sync` there again. Until then, `/jam:rebase {parent}` refuses to rebase its children.
 
-When the parent is merged and deleted, `/jam:rebase` moves the child onto the main branch. To pick another parent yourself, pass its branch: `/jam:rebase main`. Both also change the base of the branch's live session.
+When the parent is merged and deleted, the hook offers `/jam:rebase main`, with the name of your main branch. It moves the child onto the main branch. To pick another parent yourself, pass its branch, such as `/jam:rebase octonato/feature-2`. Both also change the base of the branch's live session.
 
 Jam Board groups the worktrees of a stack in a tree under a stack line:
 
@@ -255,14 +257,14 @@ The mark after a name tells what the worktree needs next:
 | Mark | Meaning |
 |---|---|
 | `✓` | Nothing. |
-| `↓2` | Run `/jam:rebase` here. The parent's sync point has 2 new commits. Without a number, the parent no longer exists or only dropped commits. |
+| `↓2` | Run `/jam:rebase {parent}` here. The parent's sync point has 2 new commits. Without a number, the parent no longer exists or only dropped commits. When it no longer exists, pass the main branch. |
 | `↑3` | Run `/jam:sync` here when the work is ready. The branch has 3 commits its child worktrees do not get yet. |
 | `✗` | Run `/jam:sync` here. The branch was rewritten after its last sync. |
 | `…` | Nothing yet. The parent must sync first. |
 
 The marks can be up to 30 seconds old. A child whose parent the pane does not show stands alone.
 
-Without a PR, the title and the line counts of a child cover its own commits, from its `fork`. Its status is `merged` when its parent or the main branch holds its work. The delete dialog of a parent names its child worktrees, which stay and need `/jam:rebase`.
+Without a PR, the title and the line counts of a child cover its own commits, from its `fork`. Its status is `merged` when its parent or the main branch holds its work. The delete dialog of a parent names its child worktrees, which stay and need `/jam:rebase {main branch}`.
 
 The Jam Board page opens on its home page. The home page shows one tile per repo in `repos`, in the key order of the file. A tile shows the repo's GitHub name, its latest release or newest tag, and its counts of open PRs, worktrees and sessions that are not done. The session icon takes the color of the most urgent state. Click a tile to open its PRs page. A repo whose checkout has an error shows only the error. Click the title in the header to return to the home page.
 
@@ -283,7 +285,9 @@ To open a worktree's page from a terminal, run `jb` in the worktree, or pass its
 jb ~/Sources/octonato/jam-factory/rate-limit
 ```
 
-Any live review session watches its PR. `jam-factory-server` checks the PR's head every 5 minutes. When the head moves past the worktree's HEAD, an orange bell shows on the repo tile, the PR row and the worktree card of the Jam Board page. To dismiss it, press `esc` on the worktree's row in Jam Board. The watch ends when the PR is merged or closed, or when the worktree is removed. `jam-factory-server` keeps the watches in `~/.jam-factory/watches.json`.
+Any live review session watches its PR. `jam-factory-server` checks the PR's head every 5 minutes. When the head moves past the worktree's HEAD, an orange bell shows on the repo tile, the PR row and the worktree card of the Jam Board page. To dismiss it, press `esc` on the worktree's row in Jam Board. The watch ends when the PR is merged or closed, or when the worktree is removed. It starts again when the PR is reopened. `jam-factory-server` keeps the watches in `~/.jam-factory/watches.json`.
+
+When a review round is done and its comment is not posted yet, a magenta `▲` shows after the PR number on the worktree's row in Jam Board. It takes the place of the orange `▲` for PR activity. `esc` does not dismiss it. To clear it, post the comment with **Submit** on the Jam Board page.
 
 Restart `jam-factory-server` after you change `root`, `port`, `mcpPort` or `allowedHosts`:
 
@@ -456,6 +460,8 @@ On the host, add the VM's host name to `allowedHosts` in `~/.jam-factory/config.
 
 Restart `jam-factory-server` after you change `allowedHosts`.
 
+`allowedHosts` also lets the wait of `/jam:review` call `GET /api/watch` of `jam-factory-server` from the VM. `jam-factory-server` refuses its other routes under that host name. The wait takes the host name from `JAM_FACTORY_MCP_URL`, but not the port. When `jam-factory-server` uses another `port`, set `JAM_FACTORY_PORT` to that port in the VM's `~/.profile`.
+
 Through `host.lima.internal`, an agent in the VM reaches every loopback port of the host, so it can call `jam-factory-server` as well as the MCP. `jam-factory-server` limits what such a call can do on the host:
 
 - Its git calls turn off the repo's hooks and fsmonitor. Its local git calls also turn off the repo's pager, external diff and signature check, the system git config and every fetch.
@@ -566,9 +572,9 @@ Then run `/jam:review`, or `/jam:review <pr>`. The factory stops when the branch
 verify(N) ─► submit(N) ─► done
 ```
 
-- **verify**: pulls the PR's new commits, then runs one review round over the round's scope.
-- **submit**: writes the PR comment to `round-N/submit.md`, then drops the findings already on the PR.
-- **done**: shows the PR URL, the comment's path and its number of findings.
+- **verify**: moves the branch to the PR head, then runs one review round over the round's scope.
+- **submit**: writes the PR comment to `round-N/submit.md`, carries over an unposted comment, then drops the findings already on the PR.
+- **done**: shows the PR URL, the comment's path and its number of findings. In Claude Code, the session then waits for new commits on the PR.
 
 The Jam Board page shows the session. Its Comment node opens `round-N/submit.md`. Once the round is posted, the node shows `posted {time}` and a `submitted` link that opens `round-N/submitted.md`.
 
@@ -580,11 +586,21 @@ The session's `mode` sets when a review session asks you something:
 | `autonomous` | `-a`, `--autonomously` | never |
 | `interactive` | `-i`, `--interactive` | always |
 
-The first round reviews the whole PR. After the coworker pushes new commits, run `/jam:review` again. The factory pulls the commits and reviews only the commits since the last round. After a rebase, or after a merge such as GitHub's **Update branch**, it reviews the whole PR again and tells you why. Add `--full` to review the whole PR on a later round. Each comment leaves out the findings that PR comments already report. A later round asks the PR author about each finding of the last posted round that is neither addressed nor answered, once. It says nothing about the findings the author addressed or answered. If the PR is closed or merged, the session blocks.
+The first round reviews the whole PR. A later round reviews only the commits since the last round. After a rebase, or after a merge such as GitHub's **Update branch**, it reviews the whole PR again and tells you why. Add `--full` to review the whole PR on a later round. Each comment leaves out the findings that PR comments already report. A later round asks the PR author about each finding of the last posted round that is neither addressed nor answered, once. It says nothing about the findings the author addressed or answered. If the PR is closed or merged, the session blocks.
+
+In Claude Code, the open session waits after a round. When the coworker pushes new commits, it runs the next round and asks you nothing, except about extra reviewers in `interactive` mode. A reply alone starts no round: the next round reads it. The session waits only in a linked worktree, because Jam Board does not watch PRs in the main checkout. It does not wait with `--fix` or on your own PR. When the session does not wait, and in the other assistants, run `/jam:review` again after a push.
+
+The wait asks `jam-factory-server` for the PR's head, so the server must run. For an agent in a VM, the server must also accept the VM's host name, as [Run agents in a VM](#run-agents-in-a-vm) shows. A push takes up to about 5 minutes to show, because the server polls GitHub every 5 minutes.
+
+The wait ends when the PR is merged or closed, when you close the Claude session, or when the server gives no valid answer for 10 minutes. It also ends when the next round cannot start, such as on a dirty worktree, or blocks later. When a round started by a push cannot start, the session stays `done`, so you can still post the last comment. Run `/jam:review` to review the commits pushed in the meantime, or to wait again when there are none.
+
+After a force-push by the coworker, the next round in Claude Code resets your branch to the new PR head. The round does not start when your branch has commits that are not on the PR. It also does not start when the session has no record of the PR head that your branch was last on.
+
+Jam Board posts only the comment of the latest round. When a round in Claude Code starts before you post the last comment, the new comment carries over its findings and questions. This also works when the rounds in between wrote no comment, such as an interrupted round or a `--fix` round. It leaves out the ones that no longer apply.
 
 | Call | What it does |
 |---|---|
-| `/jam:review` | Starts a review session for the current branch's PR, or runs its next round. |
+| `/jam:review` | Starts a review session for the current branch's PR, or runs its next round. In Claude Code, it then waits for the next push, also when there is nothing new to review. |
 | `/jam:review <PR number or URL>` | Same, after it checks that the current branch holds that PR. |
 | `/jam:review <commit hash>` | Runs a round over `<hash>^..HEAD`. The hash is inclusive and must be a commit of the PR. |
 | `/jam:review --full` | Runs a later round over the whole PR. It does not take a commit hash, and it works only on review sessions. |
@@ -795,7 +811,7 @@ The examples below use Claude Code and Antigravity syntax: `/jam:take`, `/jam:re
 | `/jam:checks` | Run the session checks — comment-reviewer (comment rules) and proof-reader (plain-English rules) in parallel over the changed code — and report located findings. Changes nothing; /jam:checks-fix applies them. |
 | `/jam:checks-fix` | Run the session checks — comment-reviewer and proof-reader in parallel — then apply every finding through the fixer agent. Add -i/--interactive to pick which findings to apply. |
 | `/jam:gh-issue-create` | Create a GitHub issue from a natural language description. Opens in browser for review before submission. |
-| `/jam:rebase` | Rebase this branch onto its parent's sync point, or onto the tip of the main branch. Pass a branch to make it the new parent. Never pushes. Claude Code only. |
+| `/jam:rebase` | Bring this branch up to date with the branch it tracks, or with its parent when it tracks none. Pass a branch to rebase onto it and make it the parent. Never pushes. Claude Code only. |
 | `/jam:resolve-conflicts` | Resolve git merge conflicts — apply the clear ones with a brief rationale, ask about the ambiguous ones. During a rebase, keep rebasing until it ends. Add -i/--interactive to get a report on why the conflicts exist and approve each chunk before it is applied. |
 | `/jam:save` | Summarize the research/analysis from this session into .jam-factory/ |
 | `/jam:subagent` | Spawn a background agent to run a task in parallel while the user keeps working — it stays alive and accessible for the user to open, read, and interact with; the main thread gets only a short launch/finish note, never the agent's report. Pass a plain task, or another slash command (e.g. /jam:subagent /jam:walk-through 247 -r) to run that command in the background. |
@@ -810,7 +826,7 @@ The examples below use Claude Code and Antigravity syntax: `/jam:take`, `/jam:re
 | `/jam:feedback` | Imports new feedback from the branch's open GitHub PR into its done build or vibe session, as a new round. On a branch with no live session, it starts a vibe session for the feedback. Actionable feedback becomes a report, then goes through triage and the fix loop. Add `-a` to never ask, or `-i` to decide every remaining finding, including nits. Add free-text instructions to steer the import or add findings of your own. Resume an interrupted import with `/jam:resume`. It never pushes, merges or posts comments. |
 | `/jam:finalize-session` | Finishes the branch. It walks you through the session's deferred entries, commits its spec files and finalizes the session. Then it shows the PR draft and its link, and saves the draft to the session's `pr.md`, or squash-merges the branch into the base, as the repo's `prEnabled` says. It merges only after you confirm, or when you pass `-m` or `--merge`. It never pushes. |
 | `/jam:just-vibe` | Runs a quick task through the factory as a vibe session: no spec, no plan, no review. The `jam-factory` MCP server keeps its session files. Run it on a feature branch, in the main checkout or in a worktree. Pass a description or a GitHub issue. Pass nothing to start from the conversation. It asks for clarification only when the request is unclear. Add `-a` to never ask, or `-i` to confirm the request first. Resume it with `/jam:resume`. It commits the work and never merges or pushes. |
-| `/jam:review` | Reviews the current branch as a factory round that the Jam Board page shows. When the branch has a done build or vibe session, the round goes into that session and stops before triage. Otherwise it reviews the branch's open PR, or the PR you name, as a review session, and writes the PR comment to round-N/submit.md without the findings already on the PR. Add `--full` to review the whole PR on a later round of a review session. Pass a commit hash to review from that commit. It never posts the comment. Add `--fix` to triage the findings and commit their fixes, on any branch. With `--fix` and no PR argument, a branch with no live session gets a vibe session for the round instead. Add `-a` to never ask, or `-i` to pick extra reviewers. |
+| `/jam:review` | Reviews the current branch as a factory round that the Jam Board page shows. When the branch has a done build or vibe session, the round goes into that session and stops before triage. Otherwise it reviews the branch's open PR, or the PR you name, as a review session, and writes the PR comment to round-N/submit.md without the findings already on the PR. In Claude Code, the open session waits after a round of a coworker's PR, and a push starts the next round. Add `--full` to review the whole PR on a later round of a review session. Pass a commit hash to review from that commit. It never posts the comment. Add `--fix` to triage the findings and commit their fixes, on any branch. With `--fix` and no PR argument, a branch with no live session gets a vibe session for the round instead. Add `-a` to never ask, or `-i` to pick extra reviewers. |
 | `/jam:independent-reviewer` | Independent, read-only code review of a PR, a commit range or the current branch. A fresh subagent reviews the change and never learns how it was built. It returns the report in chat. |
 | `/jam:walk-through` | Walk-through of a code path or a set of changes, broken into logical steps. By default it saves the walk as a factory session. The Jam Board page shows each step as soon as it is written. Add `-i` to walk through it one step at a time in the terminal instead. `-i` writes no files. |
 | `/jam:learn` | Writes a whole track of HTML lessons on a topic into a factory lesson session. The Jam Board page shows each lesson as soon as it is written, and renders it as HTML. It runs on any branch. It may ask a few questions, then waits for your approval of the outline. Add `-a` to skip both. Add `-q` to put quizzes in the lessons. It ships only in the Claude Code plugin. |

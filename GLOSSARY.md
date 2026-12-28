@@ -18,6 +18,8 @@ The terms of Jam Board, the Jam Board page and the workflow around them. An alia
 
 **Sync point**: The commit of a parent that its child worktrees rebase onto. `/jam:sync` sets it to HEAD of the parent.
 
+**Tracked branch**: The remote branch that a local branch follows. `/jam:rebase` with no argument brings the local branch up to date with it.
+
 **Session**: One run of the factory on one branch. The Jam Board page shows its stages and files.
 
 **Session type**: What a session does. Its `flow` in `session.json` sets it:
@@ -30,6 +32,8 @@ The terms of Jam Board, the Jam Board page and the workflow around them. An alia
 **Live session**: A session that is not finalized. A branch holds at most one live build or vibe session and one live review session.
 
 **Finalized session**: A build or vibe session with `finalized: true`, set by `/jam:finalize-session`. It stays at `done` and on the Jam Board page, and frees its branch for a new session.
+
+**Review wait**: The time after a review round in which the open Claude session waits for new commits on the PR. A push starts the next round.
 
 **Spec folder**: The folder of a repo, set by `specDir` in its `repos` entry, that receives the Markdown files of its committed sessions.
 
@@ -83,7 +87,7 @@ The terms of Jam Board, the Jam Board page and the workflow around them. An alia
 
 **Follow-up question**: A question in a review round's comment about a finding of the last posted round that the PR author neither addressed nor answered. The factory asks it once.
 
-**Watch**: The server's record of a PR being reviewed in a linked worktree, including its submitted reviews and acknowledged commit and comment activity. Submitted reviews still count after their sessions are finalized. The watch ends when the PR is merged or closed, or its worktree is removed.
+**Watch**: The server's record of a PR being reviewed in a linked worktree, including its submitted reviews and acknowledged commit and comment activity. Submitted reviews still count after their sessions are finalized. The watch ends when the PR is merged or closed, or its worktree is removed. It starts again when the PR is reopened.
 
 **Reviewed chip**: The chip on a PR row and a worktree card when a review of the PR posted its comment through the Jam Board page from the PR's worktree, including a finalized review. It turns orange with a bell when new commits or comments need attention. Dismissing the action mark in Jam Board acknowledges the activity.
 
@@ -124,6 +128,8 @@ The terms of Jam Board, the Jam Board page and the workflow around them. An alia
 **Terminal filter**: The Worktrees pane toggle of Jam Board, on the `w` key, that keeps only the worktrees with a Rex session. The pane title reads `terminal` while it is on.
 
 **Action mark**: The orange `▲` right of the PR number on a row of Jam Board that needs action. On my PR, someone else reviewed or commented. On a PR I review, the author pushed commits or someone commented.
+
+**Submit mark**: The magenta `▲` right of the PR number on a row of Jam Board whose review has a comment to post. Posting the comment clears it.
 
 **New PR mark**: The orange `▲` right of a repo's PR count in the Repos pane, and right of the PR number in the PRs tab, for a PR opened by someone else since the last dismissal. Jam Board's server finds new PRs by polling GitHub.
 

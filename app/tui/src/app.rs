@@ -1494,6 +1494,7 @@ mod tests {
             author,
             stats: None,
             marked: false,
+            to_submit: false,
             rex: false,
             agents: Vec::new(),
         }
@@ -3017,7 +3018,10 @@ mod tests {
             marked: true,
             ..row("b", None)
         };
-        let unmarked = row("c", Some(pr(3, USER)));
+        let unmarked = Row {
+            to_submit: true,
+            ..row("c", Some(pr(3, USER)))
+        };
         let review = Row {
             marked: true,
             ..row("x", Some(pr(4, "alice")))

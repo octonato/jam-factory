@@ -20,7 +20,7 @@ Set the sync point of the current branch to HEAD, and tell the sessions of its c
 ```
 The parent branch {branch} has a new sync point, {short hash}.
 It adds: {the subjects of the commits from step 3, or "a rewritten history"}.
-Finish what you are doing, then tell your user and offer to run /jam:rebase. Run it only after their OK.
+Finish what you are doing, then tell your user and offer to run /jam:rebase {branch}. Run it only after their OK.
 ```
 
 On the first sync, leave out the second line.

@@ -21,7 +21,7 @@ use std::sync::Arc;
 use jam_board_core::mcp_client::{MCP_BINARY, McpHttpChild, McpStore, find_mcp_binary};
 use jam_board_core::server::Server;
 use jam_board_core::server::repos::ConfigRepos;
-use jam_factory_store::root::{resolve_mcp_port, resolve_port};
+use jam_factory_store::root::{resolve_allowed_hosts, resolve_mcp_port, resolve_port};
 
 fn main() -> ExitCode {
     let Some(home) = env::home_dir() else {
@@ -39,6 +39,14 @@ fn main() -> ExitCode {
 
     let mcp_port = match resolve_mcp_port(&home) {
         Ok(port) => port,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let allowed_hosts = match resolve_allowed_hosts(&home) {
+        Ok(hosts) => hosts,
         Err(error) => {
             eprintln!("{error}");
             return ExitCode::FAILURE;
@@ -68,7 +76,9 @@ fn main() -> ExitCode {
         }
     };
 
-    let server = match Server::start(Arc::new(store), Arc::new(ConfigRepos { home }), port) {
+    let repos = Arc::new(ConfigRepos { home });
+
+    let server = match Server::start(Arc::new(store), repos, port, allowed_hosts) {
         Ok(server) => server,
         Err(error) => {
             eprintln!("Cannot listen on 127.0.0.1:{port}: {error}");

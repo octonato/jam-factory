@@ -1,9 +1,9 @@
 ---
-description: Rebase this branch onto its parent's sync point, or onto the tip of the main branch. Pass a branch to make it the new parent. Never pushes.
-argument-hint: "[new parent branch]"
+description: Bring this branch up to date with the branch it tracks, or with its parent when it tracks none. Pass a branch to rebase onto it and make it the parent. Never pushes.
+argument-hint: "[parent branch]"
 ---
 
-Rebase the current branch onto its parent.
+With no argument, bring the current branch up to date with the branch it tracks, or with its parent when it tracks none. With a branch, rebase onto that branch and make it the parent.
 
 What I gave you: $ARGUMENTS
 
@@ -16,11 +16,34 @@ I approve the rebase when I type this command, or when I say yes to your offer t
 1. If a rebase is in progress, tell me to run `/jam:resolve-conflicts` and stop. One is in progress when the folder at `git rev-parse --git-path rebase-merge` or `git rev-parse --git-path rebase-apply` exists.
 2. Run `git status --porcelain --untracked-files=no`. If it prints anything, list the uncommitted changes and stop.
 3. Run `git fetch` when the repository has a remote. If it fails, tell me in one line and go on.
-4. Run `stack.sh show {new parent}`, or `stack.sh show` when I named none. If it fails, show me its message and stop.
+4. When I named a branch, run `stack.sh show {branch}` and go to **Act on the state**. When I named none, run `stack.sh tracked` and go to **Follow the tracked branch**.
+
+If a `stack.sh` command fails, show me its message and stop.
+
+## Follow the tracked branch
+
+`{tracked}`, `{target}` and `{fork}` are the values that `stack.sh tracked` printed. Follow its `state:` line:
+
+- **`none`** or **`parent`**: run `stack.sh show` and go to **Act on the state**.
+- **`current`**: tell me the branch holds everything on `{tracked}`. Run `stack.sh show`. When its state is `rebase` or `record`, tell me that `/jam:rebase {parent}` moves the branch onto its parent. Stop.
+- **`behind`**: note HEAD. Run `git merge --ff-only {target}`. Show me the old and the new HEAD. Stop.
+- **`rewritten`**: tell me `{tracked}` was rewritten and that it leaves out no change from a commit with my git email, merge commits aside. Note HEAD. Run `git reset --keep {target}`. Show me the old and the new HEAD. Stop.
+- **`dropped`**: `{tracked}` was rewritten without some commits that I pushed.
+  1. Tell me so, and list these commits from the `dropped:` lines. When `git config user.email` prints nothing, tell me the list covers every author.
+  2. Ask me to confirm that the branch can lose them. Without my yes, change nothing and stop.
+  3. Note HEAD. Run `git reset --keep {target}`. Show me the old and the new HEAD. Stop.
+- **`diverged`**: both sides have commits.
+  1. Show me `git log --oneline {fork}..HEAD`, the commits the rebase replays onto `{tracked}`.
+  2. Run `stack.sh show` to find the parent. Tell me when the list includes commits that are already on the parent. When the parent is the main branch, check its upstream too.
+  3. Ask me to confirm. Without my yes, change nothing and stop.
+  4. Note HEAD. Run `git rebase --onto {target} {fork}`. Follow steps 4 and 5 of **Rebase** for a conflict or an abort.
+  5. Show me the old and the new HEAD. Stop.
+
+If `git merge` or `git reset` fails, show me git's error and stop. Except through **Act on the state**, this section records no parent.
 
 ## Act on the state
 
-Follow the `state:` line:
+Follow the `state:` line of `stack.sh show`:
 
 - **`current`**: tell me the branch is up to date with its parent. Stop.
 - **`unsynced`**: tell me the parent has no sync point, and to run `/jam:sync` in the parent's worktree. Stop.

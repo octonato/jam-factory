@@ -227,6 +227,7 @@ mod tests {
             author: "me".to_string(),
             stats: None,
             marked: false,
+            to_submit: false,
             rex: false,
             agents: Vec::new(),
         }

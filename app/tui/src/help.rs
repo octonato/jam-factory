@@ -76,7 +76,10 @@ pub const SECTIONS: [Section; 8] = [
                 "w",
                 "Show only the worktrees with a Rex session, or show all again",
             ),
-            ("esc", "Dismiss the action mark"),
+            (
+                "esc",
+                "Dismiss the action mark, but not the magenta mark of a review to submit",
+            ),
         ],
     },
     Section {

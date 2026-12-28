@@ -219,7 +219,16 @@ fn news_lock() -> MutexGuard<'static, ()> {
 fn start(store: Arc<FakeStore>, repos: Arc<dyn RepoList>, port: u16) -> io::Result<Server> {
     let _news = news_lock();
 
-    Server::start(store, repos, port)
+    Server::start(store, repos, port, vec![])
+}
+
+/// A server on a free port over an empty fake store, which allows the hosts `allowed`.
+fn server_allowing(allowed: &[&str]) -> Server {
+    let _news = news_lock();
+    let store = Arc::new(FakeStore::default());
+    let allowed = allowed.iter().map(|host| host.to_string()).collect();
+
+    Server::start(store, Arc::new(FixedRepos(vec![])), 0, allowed).unwrap()
 }
 
 /// A server on a free port over an empty fake store.
@@ -1003,15 +1012,91 @@ fn the_worktree_pr_route_gives_a_null_url_without_a_github_remote() {
 fn the_notifications_route_answers() {
     let _news = news_lock();
     let store = Arc::new(FakeStore::default());
-    let server = Server::start(store, Arc::new(FixedRepos(vec![])), 0).unwrap();
+    let server = Server::start(store, Arc::new(FixedRepos(vec![])), 0, vec![]).unwrap();
 
     let reply = get(server.port(), "/api/notifications");
 
     assert_eq!(reply.status, 200);
     assert_eq!(
         reply.json(),
-        json!({ "notifications": [], "reviewed": [], "own": [], "newPrs": [] })
+        json!({ "notifications": [], "reviewed": [], "own": [], "toSubmit": [], "newPrs": [] })
     );
+}
+
+/// The target of a watch that no server has.
+const UNKNOWN_WATCH: &str = "/api/watch?path=%2Fnowhere&number=12";
+
+#[test]
+fn the_watch_route_of_an_unknown_watch_is_404() {
+    let f = fixture();
+
+    let reply = get(f.port(), UNKNOWN_WATCH);
+
+    assert_eq!(reply.status, 404);
+}
+
+/// The host name of the allowed host tests.
+const VM_HOST: &str = "host.lima.internal";
+
+#[test]
+fn an_allowed_host_reaches_the_watch_route() {
+    let server = server_allowing(&[VM_HOST]);
+    let port = server.port();
+
+    for name in [VM_HOST, "Host.Lima.Internal"] {
+        let host = format!("{name}:{port}");
+        let reply = send(port, "GET", UNKNOWN_WATCH, &[("Host", &host)]);
+
+        assert_eq!(reply.status, 404, "{host}");
+    }
+}
+
+#[test]
+fn the_watch_route_refuses_other_hosts() {
+    let server = server_allowing(&[VM_HOST]);
+    let port = server.port();
+
+    for host in [
+        format!("{VM_HOST}:{}", port.wrapping_add(1)),
+        VM_HOST.to_string(),
+        format!("evil.example:{port}"),
+    ] {
+        let reply = send(port, "GET", UNKNOWN_WATCH, &[("Host", &host)]);
+
+        assert_eq!(reply.status, 403, "{host}");
+    }
+}
+
+#[test]
+fn the_watch_route_refuses_a_host_that_is_not_allowed() {
+    let server = server_allowing(&[]);
+    let port = server.port();
+    let host = format!("{VM_HOST}:{port}");
+
+    let reply = send(port, "GET", UNKNOWN_WATCH, &[("Host", &host)]);
+
+    assert_eq!(reply.status, 403);
+}
+
+#[test]
+fn an_allowed_host_reaches_no_other_route() {
+    let server = server_allowing(&[VM_HOST]);
+    let port = server.port();
+    let host = format!("{VM_HOST}:{port}");
+
+    for (method, target) in [
+        ("GET", "/api/notifications"),
+        ("GET", "/api/watch/x"),
+        ("GET", "/api/watchx"),
+        ("GET", "/dashboard.html"),
+        ("GET", "/dashboard.html?/api/watch"),
+        ("POST", "/api/watch"),
+        ("POST", "/api/notifications/dismiss"),
+    ] {
+        let reply = send(port, method, target, &[("Host", &host)]);
+
+        assert_eq!(reply.status, 403, "{method} {target}");
+    }
 }
 
 /// The main checkout of the new PR tests.
@@ -1041,7 +1126,7 @@ fn news_server(file: &Path) -> Server {
         file: file.to_path_buf(),
     };
 
-    Server::start(Arc::new(FakeStore::default()), Arc::new(repos), 0).unwrap()
+    Server::start(Arc::new(FakeStore::default()), Arc::new(repos), 0, vec![]).unwrap()
 }
 
 /// The `newPrs` of `GET /api/notifications` on `port`.

@@ -49,6 +49,9 @@ use crate::store::Store;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(10);
 
+/// The only path that serves the allowed hosts.
+const WATCH_PATH: &str = "/api/watch";
+
 /// A server on `127.0.0.1` that runs until dropped.
 pub struct Server {
     address: SocketAddr,
@@ -57,17 +60,24 @@ pub struct Server {
     watches: Arc<Watches>,
 }
 
-/// What a request can use: the store, the configured repos and the watches.
+/// What a request can use: the store, the configured repos, the watches and the allowed hosts.
 #[derive(Clone)]
 struct Shared {
     store: Arc<dyn Store>,
     repos: Arc<dyn RepoList>,
     watches: Arc<Watches>,
+    allowed_hosts: Arc<[String]>,
 }
 
 impl Server {
     /// Serves `store` and `repos` on `127.0.0.1:port`, or on a free port if `port` is 0.
-    pub fn start(store: Arc<dyn Store>, repos: Arc<dyn RepoList>, port: u16) -> io::Result<Server> {
+    /// Requests that name one of `allowed_hosts` reach only `GET /api/watch`.
+    pub fn start(
+        store: Arc<dyn Store>,
+        repos: Arc<dyn RepoList>,
+        port: u16,
+        allowed_hosts: Vec<String>,
+    ) -> io::Result<Server> {
         let listener = TcpListener::bind(("127.0.0.1", port))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
@@ -80,6 +90,7 @@ impl Server {
             store: Arc::clone(&store),
             repos: Arc::clone(&repos),
             watches: Arc::clone(&watches),
+            allowed_hosts: allowed_hosts.into(),
         };
 
         let accept = {
@@ -128,15 +139,16 @@ impl Drop for Server {
     }
 }
 
-/// Answers one request with `store`, `repos` and `watches`, served on `port`.
+/// Answers one request with `store`, `repos` and `watches`, served on `port` with `allowed_hosts`.
 pub fn handle(
     store: &dyn Store,
     repos: &dyn RepoList,
     watches: &Watches,
     port: u16,
+    allowed_hosts: &[String],
     request: &Request,
 ) -> Response {
-    if !local_host(request, port) {
+    if !local_host(request, port) && !allowed_watch(request, port, allowed_hosts) {
         return Response::error(403);
     }
 
@@ -158,11 +170,27 @@ fn local_host(request: &Request, port: u16) -> bool {
     })
 }
 
+/// Whether `request` is a `GET` of `WATCH_PATH` whose `Host` header is `<h>:<port>` for a host `h` in `allowed`, ignoring case.
+fn allowed_watch(request: &Request, port: u16, allowed: &[String]) -> bool {
+    if request.method != "GET" || path(&request.target) != WATCH_PATH {
+        return false;
+    }
+
+    request.header("Host").is_some_and(|host| {
+        allowed
+            .iter()
+            .any(|name| host.eq_ignore_ascii_case(&format!("{name}:{port}")))
+    })
+}
+
+/// The path of `target`, without the query and the fragment.
+fn path(target: &str) -> &str {
+    target.split(['?', '#']).next().unwrap_or_default()
+}
+
 /// The embedded dashboard file at the path in `target`, or `404`.
 fn dashboard_file(target: &str) -> Response {
-    let path = target.split(['?', '#']).next().unwrap_or_default();
-
-    match embedded(path) {
+    match embedded(path(target)) {
         Some(file) => Response::new(200, file.content_type, file.bytes.to_vec()),
         None => Response::error(404),
     }
@@ -188,13 +216,14 @@ fn serve(shared: &Shared, port: u16, mut stream: TcpStream) {
     let store = shared.store.as_ref();
     let repos = shared.repos.as_ref();
     let watches = shared.watches.as_ref();
+    let allowed_hosts = shared.allowed_hosts.as_ref();
 
     if stream.set_read_timeout(Some(READ_TIMEOUT)).is_err() {
         return;
     }
 
     let response = match read_request(&mut stream) {
-        Ok(request) => handle(store, repos, watches, port, &request),
+        Ok(request) => handle(store, repos, watches, port, allowed_hosts, &request),
         Err(ReadError::Status(status)) => Response::error(status),
         Err(ReadError::Closed) => return,
     };

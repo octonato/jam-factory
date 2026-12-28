@@ -45,6 +45,7 @@ pub fn get(store: &dyn Store, repos: &dyn RepoList, watches: &Watches, target: &
         ["", "api", "repos", "github", ..] => return repo_github::get(repos, target),
         ["", "api", "repos"] => Ok(json_response(&repos_json(repos))),
         ["", "api", "notifications"] => Ok(watch::get(watches)),
+        ["", "api", "watch"] => return watch::get_watch(watches, target),
         ["", "api", "version"] => Ok(json_response(&json!({ "version": BUILD_VERSION }))),
         ["", "api", "prs", ..] => return prs::get(repos, target),
         ["", "api", "issues"] => return issues::get(repos, target),

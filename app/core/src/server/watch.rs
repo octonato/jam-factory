@@ -14,7 +14,8 @@
 
 //! Watches linked review PRs for new commits and comments, retaining submitted reviews.
 //! Watches the user's own PRs for comments and reviews by other people.
-//! Routes: `GET /api/notifications` and `POST /api/notifications/dismiss?path=<worktree>&number=<N>`.
+//! Routes: `GET /api/notifications`, `GET /api/watch?path=<worktree>&number=<N>` and
+//! `POST /api/notifications/dismiss?path=<worktree>&number=<N>`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -116,19 +117,29 @@ pub struct OwnNotification {
     pub worktree: String,
 }
 
+/// A live watched PR whose latest review round has a comment to post.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct ToSubmit {
+    pub repo: String,
+    pub number: u64,
+    pub worktree: String,
+}
+
 /// The content of the watches file.
 #[derive(Serialize, Deserialize)]
 struct File {
     watches: Vec<Watch>,
 }
 
-/// The watches, the last known HEAD and branch of each worktree by its path, and the (worktree, head) pairs whose worktree holds the head.
+/// The watches, the last known HEAD and branch of each worktree by its path, the (worktree, head) pairs whose worktree holds the head,
+/// and the (worktree, PR number) pairs of the ready reviews.
 #[derive(Default)]
 struct State {
     watches: Vec<Watch>,
     heads: HashMap<String, String>,
     branches: HashMap<String, String>,
     held: HashSet<(String, String)>,
+    ready: HashSet<(String, u64)>,
 }
 
 /// The watches kept in `file`, or in memory only without one.
@@ -149,6 +160,7 @@ impl Watches {
                 heads: HashMap::new(),
                 branches: HashMap::new(),
                 held: HashSet::new(),
+                ready: HashSet::new(),
             }),
         }
     }
@@ -242,6 +254,27 @@ impl Watches {
             .collect()
     }
 
+    /// Live watches, own ones too, whose worktree is on the PR branch and whose review is ready to submit.
+    pub fn to_submit(&self) -> Vec<ToSubmit> {
+        let state = self.state();
+
+        state
+            .watches
+            .iter()
+            .filter(|watch| !watch.ended && on_branch(&state, watch))
+            .filter(|watch| {
+                state
+                    .ready
+                    .contains(&(watch.worktree.clone(), watch.number))
+            })
+            .map(|watch| ToSubmit {
+                repo: watch.repo.clone(),
+                number: watch.number,
+                worktree: watch.worktree.clone(),
+            })
+            .collect()
+    }
+
     /// Dismisses the head of the live watch of the PR `number` in `worktree`, or returns false when there is no such watch.
     pub fn dismiss(&self, worktree: &str, number: u64) -> bool {
         let mut found = false;
@@ -303,10 +336,21 @@ impl Watches {
             .insert(worktree.to_string(), head.to_string());
     }
 
-    /// Watches the PR of each live review session, drops the watches of removed worktrees, reads each worktree's HEAD
-    /// and branch, and checks whether it holds its watch's head. It returns true when it added a watch.
+    /// Watches the PR of each live review session, finds the ready reviews, drops the watches of removed worktrees,
+    /// reads each worktree's HEAD and branch, and checks whether it holds its watch's head.
+    /// It returns true when it added a watch.
     pub fn scan(&self, store: &dyn Store, repos: &dyn RepoList, runner: &dyn Runner) -> bool {
-        let added = self.register(store, repos);
+        let mut added = false;
+
+        if let Ok(sessions) = store.list_sessions() {
+            added = self.register(store, repos, &sessions);
+
+            let ready = sessions
+                .iter()
+                .filter_map(|entry| ready_review(store, entry))
+                .collect();
+            self.state().ready = ready;
+        }
 
         self.update(|watches| watches.retain(|watch| Path::new(&watch.worktree).is_dir()));
 
@@ -335,8 +379,8 @@ impl Watches {
         added
     }
 
-    /// Watches the user's own linked PRs. Stores the GitHub head of each PR with a live watch.
-    /// Ends the watches of merged or closed PRs.
+    /// Watches the user's own linked PRs. Stores the GitHub head of each open PR with a watch.
+    /// Ends the watches of merged or closed PRs, and revives those of reopened PRs.
     pub fn poll_github(&self, repos: &dyn RepoList, runner: &dyn Runner, cache: &PrCache) {
         let watches = self.list();
 
@@ -354,7 +398,7 @@ impl Watches {
                 .filter(|path| {
                     watches
                         .iter()
-                        .any(|watch| !watch.ended && Path::new(&watch.repo) == path)
+                        .any(|watch| (!watch.ended || !watch.own) && Path::new(&watch.repo) == path)
                 })
                 .collect()
         };
@@ -364,12 +408,8 @@ impl Watches {
         }
     }
 
-    /// Registers live reviews and finalized submissions, returning whether new watches or submissions need a poll.
-    fn register(&self, store: &dyn Store, repos: &dyn RepoList) -> bool {
-        let Ok(sessions) = store.list_sessions() else {
-            return false;
-        };
-
+    /// Registers the live reviews and finalized submissions of `sessions`, returning whether new watches or submissions need a poll.
+    fn register(&self, store: &dyn Store, repos: &dyn RepoList, sessions: &[SessionEntry]) -> bool {
         let submitted: Vec<_> = sessions
             .iter()
             .filter_map(|entry| {
@@ -524,8 +564,8 @@ impl Watches {
         });
     }
 
-    /// Watches the own PRs of `user` in `main`. Stores the GitHub head of each PR with a live watch.
-    /// Ends the watches of merged or closed PRs.
+    /// Watches the own PRs of `user` in `main`. Stores the GitHub head of each open PR with a watch.
+    /// Ends the watches of merged or closed PRs, and revives those of reopened PRs.
     fn poll_main(&self, main: &Repo, user: Option<&str>, runner: &dyn Runner, cache: &PrCache) {
         let Ok(prs) = list_prs(main, user, runner, cache) else {
             return;
@@ -540,11 +580,8 @@ impl Watches {
         let mut activities = HashMap::new();
 
         let watches = self.list();
-        let live = watches
-            .iter()
-            .filter(|watch| watch.repo == main.path && !watch.ended);
 
-        for watch in live {
+        for watch in watches.iter().filter(|watch| watch.repo == main.path) {
             match prs.iter().find(|pr| pr.number == watch.number) {
                 Some(pr) if !pr.head.is_empty() => {
                     heads.insert(watch.number, pr.head.clone());
@@ -564,7 +601,9 @@ impl Watches {
                     }
                 }
                 Some(_) => {}
-                None if is_closed(main, watch.number, runner) => ended.push(watch.number),
+                None if !watch.ended && is_closed(main, watch.number, runner) => {
+                    ended.push(watch.number)
+                }
                 None => {}
             }
         }
@@ -580,6 +619,8 @@ impl Watches {
                 }
                 if ended.contains(&watch.number) {
                     watch.ended = true;
+                } else if prs.iter().any(|pr| pr.number == watch.number) {
+                    watch.ended = false;
                 }
 
                 if let Some(head) = heads.get(&watch.number) {
@@ -671,19 +712,43 @@ impl Watches {
     }
 }
 
-/// Answers `GET /api/notifications` with the notifications of `watches` and the new pull requests of `prs::CACHE`.
+/// Answers `GET /api/notifications` with the notifications and the reviews to submit of `watches`, and the new pull requests of `prs::CACHE`.
 pub fn get(watches: &Watches) -> Response {
     get_with(watches, &prs::CACHE)
 }
 
-/// Answers `GET /api/notifications` with the notifications of `watches` and the new pull requests of `cache`.
+/// Answers `GET /api/notifications` with the notifications and the reviews to submit of `watches`, and the new pull requests of `cache`.
 pub fn get_with(watches: &Watches, cache: &PrCache) -> Response {
     json_response(&json!({
         "notifications": watches.notifications(),
         "reviewed": watches.reviewed(),
         "own": watches.own_notifications(),
+        "toSubmit": watches.to_submit(),
         "newPrs": cache.new_prs(),
     }))
+}
+
+/// Answers `GET /api/watch` with the head and the end state of the watch of the PR in `number` in the worktree in `path`.
+pub fn get_watch(watches: &Watches, target: &str) -> Response {
+    let Some(path) = query_field(target, "path") else {
+        return Response::error(404);
+    };
+
+    let Some(number) = pr_number(target) else {
+        return Response::error(404);
+    };
+
+    let watch = watches
+        .list()
+        .into_iter()
+        .filter(|watch| watch.worktree == path && watch.number == number)
+        .min_by_key(|watch| watch.ended);
+
+    let Some(watch) = watch else {
+        return Response::error(404);
+    };
+
+    json_response(&json!({ "head": watch.head, "ended": watch.ended }))
 }
 
 /// Answers `POST /api/notifications/dismiss` by dismissing the watch of the PR in `number` in the worktree in `path`.
@@ -976,6 +1041,32 @@ fn review_pr(entry: &SessionEntry) -> Option<(u64, &str)> {
     let worktree = data.get("worktree").and_then(Value::as_str)?;
 
     Some((number, worktree))
+}
+
+/// The worktree and the PR of `entry` when it is a live, done review session whose latest round has an unposted comment.
+fn ready_review(store: &dyn Store, entry: &SessionEntry) -> Option<(String, u64)> {
+    let (number, worktree) = review_pr(entry)?;
+    let data = entry.data.as_ref()?;
+
+    let finalized = data.get("finalized").and_then(Value::as_bool) == Some(true);
+    let done = data.get("stage").and_then(Value::as_str) == Some("done");
+
+    if finalized || !done {
+        return None;
+    }
+
+    let round = data
+        .get("round")
+        .and_then(Value::as_u64)
+        .filter(|round| *round > 0)?;
+
+    let session = SessionRef::new(&entry.org, &entry.repo, &entry.branch, &entry.session).ok()?;
+    let files = store.list_files(&session).ok()?;
+
+    let written = files.contains(&format!("round-{round}/submit.md"));
+    let posted = files.contains(&format!("round-{round}/submitted.md"));
+
+    (written && !posted).then(|| (worktree.to_string(), number))
 }
 
 /// Whether `gh pr view` in `main` gives the PR `number` as merged or closed.
@@ -2326,33 +2417,107 @@ mod tests {
             eprintln!("skipped: git is missing");
             return;
         };
-        let repos = FixedRepos(vec![main.clone()]);
         let store = SessionsStore(vec![entry(
             json!({ "flow": "review", "pr": 12, "worktree": feature }),
         )]);
-        let watches = Watches::load(None);
+        let without_user = FixedRepos(vec![main.clone()]);
+        let with_user = MyRepos(vec![main.clone()]);
+        let cases: [(&str, &dyn RepoList); 2] = [
+            ("without a user", &without_user),
+            ("with a user", &with_user),
+        ];
 
-        assert!(watches.scan(&store, &repos, &StubRunner::new(Vec::new())));
+        for (case, repos) in cases {
+            let watches = Watches::load(None);
 
-        let merged = json!({ "state": "MERGED" }).to_string();
-        let runner = StubRunner::new(vec![ok("[]"), ok(&merged)]);
-        watches.poll_github(&repos, &runner, &PrCache::default());
+            assert!(
+                watches.scan(&store, repos, &StubRunner::new(Vec::new())),
+                "{case}"
+            );
 
-        let ended = Watch {
-            ended: true,
-            ..watch_in(&main, &feature, None)
+            let merged = json!({ "state": "MERGED" }).to_string();
+            let runner = StubRunner::new(vec![ok("[]"), ok(&merged)]);
+            watches.poll_github(repos, &runner, &PrCache::default());
+
+            let ended = Watch {
+                ended: true,
+                ..watch_in(&main, &feature, None)
+            };
+
+            assert_eq!(watches.list(), vec![ended.clone()], "{case}");
+
+            assert!(
+                !watches.scan(&store, repos, &StubRunner::new(Vec::new())),
+                "{case}"
+            );
+            assert_eq!(watches.list(), vec![ended.clone()], "{case}");
+
+            let runner = StubRunner::new(vec![ok("[]")]);
+            watches.poll_github(repos, &runner, &PrCache::default());
+
+            assert_eq!(watches.list(), vec![ended], "{case}");
+            assert_eq!(runner.calls(), [list_call(&main)], "{case}");
+            assert!(
+                !watches.dismiss(&feature.display().to_string(), 12),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reopened_pr_revives_its_watch() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, feature)) = checkouts(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
         };
+        let without_user = FixedRepos(vec![main.clone()]);
+        let with_user = MyRepos(vec![main.clone()]);
+        let cases: [(&str, &dyn RepoList); 2] = [
+            ("without a user", &without_user),
+            ("with a user", &with_user),
+        ];
 
-        assert_eq!(watches.list(), vec![ended.clone()]);
+        for (case, repos) in cases {
+            let watches = watching(Watch {
+                ended: true,
+                ..watch_in(&main, &feature, Some("bbb"))
+            });
+            let runner = StubRunner::new(vec![ok(&json!([listed(12, "ccc")]).to_string())]);
 
-        assert!(!watches.scan(&store, &repos, &StubRunner::new(Vec::new())));
-        assert_eq!(watches.list(), vec![ended]);
+            watches.poll_github(repos, &runner, &PrCache::default());
 
+            assert_eq!(runner.calls(), [list_call(&main)], "{case}");
+
+            let query = dismiss_query(&feature.display().to_string(), "12");
+            let response = get_watch(&watches, &watch_target(&query));
+
+            assert_eq!(response.status, 200, "{case}");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response.body).unwrap(),
+                json!({ "head": "ccc", "ended": false }),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ended_own_watch_is_not_polled_without_a_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, feature)) = checkouts(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let watches = watching(Watch {
+            ended: true,
+            own: true,
+            ..watch_in(&main, &feature, Some("bbb"))
+        });
         let runner = StubRunner::new(Vec::new());
-        watches.poll_github(&repos, &runner, &PrCache::default());
+
+        watches.poll_github(&FixedRepos(vec![main]), &runner, &PrCache::default());
 
         assert!(runner.calls().is_empty());
-        assert!(!watches.dismiss(&feature.display().to_string(), 12));
     }
 
     #[test]
@@ -2424,7 +2589,7 @@ mod tests {
         assert_eq!(response.status, 200);
         assert_eq!(
             serde_json::from_slice::<Value>(&response.body).unwrap(),
-            json!({ "notifications": [{ "repo": "/m", "number": 42, "worktree": "/m-fix", "head": "bbb" }], "reviewed": [], "own": [], "newPrs": [] })
+            json!({ "notifications": [{ "repo": "/m", "number": 42, "worktree": "/m-fix", "head": "bbb" }], "reviewed": [], "own": [], "toSubmit": [], "newPrs": [] })
         );
     }
 
@@ -2446,7 +2611,7 @@ mod tests {
         assert_eq!(response.status, 200);
         assert_eq!(
             serde_json::from_slice::<Value>(&response.body).unwrap(),
-            json!({ "notifications": [], "reviewed": [], "own": [], "newPrs": [{ "repo": "/m", "numbers": [2] }] })
+            json!({ "notifications": [], "reviewed": [], "own": [], "toSubmit": [], "newPrs": [{ "repo": "/m", "numbers": [2] }] })
         );
     }
 
@@ -2949,7 +3114,200 @@ mod tests {
         assert_eq!(response.status, 200);
         assert_eq!(
             serde_json::from_slice::<Value>(&response.body).unwrap(),
-            json!({ "notifications": [], "reviewed": [], "own": [{ "repo": "/m", "number": 42, "worktree": "/m-fix" }], "newPrs": [] })
+            json!({ "notifications": [], "reviewed": [], "own": [{ "repo": "/m", "number": 42, "worktree": "/m-fix" }], "toSubmit": [], "newPrs": [] })
         );
+    }
+
+    /// The `session.json` content of the review of PR 12 in `feature` at `stage` and round 2, with the files `files`.
+    fn review_data(feature: &Path, stage: &str, files: &[&str]) -> Value {
+        let files: BTreeMap<&str, &str> = files.iter().map(|file| (*file, "")).collect();
+
+        json!({
+            "flow": "review", "pr": 12, "worktree": feature, "stage": stage, "round": 2, "files": files
+        })
+    }
+
+    /// Scans `watches` with one session that holds `data`, and with `branch` in each worktree.
+    fn scan_session(watches: &Watches, main: &Path, data: Value, branch: &str) {
+        watches.scan(
+            &SessionsStore(vec![entry(data)]),
+            &FixedRepos(vec![main.to_path_buf()]),
+            &StubRunner::new(vec![ok("bbb"), ok(branch)]),
+        );
+    }
+
+    #[test]
+    fn a_done_round_with_an_unposted_comment_is_to_submit() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, feature)) = checkouts(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let ready = || review_data(&feature, "done", &["round-2/submit.md"]);
+        let expected = || {
+            vec![ToSubmit {
+                repo: main.display().to_string(),
+                number: 12,
+                worktree: feature.display().to_string(),
+            }]
+        };
+
+        let watches = Watches::load(None);
+        scan_session(&watches, &main, ready(), "feature");
+
+        assert_eq!(watches.to_submit(), expected());
+
+        let reply: Value = serde_json::from_slice(&get(&watches).body).unwrap();
+        assert_eq!(
+            reply["toSubmit"],
+            json!([{ "repo": main, "number": 12, "worktree": feature }])
+        );
+
+        assert!(watches.dismiss(&feature.display().to_string(), 12));
+        assert_eq!(watches.to_submit(), expected(), "a dismissal keeps it");
+
+        scan_session(&watches, &main, ready(), "other");
+        assert_eq!(watches.to_submit(), vec![], "on another branch");
+
+        let mut finalized = ready();
+        finalized["finalized"] = json!(true);
+        let mut build = ready();
+        build["flow"] = json!("build");
+        let mut unstarted = review_data(&feature, "done", &["round-0/submit.md"]);
+        unstarted["round"] = json!(0);
+
+        for (case, data) in [
+            (
+                "a posted comment",
+                review_data(
+                    &feature,
+                    "done",
+                    &["round-2/submit.md", "round-2/submitted.md"],
+                ),
+            ),
+            (
+                "no comment",
+                review_data(&feature, "done", &["round-2/report.md"]),
+            ),
+            (
+                "an older round",
+                review_data(
+                    &feature,
+                    "done",
+                    &["round-1/submit.md", "round-2/report.md"],
+                ),
+            ),
+            (
+                "a running round",
+                review_data(&feature, "verify", &["round-2/submit.md"]),
+            ),
+            ("a finalized session", finalized),
+            ("a build session", build),
+            ("round 0", unstarted),
+        ] {
+            scan_session(&watches, &main, ready(), "feature");
+            assert_eq!(watches.to_submit(), expected(), "before {case}");
+
+            scan_session(&watches, &main, data, "feature");
+            assert_eq!(watches.to_submit(), vec![], "{case}");
+        }
+
+        scan_session(&watches, &main, ready(), "feature");
+        watches.update(|list| list[0].ended = true);
+
+        assert_eq!(watches.to_submit(), vec![], "an ended watch");
+    }
+
+    #[test]
+    fn an_own_watch_can_be_to_submit() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((main, feature)) = checkouts(dir.path()) else {
+            eprintln!("skipped: git is missing");
+            return;
+        };
+        let watches = watching(Watch {
+            own: true,
+            ..watch_in(&main, &feature, None)
+        });
+
+        let data = review_data(&feature, "done", &["round-2/submit.md"]);
+        scan_session(&watches, &main, data, "feature");
+
+        assert_eq!(watches.to_submit().len(), 1);
+    }
+
+    /// The `/api/watch` target with the query `query`.
+    fn watch_target(query: &str) -> String {
+        format!("/api/watch{query}")
+    }
+
+    /// The JSON of the `/api/watch` reply for PR 42 in `/m-fix`.
+    fn watch_reply(watches: &Watches) -> Value {
+        let query = format!("{}&number=42", path_query("/m-fix"));
+        let response = get_watch(watches, &watch_target(&query));
+
+        assert_eq!(response.status, 200);
+
+        serde_json::from_slice(&response.body).unwrap()
+    }
+
+    #[test]
+    fn the_watch_route_gives_the_head_of_a_dismissed_watch() {
+        let watches = watching(watch(Some("bbb"), Some("bbb")));
+
+        assert_eq!(
+            watch_reply(&watches),
+            json!({ "head": "bbb", "ended": false })
+        );
+    }
+
+    #[test]
+    fn the_watch_route_reports_an_ended_watch() {
+        let ended = Watch {
+            ended: true,
+            ..watch(Some("bbb"), None)
+        };
+        let watches = watching(ended);
+
+        assert_eq!(
+            watch_reply(&watches),
+            json!({ "head": "bbb", "ended": true })
+        );
+
+        watches.update(|list| list.push(watch(Some("ccc"), None)));
+
+        assert_eq!(
+            watch_reply(&watches),
+            json!({ "head": "ccc", "ended": false }),
+            "a live watch comes before an ended one"
+        );
+    }
+
+    #[test]
+    fn the_watch_route_gives_a_null_head_before_the_first_poll() {
+        let watches = watching(watch(None, None));
+
+        assert_eq!(
+            watch_reply(&watches),
+            json!({ "head": null, "ended": false })
+        );
+    }
+
+    #[test]
+    fn the_watch_route_needs_a_known_worktree_and_pr() {
+        let watches = watching(watch(Some("bbb"), None));
+        let path = path_query("/m-fix");
+
+        for query in [
+            format!("{}&number=42", path_query("/other")),
+            format!("{path}&number=43"),
+            "?number=42".to_string(),
+            path.clone(),
+            format!("{path}&number=x"),
+        ] {
+            let response = get_watch(&watches, &watch_target(&query));
+
+            assert_eq!(response.status, 404, "{query}");
+        }
     }
 }

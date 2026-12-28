@@ -137,6 +137,7 @@ Create it once with `start_session`, as **Start a session** says. After that, ch
 - `origin`: `branch` when **Start from the branch** in `vibe.md` started the vibe session. Jam Board then draws its first round from Review. Only vibe sessions set it. A missing field means the session started from a request.
 - `pr`: the PR number. Only review sessions set it.
 - `reviewedHead`: the full sha of HEAD when the last round's report was written. Only review sessions set it.
+- `syncedHead`: the full sha of the PR head that **Verify** step 2 of the review skill last put the branch on. Only review sessions set it.
 - `stage`: `spec`, `plan`, `implement`, `verify`, `triage`, `done` or `blocked`. A review session uses `verify`, `submit`, `done` and `blocked`, plus `triage` and `implement` with `--fix`. A vibe session uses `implement`, `done` and `blocked`, plus `verify` and `triage` after `/jam:review` or `/jam:feedback` adds a round. A walk session uses `walk`, `done` and `blocked`.
 - `round`: the last verify or feedback round, `0` before the first.
 - `lastRound`: `true` when triage picked `last round`. A new verify or feedback round resets it to `false`; an import resume preserves the recorded outcome.

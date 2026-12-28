@@ -1,9 +1,9 @@
 ---
 name: review
 disable-model-invocation: true
-description: Review the current branch as a factory round that Jam Board shows. When the branch has a done build or vibe session, the round goes into that session and stops before triage. Otherwise it reviews the branch's open PR, or the PR you name, as a review session. The first round of a review session reviews the whole PR. A later round reviews the commits since the last round, or the whole PR after a rebase. Add --full to review the whole PR on a later round of a review session. Pass a commit hash to review from that commit. A review session writes the PR comment to round-N/submit.md and drops the findings already on the PR. It never posts the comment. A later round asks the PR author about the last posted round's findings that are neither addressed nor answered. Add --fix to triage the findings and commit their fixes, on any branch. With --fix and no PR argument, a branch with no live session gets a vibe session for the round instead. Add -a/--autonomously to never ask, or -i/--interactive to pick extra reviewers.
+description: Review the current branch as a factory round that Jam Board shows. When the branch has a done build or vibe session, the round goes into that session and stops before triage. Otherwise it reviews the branch's open PR, or the PR you name, as a review session. The first round of a review session reviews the whole PR. A later round reviews the commits since the last round, or the whole PR after a rebase. Add --full to review the whole PR on a later round of a review session. Pass a commit hash to review from that commit. A review session writes the PR comment to round-N/submit.md and drops the findings already on the PR. It never posts the comment. After a round of a coworker's PR, the open session waits for new commits on the PR, and a push starts the next round. A later round asks the PR author about the last posted round's findings that are neither addressed nor answered. Add --fix to triage the findings and commit their fixes, on any branch. With --fix and no PR argument, a branch with no live session gets a vibe session for the round instead. Add -a/--autonomously to never ask, or -i/--interactive to pick extra reviewers.
 argument-hint: "[-a|--autonomously | -i|--interactive] [--fix] [--full] [PR number or URL | commit hash]"
-allowed-tools: Bash(echo *), Bash(git rev-parse *), Bash(git branch --show-current), Bash(date *), Bash(*/skills/review/fetch-comments.sh *), mcp__plugin_jam_jam-factory
+allowed-tools: Bash(echo *), Bash(git rev-parse *), Bash(git branch --show-current), Bash(date *), Bash(*/skills/review/fetch-comments.sh *), Bash(*/skills/review/wait-for-push.sh *), mcp__plugin_jam_jam-factory
 ---
 
 Review the current branch as a factory round. Change no code, unless I pass `--fix`.
@@ -100,7 +100,7 @@ Run these checks before you change any session file:
 2. Without a PR number or URL, run `gh pr view --json number` to find the current branch's PR. If the branch has no PR, tell me it has no live session and no PR. Tell me to open a PR, or to run `/jam:review --fix` to review and fix the branch in a vibe session. Stop.
 3. Run `gh pr view {pr} --json number,title,body,url,headRefName,headRefOid,baseRefName,state`. If `state` is not `OPEN`, tell me the PR is `{state}` and stop. From here on, `{pr}` is its `number`.
 4. With a PR number or URL, run `gh pr view --json number` on the current branch. If the branch has no PR, or its `number` is not `{pr}`, tell me to run `gh pr checkout {pr}` and stop. Do not compare branch names: `gh pr checkout` may name the local branch differently from `headRefName`. The factory never checks out or creates a branch.
-5. With a commit hash, check that it is a commit of the PR. The remote is `upstream` when `git remote` lists it, otherwise `origin`. Run `git fetch {remote} {base}`, with `{base}` the PR's `baseRefName`. The hash is a commit of the PR when `git merge-base --is-ancestor {hash} HEAD` succeeds and `git merge-base --is-ancestor {hash} {remote}/{base}` fails. Otherwise tell me `{hash}` is not a commit of the PR and stop. If `git rev-parse HEAD` differs from the PR's `headRefOid`, also tell me that HEAD is not the PR head, and that refreshing the branch on Jam Board (`u` on the worktree page) brings in the PR's new commits.
+5. With a commit hash, check that it is a commit of the PR. The remote is `upstream` when `git remote` lists it, otherwise `origin`. Run `git fetch {remote} {base}`, with `{base}` the PR's `baseRefName`. The hash is a commit of the PR when `git merge-base --is-ancestor {hash} HEAD` succeeds and `git merge-base --is-ancestor {hash} {remote}/{base}` fails. Otherwise tell me `{hash}` is not a commit of the PR and stop. If `git rev-parse HEAD` differs from the PR's `headRefOid`, also tell me that HEAD is not the PR head, and that refreshing the branch on Jam Board (`R` on the worktree's row) brings in the PR's new commits.
 
 ## Routing
 
@@ -138,18 +138,28 @@ When you resume or start a new round, tell me the session id, the mode, the stag
 
 ## Verify
 
+If this session still runs a wait, stop its background task first. **Wait** starts it.
+
 On a resume at stage `verify`, read `round-{round}/report.md` with `read_file`. If it holds an entry under **Findings** and `list_files` does not list `round-{round}/submit.md`, the round's review is done. Skip to step 9.
+
+When a `pushed {sha}` line of **Wait** started the round and step 1 or 2 stops it, do not set `stage: blocked`. Leave `stage: done` and `blocked: null`. Tell me why the round did not start, and that `/jam:review` runs it once the cause is fixed. When the PR is merged or closed, tell me that instead, and name no next round.
 
 1. Run `git status --porcelain`. If it prints anything, list the files, set `stage: blocked` and `blocked: { "stage": "verify", "reason": "dirty worktree" }`, then stop.
 2. Sync with the PR. Run `gh pr view {pr} --json headRefOid,state`.
    - If `state` is not `OPEN`, set `stage: blocked` and `blocked: { "stage": "verify", "reason": "PR is {state}" }`. Stop.
-   - If `git rev-parse HEAD` differs from `headRefOid`, run `git pull --ff-only`. If it fails, set `stage: blocked` and `blocked: { "stage": "verify", "reason": "git pull failed: refresh the branch on Jam Board (u on the worktree page)" }`. Stop.
-   - After the pull, run `git rev-parse HEAD` again. If it still differs from `headRefOid`, set `stage: blocked` and `blocked: { "stage": "verify", "reason": "HEAD is not the PR head: refresh the branch on Jam Board (u on the worktree page)" }`. Stop.
+   - If `git rev-parse HEAD` differs from `headRefOid`, move the branch to the PR head:
+     1. Run `git fetch {remote} refs/pull/{pr}/head`. The remote is `upstream` when `git remote` lists it, otherwise `origin`.
+     2. If `git merge-base --is-ancestor HEAD {headRefOid}` succeeds, run `git merge --ff-only {headRefOid}`.
+     3. Otherwise, if HEAD is the `syncedHead` of `session.json`, the author rewrote the branch and I have no commits of my own. Run `git reset --keep {headRefOid}`. Tell me the old and the new HEAD in one line.
+     4. Otherwise, if `session.json` has no `syncedHead`, set `stage: blocked` and `blocked: { "stage": "verify", "reason": "HEAD is not on the PR, and the session does not record the last PR head it synced to: check the branch for commits of your own, then refresh it on Jam Board" }`. Stop.
+     5. Otherwise, set `stage: blocked` and `blocked: { "stage": "verify", "reason": "the branch has commits that are not on the PR: refresh it on Jam Board" }`. Stop.
+   - If the fetch, the merge or the reset fails, set `stage: blocked` and `blocked: { "stage": "verify", "reason": "<git's error>" }`. Stop.
+   - HEAD is now the PR head. Set `syncedHead` to `headRefOid` with `update_session`, also when the branch did not move.
 3. Pick the scope:
-   - **A commit hash**: the scope is the range `{hash}^..HEAD`. **Checks** step 5 already checked that the hash is a commit of the PR.
+   - **A commit hash**: the scope is the range `{hash}^..HEAD`. **Checks** step 5 already checked that the hash is a commit of the PR. When step 2 reset the branch, run `git merge-base --is-ancestor {hash} HEAD`. If it fails, tell me `{hash}` is no longer a commit of the PR and stop.
    - **No commit hash, and `round` is `0`**: the scope is the whole PR. `--full` changes nothing.
    - **No commit hash, and `round` is above `0`**: with `--full`, the scope is the whole PR. Tell me in one line that `--full` asked for it. Without `--full`, the scope is the range `{reviewedHead}..HEAD` when `reviewedHead` is set, `git merge-base --is-ancestor {reviewedHead} HEAD` succeeds and `git rev-list --merges {reviewedHead}..HEAD` prints nothing. Otherwise the scope is the whole PR. Tell me why in one line: the session has no recorded head, the branch was rebased, or the branch has a merge since the last round. A merge, such as GitHub's **Update branch**, brings the base branch's changes into the range.
-4. Check the scope's diff. For a range, run `git diff --shortstat {range}`. For the whole PR, run `gh pr diff {pr} --name-only`. If it prints nothing, tell me there is nothing new to review and stop. `round` stays as it is.
+4. Check the scope's diff. For a range, run `git diff --shortstat {range}`. For the whole PR, run `gh pr diff {pr} --name-only`. If it prints nothing, tell me there is nothing new to review. `round` stays as it is. When `round` is `0`, stop. Otherwise go to **Wait**.
 5. Add one to `round` and set `stage: verify`. The run directory is `factory:{org}/{repo}/{branch}/{session id}/round-{round}/`.
 6. The target is the PR number for the whole PR, or the range. Write a problem statement from the linked issue and the PR's title and body, as Step 2 of `${CLAUDE_PLUGIN_ROOT}/skills/independent-reviewer/SKILL.md` describes. The problem statement comes from the PR for a range too.
 7. Read `${CLAUDE_PLUGIN_ROOT}/skills/review/review.md` and follow its steps 1 to 3. Use the target, the run directory and the problem statement. Tell it that the caller already checked the PR checkout in **Checks**. Its step 1 then skips that check. Give the reviewers no findings from earlier rounds. Take the `started` time for `runs.jsonl` before each dispatch. When a reviewer returns, append a `review` line with `append_file`, the reviewer's name as `agent` and `file` set to its review file, such as `round-{round}/reviews/independent-review.md`. When `jam:report-writer` returns, append a `report` line.
@@ -161,7 +171,7 @@ On a resume at stage `verify`, read `round-{round}/report.md` with `read_file`. 
 
 Take the `started` time for `runs.jsonl`. The run directory is `factory:{org}/{repo}/{branch}/{session id}/round-{round}/`.
 
-1. Read `${CLAUDE_PLUGIN_ROOT}/skills/review/submit.md` and follow it. Pass it the run directory, and the `pr` of `session.json` as its `{pr}`. Step 3 of `submit.md` uses that PR number, for a range too.
+1. Read `${CLAUDE_PLUGIN_ROOT}/skills/review/submit.md` and follow it. Pass it the run directory, and the `pr` of `session.json` as its `{pr}`. Step 4 of `submit.md` uses that PR number, for a range too.
 2. When `round-{round}/submit.md` holds no question and no finding, or does not exist, the session still goes to `done`. If `submit.md` stops on an error, append a `comment` line to `runs.jsonl` with `append_file`, `agent: "main"` and `outcome: "blocked"`. Set `stage: blocked` and `blocked: { "stage": "submit", "reason": "<the error>" }`. Stop.
 3. Append a `comment` line to `runs.jsonl` with `append_file`, `agent: "main"` and `outcome: "done"` on every successful Submit, including when the round has nothing to post and no `submit.md` was written. The dashboard treats this line as the round's completion signal. It also accepts an existing `submit.md`.
 4. Set `stage: done`.
@@ -178,9 +188,43 @@ Show me:
 - `factory:{org}/{repo}/{branch}/{session id}/round-{round}/submit.md`, the number of questions and the number of findings in it, or that the round has nothing to post
 - the session, as `factory:{org}/{repo}/{branch}/{session id}/`
 
-Tell me to post the comment with Submit on Jam Board.
+Tell me to post the comment with Submit on Jam Board. Do not remind me to push, merge or open a PR.
 
-Tell me to run `/jam:review` again after the coworker pushes new commits. Do not remind me to push, merge or open a PR.
+Go to **Wait**.
+
+## Wait
+
+The session waits for new commits on the PR. A push starts the next round.
+
+Skip the wait in any of these cases:
+
+- I passed `--fix`.
+- I am the PR's author. Compare the login from `gh pr view {pr} --json author` with the output of `gh api user --jq .login`.
+- The CLI has no background tasks.
+- The worktree is the main checkout. It is when `git rev-parse --path-format=absolute --git-dir --git-common-dir` prints the same path twice. Tell me that Jam Board watches only linked worktrees, and to run `/jam:review` again after a push. Then stop.
+
+When you skip it after **Done** in another case, tell me to run `/jam:review` again after the coworker pushes new commits. Then stop. When you skip it after **Verify** step 4, stop.
+
+Otherwise, start the wait:
+
+1. If this session still runs an older wait, stop its background task. If `stage` is not `done`, set `stage: done`.
+2. Run this command with the **Bash** tool, `dangerouslyDisableSandbox: true` and `run_in_background: true`. `{reviewedHead}` is the value in `session.json`:
+
+   ```
+   ${CLAUDE_PLUGIN_ROOT}/skills/review/wait-for-push.sh "{worktree}" {pr} {reviewedHead} [ignored sha]
+   ```
+
+   Pass the ignored sha only when a `pushed {sha}` line led to **Verify** and step 4 found nothing new. It is that `{sha}`.
+3. Tell me in one line that the session waits for new commits on the PR. End the turn. Do not poll the task.
+
+When the task ends, act on the line it printed:
+
+- **`pushed {sha}`**: re-read `session.json`, then take the first case that matches:
+  - `stage` is not `done`, or `reviewedHead` is not the one the wait started with: tell me another session took the round. Stop.
+  - `git branch --show-current` does not print the `branch` of `session.json`: tell me the worktree is on another branch, and that `/jam:review` on the PR's branch starts the wait again. Stop.
+  - Otherwise: tell me in one line that the author pushed. Go to **Verify** step 1. The round uses no commit hash and no `--full` from the first call.
+- **`ended`**: run `gh pr view {pr} --json state` once. When `state` is `OPEN`, tell me the board has not seen the reopened PR yet, and to run `/jam:review` again in about 5 minutes. Otherwise tell me the PR is merged or closed. Stop.
+- **`unavailable {reason}`**: tell me the reason, and that `/jam:review` starts the wait again. Stop.
 
 ## Fix
 

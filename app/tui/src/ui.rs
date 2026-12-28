@@ -845,7 +845,7 @@ fn agent_dot(agent: AgentState, blink: bool) -> Span<'static> {
     }
 }
 
-/// The legend of the Worktrees pane: each agent dot and the action mark, with its label.
+/// The legend of the Worktrees pane: each agent dot, the action mark and the submit mark, with its label.
 /// It adds the stack marks when a row shows one.
 fn legend(app: &App) -> Line<'static> {
     let mut spans = vec![Span::raw(" ")];
@@ -856,7 +856,9 @@ fn legend(app: &App) -> Line<'static> {
     }
 
     spans.push(action_mark());
-    spans.push(Span::raw(" PR activity "));
+    spans.push(Span::raw(" PR activity  "));
+    spans.push(submit_mark());
+    spans.push(Span::raw(" review to submit "));
 
     let stacked = app
         .items(Pane::Worktrees)
@@ -909,9 +911,15 @@ fn yellow_number(number: u64) -> Span<'static> {
     Span::styled(format!("#{number}"), Style::new().fg(Color::Yellow))
 }
 
-/// The PR number of `row`, followed by one space and the action mark when `row.marked`.
+/// The PR number of `row`, followed by one space and the submit mark when `row.to_submit`, else the action mark when `row.marked`.
 fn pr_cell(row: &Row) -> Line<'static> {
-    marked_number(row.pr.as_ref(), row.marked.then(action_mark))
+    let mark = if row.to_submit {
+        Some(submit_mark())
+    } else {
+        row.marked.then(action_mark)
+    };
+
+    marked_number(row.pr.as_ref(), mark)
 }
 
 /// The number of `pr`, or a blank, followed by one space and `mark`, if any.
@@ -929,6 +937,11 @@ fn marked_number(pr: Option<&Pr>, mark: Option<Span<'static>>) -> Line<'static> 
 /// The action mark, also the new PR mark: an orange triangle.
 fn action_mark() -> Span<'static> {
     Span::styled("▲", Style::new().fg(ORANGE))
+}
+
+/// The submit mark: a magenta triangle.
+fn submit_mark() -> Span<'static> {
+    Span::styled("▲", Style::new().fg(Color::Magenta))
 }
 
 /// The title of `row`, or a blank.
@@ -1352,7 +1365,8 @@ mod tests {
 
     const KEY_LIST: &str = "zed: e | intellij: i | lazygit: g | float: f | github: o | review: r | claude: c | refresh: R | delete: d | hide: h | hidden: H | active: a | terminal: w | dismiss: esc | reload: ⌘r | filter: / | help: ? | quit: q";
 
-    const LEGEND_TEXT: &str = "○ idle  ○ working (blinks)  ● done  ● blocked  ▲ PR activity";
+    const LEGEND_TEXT: &str =
+        "○ idle  ○ working (blinks)  ● done  ● blocked  ▲ PR activity  ▲ review to submit";
 
     const HEADERS: [&str; 8] = [
         "Worktree", "PR", "Title", "CI", "Author", "Status", "+", "−",
@@ -1482,6 +1496,7 @@ mod tests {
             author,
             stats: None,
             marked: false,
+            to_submit: false,
             rex: false,
             agents: Vec::new(),
         }
@@ -1984,6 +1999,26 @@ mod tests {
     }
 
     #[test]
+    fn the_submit_mark_is_magenta() {
+        for marked in [false, true] {
+            let mut board = board();
+            board.worktrees[0].marked = marked;
+            board.worktrees[0].to_submit = true;
+            let buffer = buffer(&app(Some(board)));
+            let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
+
+            let index = index_of(&screen, "jb-tui");
+            let line = &screen[index];
+            assert!(line.contains("#212 ▲"), "{line}");
+            assert_eq!(line.matches('▲').count(), 1, "{line}");
+
+            let mark = column(line, "▲").unwrap();
+            let cells = cell_lines(&buffer).nth(index).unwrap();
+            assert_eq!(cells[mark].fg, Color::Magenta, "marked: {marked}");
+        }
+    }
+
+    #[test]
     fn the_worktrees_pane_shows_the_legend() {
         let buffer = buffer(&app(Some(board())));
         let screen: Vec<String> = cell_lines(&buffer).map(text).collect();
@@ -2001,6 +2036,7 @@ mod tests {
             ("● done", Color::Green),
             ("● blocked", ORANGE),
             ("▲ PR activity", ORANGE),
+            ("▲ review to submit", Color::Magenta),
         ] {
             let glyph = column(legend, text).unwrap();
 
@@ -2828,11 +2864,10 @@ mod tests {
     fn the_legend_lists_the_stack_marks_only_with_a_stack() {
         let text = "✓ in step  ↓ to rebase  ↑ to sync  ✗ sync again  … waits for parent";
 
-        assert_eq!(
-            lines_with(&render(&app(Some(stack_board()))), text).len(),
-            1
-        );
-        assert!(lines_with(&render(&app(Some(board()))), "in step").is_empty());
+        let screen = |board: Board| render_sized(&app(Some(board)), 160, 32);
+
+        assert_eq!(lines_with(&screen(stack_board()), text).len(), 1);
+        assert!(lines_with(&screen(board()), "in step").is_empty());
     }
 
     #[test]

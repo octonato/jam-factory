@@ -554,6 +554,7 @@ mod tests {
             Ok(Marks {
                 notifications: vec![mark(42, "/m-fix")],
                 own: vec![mark(7, "/m-own")],
+                to_submit: Vec::new(),
                 new_prs: Vec::new(),
             })
         );

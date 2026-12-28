@@ -190,6 +190,7 @@ mod tests {
                 worktree: "/w/a".to_string(),
             }],
             own: Vec::new(),
+            to_submit: Vec::new(),
             new_prs: Vec::new(),
         }
     }

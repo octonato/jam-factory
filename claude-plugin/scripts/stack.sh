@@ -2,6 +2,8 @@
 # Reads and writes the stack file of the current worktree, {worktree}/.jam-factory/stack.json.
 #
 # Usage: stack.sh show [parent]        print the stack state, against [parent] or the recorded parent
+#        stack.sh tracked              print the tracked branch, the state against it and your commits that a force-push
+#                                      dropped, without a fetch
 #        stack.sh sync                 set the sync point to HEAD and list the child worktrees with their session names
 #        stack.sh set <parent> <fork>  record the parent and the fork commit
 #        stack.sh hook                 print what needs a rebase or a sync, for a Claude hook
@@ -185,6 +187,76 @@ show() {
   printf 'state: %s\n' "$state"
 }
 
+# Prints the full ref name of the upstream of the branch $1, or of this branch without $1.
+upstream_ref() {
+  git rev-parse --symbolic-full-name "$1@{upstream}" 2>/dev/null
+}
+
+# Whether the tracked ref $1 is the recorded parent or the upstream of the recorded parent.
+tracks_parent() {
+  if [ -z "$recorded" ] || [ "$branch" = "$main" ]; then
+    return 1
+  fi
+
+  [ "$1" = "refs/heads/$recorded" ] || [ "$1" = "$(upstream_ref "$recorded")" ]
+}
+
+# Prints the commits by the user in HEAD whose patch is not on the commit $1. Without a git email, prints those of every author.
+missing_commits() {
+  email=$(git config user.email)
+
+  set -- --cherry-pick --right-only --no-merges "$1...HEAD"
+
+  if [ -n "$email" ]; then
+    set -- --fixed-strings --author="<$email>" "$@"
+  fi
+
+  git log --no-show-signature --no-mailmap --format='%h %s' "$@"
+}
+
+tracked() {
+  load
+
+  name=''
+  fork=''
+  missing=''
+  target=$(commit '@{upstream}')
+
+  if [ -z "$target" ]; then
+    state=none
+  else
+    ref=$(upstream_ref)
+    name=$(git rev-parse --abbrev-ref '@{upstream}')
+    fork=$(git merge-base --fork-point "$ref" HEAD || git merge-base "$ref" HEAD)
+
+    if tracks_parent "$ref"; then
+      state=parent
+    elif is_ancestor "$target" HEAD; then
+      state=current
+    elif is_ancestor HEAD "$target"; then
+      state=behind
+    elif [ "$fork" = "$(commit HEAD)" ]; then
+      missing=$(missing_commits "$target") || fail "Cannot compare HEAD with $name"
+      state=rewritten
+
+      if [ -n "$missing" ]; then
+        state=dropped
+      fi
+    else
+      state=diverged
+    fi
+  fi
+
+  printf 'tracked: %s\n' "$name"
+  printf 'target: %s\n' "$target"
+  printf 'fork: %s\n' "$fork"
+  printf 'state: %s\n' "$state"
+
+  if [ -n "$missing" ]; then
+    printf '%s\n' "$missing" | sed 's/^/dropped: /'
+  fi
+}
+
 sync() {
   if [ -z "$branch" ]; then
     fail 'HEAD is detached. Switch to a branch first.'
@@ -248,15 +320,15 @@ hook() {
 
   case "$state" in
     rebase | record)
-      printf 'Stack: the parent %s has a new sync point, %s. This branch still starts from %s. %s Offer to run /jam:rebase, and run it only after their OK.\n' \
-        "$recorded" "$(short "$target")" "$(short "$fork")" "$once"
+      printf 'Stack: the parent %s has a new sync point, %s. This branch still starts from %s. %s Offer to run /jam:rebase %s, and run it only after their OK.\n' \
+        "$recorded" "$(short "$target")" "$(short "$fork")" "$once" "$recorded"
       ;;
     rewritten)
       printf 'Stack: the parent %s was rewritten after its last sync. %s They must run /jam:sync in %s before this branch can rebase.\n' \
         "$recorded" "$once" "$(worktree_of "$recorded")"
       ;;
     gone)
-      printf 'Stack: the parent %s no longer exists. %s Offer to run /jam:rebase, which can move this branch onto %s, and run it only after their OK.\n' \
+      printf 'Stack: the parent %s no longer exists. %s Offer to run /jam:rebase %s, and run it only after their OK.\n' \
         "$recorded" "$once" "$main"
       ;;
   esac
@@ -279,11 +351,12 @@ main=$(main_branch)
 
 case "$1" in
   show) show "$2" ;;
+  tracked) tracked ;;
   sync) sync ;;
   set) set_parent "$2" "$3" ;;
   hook)
     hook
     exit 0
     ;;
-  *) fail 'Usage: stack.sh show [parent] | sync | set <parent> <fork> | hook' ;;
+  *) fail 'Usage: stack.sh show [parent] | tracked | sync | set <parent> <fork> | hook' ;;
 esac

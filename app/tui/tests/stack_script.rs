@@ -60,6 +60,27 @@ impl Stack {
             b,
         }
     }
+
+    /// Adds the bare remote `origin`, and pushes `main` and `me/a` to it as their upstreams.
+    fn push(&self) {
+        let remote = self.main.with_file_name("remote.git");
+        fs::create_dir(&remote).unwrap();
+        git(&remote, &["init", "-q", "--bare", "-b", "main"]);
+
+        git(&self.main, &["remote", "add", "origin", "../remote.git"]);
+        git(&self.main, &["push", "-q", "-u", "origin", "main"]);
+        git(&self.a, &["push", "-q", "-u", "origin", "me/a"]);
+    }
+
+    /// Clones the remote as a coworker, on the branch `me/a`.
+    fn coworker(&self) -> PathBuf {
+        git(
+            &self.main,
+            &["clone", "-q", "-b", "me/a", "../remote.git", "../coworker"],
+        );
+
+        self.main.with_file_name("coworker")
+    }
 }
 
 /// The command `program` in `dir`, without the user and system git config.
@@ -120,6 +141,11 @@ fn field(dir: &Path, args: &[&str], field: &str) -> String {
 
 fn state(dir: &Path) -> String {
     field(dir, &["show"], "state")
+}
+
+/// The state of `dir` against the branch it tracks.
+fn tracked(dir: &Path) -> String {
+    field(dir, &["tracked"], "state")
 }
 
 fn stack_file(dir: &Path) -> Value {
@@ -311,7 +337,162 @@ fn the_hook_offers_the_rebase_after_a_sync() {
         report.contains(&format!("me/a has a new sync point, {}", &head[..7])),
         "{report}"
     );
-    assert!(report.contains("/jam:rebase"), "{report}");
+    assert!(report.contains("/jam:rebase me/a,"), "{report}");
+}
+
+#[test]
+fn the_hook_offers_the_main_branch_when_the_parent_is_gone() {
+    let stack = Stack::new();
+    git(&stack.main, &["worktree", "remove", "../my a"]);
+    git(&stack.main, &["branch", "-q", "-D", "me/a"]);
+
+    let report = ok(&stack.b, &["hook"]);
+    assert_eq!(report.lines().count(), 1, "{report}");
+    assert!(
+        report.contains("the parent me/a no longer exists"),
+        "{report}"
+    );
+    assert!(report.contains("/jam:rebase main,"), "{report}");
+}
+
+#[test]
+fn a_branch_without_an_upstream_tracks_nothing() {
+    let stack = Stack::new();
+    let nothing = "tracked: \ntarget: \nfork: \nstate: none\n";
+    assert_eq!(ok(&stack.a, &["tracked"]), nothing);
+
+    stack.push();
+    assert_eq!(tracked(&stack.a), "current");
+
+    git(&stack.a, &["checkout", "-q", "--detach"]);
+    assert_eq!(ok(&stack.a, &["tracked"]), nothing);
+}
+
+#[test]
+fn a_branch_that_tracks_its_parent_uses_the_parent() {
+    let stack = Stack::new();
+    stack.push();
+
+    for upstream in ["me/a", "origin/me/a"] {
+        git(&stack.b, &["branch", "-q", "--set-upstream-to", upstream]);
+
+        assert_eq!(field(&stack.b, &["tracked"], "tracked"), upstream);
+        assert_eq!(tracked(&stack.b), "parent", "{upstream}");
+    }
+
+    git(
+        &stack.a,
+        &["branch", "-q", "--set-upstream-to", "origin/main"],
+    );
+    assert_eq!(tracked(&stack.a), "parent");
+    assert_eq!(tracked(&stack.main), "current");
+}
+
+#[test]
+fn a_tracked_branch_reports_its_new_commits() {
+    let stack = Stack::new();
+    stack.push();
+    let pushed = git(&stack.a, &["rev-parse", "HEAD"]);
+
+    assert_eq!(
+        ok(&stack.a, &["tracked"]),
+        format!("tracked: origin/me/a\ntarget: {pushed}\nfork: {pushed}\nstate: current\n")
+    );
+
+    commit(&stack.a, "a2");
+    assert_eq!(tracked(&stack.a), "current");
+    git(&stack.a, &["push", "-q"]);
+
+    let coworker = stack.coworker();
+    let head = commit(&coworker, "a3");
+    git(&coworker, &["push", "-q"]);
+    assert_eq!(tracked(&stack.a), "current");
+
+    git(&stack.a, &["fetch", "-q"]);
+    assert_eq!(tracked(&stack.a), "behind");
+    assert_eq!(field(&stack.a, &["tracked"], "target"), head);
+}
+
+#[test]
+fn a_force_push_is_rewritten_without_local_commits() {
+    let stack = Stack::new();
+    stack.push();
+    let old_tip = git(&stack.a, &["rev-parse", "HEAD"]);
+
+    let coworker = stack.coworker();
+    git(&coworker, &["commit", "-q", "--amend", "-m", "a1 amended"]);
+    git(&coworker, &["push", "-q", "--force"]);
+    let new_tip = git(&coworker, &["rev-parse", "HEAD"]);
+    git(&stack.a, &["fetch", "-q"]);
+
+    assert_eq!(
+        ok(&stack.a, &["tracked"]),
+        format!("tracked: origin/me/a\ntarget: {new_tip}\nfork: {old_tip}\nstate: rewritten\n")
+    );
+
+    commit(&stack.a, "a2");
+    assert_eq!(tracked(&stack.a), "diverged");
+    assert_eq!(field(&stack.a, &["tracked"], "fork"), old_tip);
+}
+
+#[test]
+fn a_force_push_without_a_pushed_commit_of_the_user_is_dropped() {
+    let stack = Stack::new();
+    stack.push();
+    let coworker = stack.coworker();
+
+    let old_tip = commit(&stack.a, "a2");
+    git(&stack.a, &["push", "-q"]);
+
+    let new_tip = commit(&coworker, "c1");
+    git(&coworker, &["push", "-q", "--force"]);
+    git(&stack.a, &["fetch", "-q"]);
+
+    let hash = git(&stack.a, &["rev-parse", "--short", "HEAD"]);
+    let dropped = format!(
+        "tracked: origin/me/a\ntarget: {new_tip}\nfork: {old_tip}\nstate: dropped\ndropped: {hash} a2\n"
+    );
+    assert_eq!(ok(&stack.a, &["tracked"]), dropped);
+
+    git(&stack.a, &["config", "user.email", "t@t"]);
+    assert_eq!(ok(&stack.a, &["tracked"]), dropped);
+
+    for other in ["t.t", "someone@else"] {
+        git(&stack.a, &["config", "user.email", other]);
+        assert_eq!(tracked(&stack.a), "rewritten", "{other}");
+    }
+}
+
+#[test]
+fn a_pushed_commit_that_a_coworker_rebased_is_rewritten() {
+    let stack = Stack::new();
+    stack.push();
+    git(&stack.a, &["config", "user.email", "t@t"]);
+
+    commit(&stack.a, "a2");
+    git(&stack.a, &["push", "-q"]);
+
+    let coworker = stack.coworker();
+    git(&coworker, &["checkout", "-q", "-b", "base", "origin/main"]);
+    commit(&coworker, "c1");
+    git(&coworker, &["rebase", "-q", "base", "me/a"]);
+    git(&coworker, &["push", "-q", "--force"]);
+    git(&stack.a, &["fetch", "-q"]);
+
+    assert_eq!(tracked(&stack.a), "rewritten");
+}
+
+#[test]
+fn a_local_rebase_of_a_pushed_branch_is_diverged() {
+    let stack = Stack::new();
+    stack.push();
+    let init = git(&stack.main, &["rev-parse", "HEAD"]);
+
+    commit(&stack.main, "main2");
+    git(&stack.a, &["rebase", "-q", "main"]);
+
+    assert_eq!(tracked(&stack.a), "diverged");
+    assert_eq!(field(&stack.a, &["tracked"], "fork"), init);
 }
 
 #[test]

@@ -1,10 +1,10 @@
 # Submit review
 
-This procedure turns `report.md` and the last posted round into a comment for the PR author. The `review` skill runs it with a `factory:` run directory and the session's PR number. Read and write the run directory's files with the tools of the `jam-factory` server, as `${CLAUDE_PLUGIN_ROOT}/skills/review/review.md` says.
+This procedure turns `report.md`, the unposted comment of an earlier round and the last posted round into a comment for the PR author. The `review` skill runs it with a `factory:` run directory and the session's PR number. Read and write the run directory's files with the tools of the `jam-factory` server, as `${CLAUDE_PLUGIN_ROOT}/skills/review/review.md` says.
 
-`{pr}` is the PR number the `review` skill passes. Use it in steps 3 and 4. Do not take the PR number from the report's `pr`.
+`{pr}` is the PR number the `review` skill passes. Use it in steps 4 and 5. Do not take the PR number from the report's `pr`.
 
-If `{run directory}/submit.md` exists, use it as it is. Skip steps 1 and 2, and go to step 3.
+If `{run directory}/submit.md` exists, an interrupted run already wrote it. Skip steps 1 and 2, and go to step 3.
 
 ## 1. Pick the findings
 
@@ -47,11 +47,31 @@ Separate findings with a blank line.
 Write for the PR author. Follow the "How to write" rules in my CLAUDE.md.
 Give a file's full path the first time you mention it. After that, give the file name and line. These rules override the citing rules in my CLAUDE.md.
 
-Write no `**[question]**` block. Only step 4 writes them.
+Write no `**[question]**` block. Step 3 copies the unposted ones, and only step 5 writes new ones.
 
 If step 1 picks no finding, write no file and go to step 3.
 
-## 3. Drop the findings already on the PR
+## 3. Carry over the unposted comment
+
+Jam Board posts only the comment of the latest round. This step keeps the unposted comment of an earlier round. It also runs on a resume, when the file may already hold some of the blocks.
+
+The run directory is `round-N/` in its session. Call `list_files` for that session. Take the highest `M` below `N` for which it lists `round-M/submit.md`. A round between `M` and `N` has no comment: it was interrupted, ran with `--fix` or had nothing to post.
+
+If there is no such `M`, or `list_files` also lists `round-M/submitted.md`, go to step 4. Otherwise read `round-M/submit.md` with `read_file`.
+
+For each finding block and each `**[question]**` block of that file, read the code at HEAD where the block points, and wherever that code moved. Skip the block in either of these cases:
+
+- The problem no longer exists.
+- This round's `submit.md` already holds a block about the same problem.
+
+Copy every other block as written into `{run directory}/submit.md`. Update its location when the code moved. Create the file when it does not exist.
+
+Keep the order: questions first, then the `must-fix`, `should-fix` and `nit` findings. Separate blocks with a blank line.
+When the first line of `{run directory}/submit.md` is `(duplicates removed)`, keep that line and its blank line first.
+
+Tell me the number of blocks this step carried over.
+
+## 4. Drop the findings already on the PR
 
 Run this command with the report's `repo` and `{pr}`, with `dangerouslyDisableSandbox: true`:
 
@@ -62,8 +82,8 @@ ${CLAUDE_PLUGIN_ROOT}/skills/review/fetch-comments.sh <repo> {pr}
 It prints every PR comment, review body and inline review comment, from any author.
 If it fails, show me the error and stop.
 
-Run it even when `{run directory}/submit.md` does not exist. Step 4 uses its output.
-If the file does not exist, skip the rest of this step and go to step 4.
+Run it even when `{run directory}/submit.md` does not exist. Step 5 uses its output.
+If the file does not exist, skip the rest of this step and go to step 5.
 
 Remove a finding from `{run directory}/submit.md` when a comment already reports the same problem in the same code.
 A comment from our own posted reviews counts too.
@@ -76,9 +96,9 @@ List the removed findings for me. For each one, give its title and the link of t
 
 If you removed at least one finding, make `(duplicates removed)` the first line of `submit.md`, followed by a blank line. Add it only once.
 
-If no finding is left, delete nothing and go on to step 4.
+If no finding is left, delete nothing and go on to step 5.
 
-## 4. Ask about our open findings
+## 5. Ask about our open findings
 
 A posted round is a round of the session whose `round-K/submitted.md` exists. Jam Board writes that file when it posts the round's comment.
 
@@ -91,7 +111,7 @@ Skip each `**[question]**` block. A finding is asked about only once.
 Take the PR author's login from `gh pr view {pr} --json author`.
 
 A reply is a PR comment, an inline comment or a review body by the PR author, created after the `posted` time.
-Take the replies from the output of step 3. Each header line of that output ends with the comment's time.
+Take the replies from the output of step 4. Each header line of that output ends with the comment's time.
 
 Check each of our findings:
 
@@ -99,8 +119,10 @@ Check each of our findings:
 - **Answered**: if a reply covers the finding, skip it. Match on content: a quote of the finding, its file and line, or its problem. Do not match on wording alone. When you are unsure, treat the finding as answered and tell me about the doubt.
 - **Open**: otherwise, the finding gets a question.
 
+Step 3 may have copied a question block about one of these findings. When the finding is addressed or answered, remove that block from `{run directory}/submit.md`.
+
 Write one question block per open finding into `{run directory}/submit.md`, before its first finding. Create the file when it does not exist.
-Skip an open finding when the file already holds a question block with its title and location.
+Skip an open finding when the file already holds a question block about it. The location of a block from step 3 may differ from the posted one.
 When the first line is `(duplicates removed)`, keep that line and its blank line first.
 Separate blocks with a blank line. Write each question block in this shape:
 
