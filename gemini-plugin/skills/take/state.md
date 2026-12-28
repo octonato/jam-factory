@@ -234,6 +234,7 @@ An entry or task ID is never reused, including after `/jam:finalize-session` rem
 - The description is everything after the `## Description` line and one blank line, to the end of the file.
 - `/jam:take` writes it at **Done**. `/jam:finalize-session` reuses it or writes it again.
 - `commit_session` never commits it.
+- The worktree's `.jam-factory/drafts/pr.md` holds the same draft for me. The Jam Board page reads only the session's `pr.md`.
 
 ## round-N/triage.md
 

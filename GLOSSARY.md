@@ -39,7 +39,9 @@ The terms of Jam Board, the Jam Board page and the workflow around them. An alia
 
 **PR setting**: The choice, set by `prEnabled` in a repo's `repos` entry, of how its branches reach the base. With `true`, the default, a branch goes through a PR. With `false`, `/jam:finalize-session` squash-merges it into the base.
 
-**PR draft**: The PR title and description the factory writes to a session's `pr.md` when the branch goes through a PR. The terminal and the Jam Board page open GitHub's new-PR form filled with it.
+**PR draft**: The PR title and description the factory writes for a branch. It lives in the worktree's `.jam-factory/drafts/pr.md`, and in the `pr.md` of the branch's build or vibe session when there is one. The terminal and the Jam Board page open GitHub's new-PR form filled with it.
+
+**Issue draft**: The title and body that `/jam:gh-issue-create` or the deferred walk writes for a GitHub issue. It lives in the worktree's `.jam-factory/drafts/issue-{short-title}.md`. Its link opens GitHub's new-issue form filled with it.
 
 **Deferred walk**: The step of `/jam:finalize-session` that goes through the session's deferred findings, one by one. For each one, I decide to fix it, dismiss it, keep it or open an issue for it. A kept finding is marked reviewed, and later walks skip it.
 

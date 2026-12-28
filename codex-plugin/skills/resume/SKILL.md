@@ -1,7 +1,7 @@
 ---
 name: resume
 description: Resume the branch's Jam Factory session at the stage it reached: a build session, a vibe session, or a review session interrupted while fixing. It finishes an interrupted feedback import first. Add -a/--autonomously to never ask, or -i/--interactive to approve every step. Never merges or pushes.
-allowed-tools: Bash(echo *), Bash(git rev-parse *), Bash(git branch --show-current), Bash(date *), mcp__jam-factory
+allowed-tools: Bash(echo *), Bash(git rev-parse *), Bash(git branch --show-current), Bash(date *), Bash(*/scripts/draft.sh *), mcp__jam-factory
 ---
 
 Resume my current session.

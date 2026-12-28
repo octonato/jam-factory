@@ -231,14 +231,17 @@ Then branch on the outcome:
 1. When the session's `flow` is `review`, go to step 5.
 2. Run `gh pr view --json state,url` on the current branch. When it reports a PR in any state, keep its `url` and go to step 5. When `gh` fails or finds no PR, go on.
 3. Call `repo_config` with `org` and `repo`. A `not_found` error means the repo has no `repos` entry, and `prEnabled` is absent. On any other error, tell me the error in one line and go to step 5.
-4. When `prEnabled` is `true` or absent, draft the PR as **PR draft** says. Save it as `pr.md`, as `state.md` shows. When `list_files` does not list `pr.md`, create it with `write_file`. Otherwise read it with `read_file`, and replace it with `write_file` and its version as `expected_version`. When the write fails, tell me the error in one line and go on.
+4. When `prEnabled` is `true` or absent:
+   1. Draft the title and the description, as **PR draft** says.
+   2. Save them to the session's `pr.md`, as `state.md` shows. When `list_files` does not list `pr.md`, create it with `write_file`. Otherwise read it with `read_file`, and replace it with `write_file` and its version as `expected_version`. When the write fails, tell me the error in one line and go on.
+   3. Write the same title and description to the draft file and build the PR link, as **PR draft** says. Do this even when the session write failed.
 5. Show me:
    - the commits, one line each, from `tasks.md`: short hash and subject
    - the tasks still `open` or `failed`
    - the deferred findings without an issue, from `deferred.md`
    - the session, as `factory:{org}/{repo}/{branch}/{session id}/`
    - when step 2 found a PR: its URL, in one line
-   - when you saved `pr.md`: the PR title, the description and the PR link
+   - when step 4 drafted the PR: the PR title, the description, the path of the draft file and the PR link
 
 Ask me nothing about the draft. If any deferred finding has no issue, tell me that `/jam:gh-issue-create` opens one. Tell me to run `/jam:review` to review the branch again, or `/jam:review --fix` to review it and fix the findings. Tell me that `/jam:finalize-session` walks the deferred entries, finalizes the session and finishes the branch.
 
@@ -249,14 +252,25 @@ Draft a title and a description:
 - Read the repo's commit style from `git log --format=%s -20 {base}`. If the base branch is not local, use `{remote}/{base}`. The title follows that style, on one line.
 - The description is short. It holds what helps a reviewer: what the change does, the design decisions and assumptions from `spec.md`, or from `request.md` when the session holds no `spec.md`, and the deferred entries left, with their issues, from `deferred.md`. For each deferred entry with a `- reason:` line, the description gives that reason.
 
-The PR link opens GitHub's new-PR form, filled with the draft:
+Write the draft file and build the PR link. `draft.sh` stands for the extension root's `scripts/draft.sh`.
 
-`https://github.com/{github}/compare/{base}...{branch}?expand=1&title={title}&body={description}`
+1. Run `draft.sh dir` in the worktree. It prints the path of the drafts folder.
+2. Write the draft to `pr.md` in that folder. When the file exists, read it first, then replace it. The first line is the title, and the description follows a blank line:
 
-- `{github}`: the `github` that `repo_config` returned, or `{org}/{repo}` without one.
-- `{base}`: the session's `base`.
-- `{branch}`: the full name of the current branch, such as `octonato/rate-limit`.
-- Percent-encode each value. A `/` in the branch becomes `%2F`, a space `%20` and a newline `%0A`.
+   ```markdown
+   # {title}
+
+   {description}
+   ```
+
+3. Run `draft.sh pr {github} {base} {branch} "{file}"`. It prints the PR link, which opens GitHub's new-PR form, filled with the draft.
+   - `{github}`: the `github` that `repo_config` returned, or `{org}/{repo}` without one.
+   - `{base}`: the session's `base`.
+   - `{branch}`: the full name of the current branch, such as `octonato/rate-limit`.
+   - `{file}`: the path of the draft file.
+4. When the script printed `body left out`, tell me to paste the body from the file.
+
+When the script fails, tell me its message in one line and go on. Build the link only with `draft.sh`. Never encode a link by hand.
 
 ## Rules
 

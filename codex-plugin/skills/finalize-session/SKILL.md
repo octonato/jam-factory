@@ -1,7 +1,7 @@
 ---
 name: finalize-session
 description: Finish the branch: walk through the session's deferred entries, commit its spec files and finalize the session, then show the PR draft and its link, or squash-merge into the base, as the repo's prEnabled says. Never pushes.
-allowed-tools: Bash(git rev-parse *), Bash(git branch --show-current), Bash(git status *), Bash(git log *), Bash(date *), mcp__jam-factory
+allowed-tools: Bash(git rev-parse *), Bash(git branch --show-current), Bash(git status *), Bash(git log *), Bash(date *), Bash(*/scripts/draft.sh *), mcp__jam-factory
 ---
 
 Finish my current branch.
@@ -86,7 +86,7 @@ Add each task or entry at the end of its file with `append_file`. When the file 
 - **`Fix`**: add an `open` task to `tasks.md`, with `commit: none`. Its title is the entry's title, and its source is `deferred E{k}`. Its text holds the problem, the location, the suggested fix and our notes. Remove the entry from `deferred.md`.
 - **`Dismiss`**: add an entry to `decisions.md`. Take its title, `round`, `location` and problem from the deferred entry. The reason is my reason. If I gave none, use your assessment and say so: `per assessment: {reason}`. Remove the entry from `deferred.md`.
 - **`Keep`**: add the lines `- reviewed: yes` and `- reason: {reason}` after the entry's `- issue:` line. The reason is my reason for keeping the entry deferred. If I gave none, use your assessment and say so: `per assessment: {reason}`.
-- **`Issue`**: draft the issue as the plugin root's `skills/gh-issue-create/SKILL.md` says, with the entry as my input. Show me the draft, then open it with `gh issue create --web`. Ask me for the issue's URL once I submit it. Set the entry's `issue` to that URL, or leave `none` when I give none. Add the lines `- reviewed: yes` and `- reason: {reason}` after its `- issue:` line. The reason is my reason for turning the entry into an issue. If I gave none, use your assessment and say so: `per assessment: {reason}`.
+- **`Issue`**: follow the plugin root's `skills/gh-issue-create/SKILL.md`, with the entry as my input. Give me the path of the draft file and the link. Ask me for the issue's URL once I submit it. Set the entry's `issue` to that URL, or leave `none` when I give none. Add the lines `- reviewed: yes` and `- reason: {reason}` after its `- issue:` line. The reason is my reason for turning the entry into an issue. If I gave none, use your assessment and say so: `per assessment: {reason}`.
 
 Change `deferred.md` with `edit_file`. Include the entry's `### E{k}` heading in `old_str`. To remove an entry, pass the whole entry, from its heading to the line before the next heading, as `old_str`, and an empty `new_str`.
 
@@ -115,25 +115,34 @@ Go to **PR description** when `prEnabled` is `true` or absent, or to **Squash me
 
 With `--merge`, tell me in one line that it applies only when `prEnabled` is `false`, and go on.
 
-1. Pick the draft:
-   - **`deferred.md` holds an entry with a `- reason:` line, or the deferred walk covered at least one entry in this run**: redraft it.
-   - **Otherwise, when the session holds `pr.md`**: reuse its title and description.
+`draft.sh` stands for the plugin root's `scripts/draft.sh`. The draft file is `.jam-factory/drafts/pr.md` in the worktree.
+
+1. Pick the draft. When the session holds `pr.md` and the draft file holds another title or description, first show me both drafts in full. The draft file can hold another branch's draft, or an older one. Ask me with **request_user_input** which one to use. Offer `Session draft` and `Draft file`. Ask before any step replaces the draft file. When both hold the same title and description, ask me nothing. Then follow the case that fits:
+   - **`deferred.md` holds an entry with a `- reason:` line, or the deferred walk covered at least one entry in this run**: redraft it. When I picked `Draft file`, redraft from its text. Otherwise, redraft from the session files.
+   - **Otherwise, when the session holds `pr.md`**: reuse its title and description, or the draft file's when I picked `Draft file`.
    - **No `pr.md`, or no live session**: draft it.
-2. To draft or redraft, write a title and a description:
+2. To draft or redraft, write a title and a description. When I picked `Draft file`, start from its title and description. Keep my wording. Add only what the redraft is for, such as the reasons and the issues of the deferred entries left. Otherwise:
    - Read the repo's commit style from `git log --format=%s -20 {base}`. The title follows it, on one line.
    - The description is short. It holds what helps a reviewer: what the change does, the design decisions and assumptions from `spec.md` or `request.md`, and the deferred entries left, with their issues. For each deferred entry with a `- reason:` line, the description gives that reason.
    - With a session, draft both from the session files you read in **Finalize**. Without one, draft them from `git log {base}..HEAD` and `git diff {base}...HEAD`.
-3. Build the PR link. It opens GitHub's new-PR form, filled with the draft:
+3. Write the draft file, with or without a live session. Run `draft.sh dir` in the worktree. It prints the path of the drafts folder. Write the draft to `pr.md` in that folder. When the file exists, read it first, then replace it. The first line is the title, and the description follows a blank line:
 
-   `https://github.com/{github}/compare/{base}...{branch}?expand=1&title={title}&body={description}`
+   ```markdown
+   # {title}
 
+   {description}
+   ```
+
+4. Run `draft.sh pr {github} {base} {branch} "{file}"`. It prints the PR link, which opens GitHub's new-PR form, filled with the draft. Build the link only with `draft.sh`. Never encode a link by hand.
    - `{github}`: the `github` that `repo_config` returned, or `{org}/{repo}` without one.
    - `{base}`: the base, as **Checks** found it.
    - `{branch}`: the full name of the current branch, such as `octonato/rate-limit`.
-   - Percent-encode each value. A `/` in the branch becomes `%2F`, a space `%20` and a newline `%0A`.
-4. Show me the title, the description and the PR link in full. Ask me with **request_user_input** to approve the draft or ask for changes. Apply my changes and show all three again, until I approve.
-5. With a live session, save the approved draft to `pr.md` with `write_file`, as `state.md` shows. When the session holds `pr.md`, pass the version you read in **Finalize** as `expected_version`. The session is finalized by now, and the tools still accept the write. Skip the save when `pr.md` already holds the approved draft. Without a live session, skip the save.
-6. End with the PR link on its own line. Tell me to push the branch, then open the link.
+   - `{file}`: the path of the draft file.
+
+   When the script fails in this step or in step 3, tell me its message in one line and go on.
+5. Show me the title, the description, the path of the draft file and the PR link in full. Ask me with **request_user_input** to approve the draft or ask for changes. After each change I ask for, update the file, build the link again and show all four again, until I approve.
+6. With a live session, save the approved draft to the session's `pr.md` with `write_file`, as `state.md` shows. When the session holds `pr.md`, pass the version you read in **Finalize** as `expected_version`. The session is finalized by now, and the tools still accept the write. Skip the save when the session's `pr.md` already holds the approved draft. Without a live session, skip only this save.
+7. When the script printed `body left out`, tell me to paste the body from the file. Tell me to push the branch, then open the link. End with the path of the draft file and the PR link, each on its own line.
 
 ## Squash merge
 
@@ -156,7 +165,7 @@ With `--merge`, tell me in one line that it applies only when `prEnabled` is `fa
 - You never push and never open a PR.
 - You never delete a branch or a worktree.
 - You merge only after I pick `Merge`, or when I passed `--merge`.
-- Show the PR draft and the commit message in full before you save `pr.md` or merge.
+- Show the PR draft in full before you save it to the session's `pr.md`. Show the commit message in full before you merge.
 - Ask every question with **request_user_input**, in every mode. I may answer in chat instead.
 - Read and write the session's files only with the `jam-factory` tools, as `state.md` says.
 - Keep me posted with one short line per section. For example: `finalize-session: deferred walk done, 1 kept, 2 dismissed → finalize`.
