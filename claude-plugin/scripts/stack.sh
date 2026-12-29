@@ -320,7 +320,7 @@ hook() {
 
   case "$state" in
     rebase | record)
-      printf 'Stack: the parent %s has a new sync point, %s. This branch still starts from %s. %s Offer to run /jam:rebase %s, and run it only after their OK.\n' \
+      printf 'Stack: the parent %s has a new sync point, %s. This branch still starts from %s. %s Offer to run /jam:rebase %s, and run it only after their OK. If a /jam:sync message from the parent asked for it, run it without asking.\n' \
         "$recorded" "$(short "$target")" "$(short "$fork")" "$once" "$recorded"
       ;;
     rewritten)

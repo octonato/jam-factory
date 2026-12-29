@@ -228,13 +228,13 @@ To create a child worktree, press `t` on a worktree row. The new branch starts a
 
 In Claude Code, two commands keep a stack of worktrees in step:
 
-1. Commit your work in the parent and run `/jam:sync`. It sets the sync point to HEAD and messages the sessions of the child worktrees. Later commits stay out until the next `/jam:sync`.
-2. Each of those sessions tells you about the sync point and offers `/jam:rebase {parent}`, with the parent's branch. A hook does the same at session start and on each prompt, for a session that got no message.
+1. Commit your work in the parent and run `/jam:sync`. It sets the sync point to HEAD and messages one session of each child worktree. Later commits stay out until the next `/jam:sync`.
+2. Each of those sessions runs `/jam:rebase {parent}` on its own, with the parent's branch. An idle session starts at once. A busy session finishes its task first. With uncommitted changes, the session waits until they are committed. It still asks you about an ambiguous conflict. For a session that got no message, a hook reports the sync point at session start and on each prompt, and the session offers the rebase.
 3. `/jam:rebase {parent}` replays the child's own commits onto the sync point and records it as the new `fork`.
 
 With no argument, `/jam:rebase` brings the branch up to date with the branch it tracks, such as `origin/octonato/rate-limit`. When the remote branch was rewritten and you have no unpushed commits, it moves your branch to the new remote commit. If the rewrite dropped commits that you pushed, it lists them and asks first. When both sides have commits, it shows the commits it would replay and asks first. A branch that tracks no branch, or tracks its parent, rebases onto its parent.
 
-`/jam:sync` finds a session by its name, `{org}/{repo}/{worktree}`, the last three folders of the worktree's path. Start Claude with that name: `claude --name octonato/jam-factory/rate-limit`. The sessions must run on the same machine.
+`/jam:sync` finds a session by its name, `{org}/{repo}/{worktree}`, the last three folders of the worktree's path. Start Claude with that name: `claude --name octonato/jam-factory/rate-limit`. The sessions must run on the same machine. When several sessions have the same name, only the one that started first gets the message.
 
 After you amend or rebase a parent below its sync point, run `/jam:sync` there again. Until then, `/jam:rebase {parent}` refuses to rebase its children.
 
@@ -816,7 +816,7 @@ The examples below use Claude Code and Antigravity syntax: `/jam:take`, `/jam:re
 | `/jam:resolve-conflicts` | Resolve git merge conflicts — apply the clear ones with a brief rationale, ask about the ambiguous ones. During a rebase, keep rebasing until it ends. Add -i/--interactive to get a report on why the conflicts exist and approve each chunk before it is applied. |
 | `/jam:save` | Summarize the research/analysis from this session into .jam-factory/ |
 | `/jam:subagent` | Spawn a background agent to run a task in parallel while the user keeps working — it stays alive and accessible for the user to open, read, and interact with; the main thread gets only a short launch/finish note, never the agent's report. Pass a plain task, or another slash command (e.g. /jam:subagent /jam:walk-through 247 -r) to run that command in the background. |
-| `/jam:sync` | Mark HEAD of this branch as its sync point, the commit its child worktrees rebase onto, and message their sessions. Never commits, rebases or pushes. Claude Code only. |
+| `/jam:sync` | Mark HEAD of this branch as its sync point, the commit its child worktrees rebase onto, and ask one session of each to rebase. Never commits, rebases or pushes. Claude Code only. |
 
 ## Skills
 

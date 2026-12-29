@@ -72,7 +72,7 @@ For every message:
 - Follow the plain-English rules in my GEMINI.md.
 - Add no `Co-Authored-By` line.
 
-Commit with `git commit --no-gpg-sign -F {message file}`. Write the message file under `$TMPDIR`, and delete it after the commit. I'll squash and sign the commits myself on review.
+Commit with `git commit -S -F {message file}`. Write the message file under `$TMPDIR`, and delete it after the commit. Always sign the commit, and never pass `--no-gpg-sign`. If signing fails, the commit failed: stop and show me git's error.
 
 Then take the next phase.
 

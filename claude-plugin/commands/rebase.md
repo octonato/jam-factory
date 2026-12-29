@@ -9,7 +9,18 @@ What I gave you: $ARGUMENTS
 
 `stack.sh` stands for `sh "${CLAUDE_PLUGIN_ROOT}/scripts/stack.sh"`.
 
-I approve the rebase when I type this command, or when I say yes to your offer to run it. Without either, ask me first.
+I approve the rebase when I type this command, when I say yes to your offer to run it, or when it is an automatic rebase. Otherwise, ask me first.
+
+## Automatic rebase
+
+A rebase is automatic when a `/jam:sync` message from another session asks for `/jam:rebase {parent}`. The message approves only a rebase onto the recorded parent.
+
+1. Finish the task you are on first. When you are idle, start at once.
+2. Tell me in one line that the parent has a new sync point and that you are rebasing onto it.
+3. Run **Checks** with the parent that the message names. When `parent:` differs from `recorded parent:`, change nothing, tell me and stop.
+4. When uncommitted changes stop the rebase, tell me. Run it once they are committed, without asking me again.
+
+Every other step that asks me something still asks me.
 
 ## Checks
 

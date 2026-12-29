@@ -338,6 +338,10 @@ fn the_hook_offers_the_rebase_after_a_sync() {
         "{report}"
     );
     assert!(report.contains("/jam:rebase me/a,"), "{report}");
+    assert!(
+        report.contains("If a /jam:sync message from the parent asked for it"),
+        "{report}"
+    );
 }
 
 #[test]
